@@ -868,26 +868,30 @@ impl Daemon {
 
         let words = std::fs::read_to_string(self.dir.join("words")).unwrap_or_default();
         let mut child = tool(PROMPT).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().map_err(|e| format!("refused: {PROMPT}: {e}"))?;
+        let mut from = child.stdout.take().ok_or("refused: the question has no way to answer")?;
         let mut hold = child.stdin.take();
         let sent = hold.as_mut().is_some_and(|to| send(to, &[who, &timeout.to_string(), words.trim(), if act.once.is_none() || !act.desk.until.is_empty() { "yes" } else { "no" }, &text, act.pass.as_ref().map_or("", |p| if p.is_empty() { privtty::READ } else { p })]).is_ok());
         let end = Instant::now() + Duration::from_secs(timeout + 20 + if act.pass.is_some() { privtty::WRITING } else { 0 });
         let mut gone = false;
         let mut kill = None;
-        while let Ok(None) = child.try_wait() {
-            std::thread::sleep(Duration::from_millis(100));
+        while !privtty::ready(&from, Duration::from_millis(100)) {
             gone = gone || !client.there();
             if gone || !sent || Instant::now() > end {
-                // It sees the end of its stdin and gives the console back; if not, `release` does.
+                // It sees the end of its stdin and answers, once a password is checked.
                 hold = None;
-                if Instant::now() > *kill.get_or_insert(Instant::now() + Duration::from_secs(3)) {
+                if Instant::now() > *kill.get_or_insert(Instant::now() + Duration::from_secs(10)) {
                     let _ = child.kill();
                 }
             }
         }
         drop(hold);
-        privtty::release();
-        let mut answer = String::new();
-        let _ = child.stdout.take().map(|o| o.take(1000).read_to_string(&mut answer));
+        let answer = receive(&mut from).unwrap_or_default().concat();
+        // It has answered, or it is dead. It may keep the console for a while (`privtty::over`): that
+        // is not waited for here, and the next question waits for the console (`request`).
+        let _ = std::thread::Builder::new().spawn(move || {
+            let _ = child.wait();
+            privtty::release();
+        });
         // Only the answer goes on to the log: what was typed is on a line of its own.
         let (answer, typed) = answer.split_once('\n').unwrap_or((&answer, ""));
         let said = |yes, decision: &str, rule| Ok(Verdict { yes, decision: decision.into(), prompt, rule, session: false, typed: typed.trim_end().into() });
@@ -940,7 +944,7 @@ impl Daemon {
             Ok(place) => place,
             Err(why) => return (DENIED, format!("refused: {why}")),
         };
-        while !lock(&self.queue).first(place) {
+        while !(lock(&self.queue).first(place) && privtty::free()) {
             if !client.there() {
                 lock(&self.queue).leave(place);
                 return (DENIED, String::new());

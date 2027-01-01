@@ -14,6 +14,6 @@ depend() {
 }
 
 # While a question stands nobody can leave console 12: whatever became of the last daemon and
-# of its question, the lock does not outlive it.
+# of its question, the lock does not outlive it. A question whose daemon is gone ends by itself.
 start_pre() { /usr/libexec/os/os-privd release; }
 stop_post() { /usr/libexec/os/os-privd release; }

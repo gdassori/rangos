@@ -9,13 +9,15 @@
 //!   graphics card): this process is the master of every card, or there is no question;
 //! - make the console smaller, so that a part is cut off: any change of its size is a no;
 //! - send the console something to act on: `clean` lets printable ASCII through, nothing else;
-//! - let the person type into it by surprise: what is typed in its first second is thrown away.
+//! - let the person type into it by surprise: what is typed in its first second is thrown away;
+//! - let it end in the middle of the password, whose rest then goes to the window in front: a
+//!   question that ends by itself keeps the console until the person leaves it (`over`).
 //!
 //! The daemon's end of stdin closes when the client is gone or the daemon is: that is a no. The
-//! console is given back (`release`) by this process, by the daemon when this process has ended,
-//! however it did, and by the service at its start and its stop.
+//! console is given back by this process, and, when this process has ended without that (`release`),
+//! by the daemon and by the service at its start and its stop.
 use std::ffi::{c_char, c_int, c_ulong, CStr};
-use std::fs::{File, OpenOptions};
+use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::OpenOptionsExt;
@@ -34,6 +36,8 @@ const CHECK: &str = "/usr/sbin/unix_chkpwd";
 /// Resets the console and empties it, with what was scrolled off.
 const CLEAR: &[u8] = b"\x1bc\x1b[3J";
 const TRIES: u32 = 3;
+/// How long a question that is over is still seen by who has typed nothing.
+const SEEN: Duration = Duration::from_secs(2);
 /// In place of a passphrase to show: one is to be typed. (No passphrase that is made is so short.)
 pub const READ: &str = "?";
 /// The seconds there are to write a passphrase down and type it.
@@ -68,7 +72,8 @@ const O_NOCTTY: i32 = 0o400;
 const SIGWINCH: c_int = 28;
 const POLLIN: i16 = 1;
 const TCGETS: c_int = 0x5401;
-const TCSETS: c_int = 0x5402;
+/// Sets it, and drops what was typed until then.
+const TCSETSF: c_int = 0x5404;
 const TIOCGWINSZ: c_int = 0x5413;
 const VT_GETSTATE: c_int = 0x5603;
 const VT_ACTIVATE: c_int = 0x5606;
@@ -114,19 +119,39 @@ fn switched(tty: &File, n: u16, limit: Duration) -> bool {
     true
 }
 
-/// Gives the console back: switching is allowed again, console 12 is empty, and the person is
-/// where they were. Can be called at any time, by any of the three.
+/// Whether no question holds the console. Each has a lock on the device for as long as it lives,
+/// also one whose daemon was killed.
+pub fn free() -> bool {
+    console().map_or(true, |tty| !matches!(tty.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
+/// Gives the console back if there is no question any more that does it: can be called at any time.
 pub fn release() {
-    let Ok(mut tty) = console() else { return };
-    let _ = set(&tty, VT_UNLOCKSWITCH, 0);
+    if let Ok(tty) = console() {
+        if tty.try_lock().is_ok() {
+            give_back(&tty);
+        }
+    }
+}
+
+/// Switching is allowed again, console 12 is empty, and the person is where they were.
+fn give_back(mut tty: &File) {
+    let _ = set(tty, VT_UNLOCKSWITCH, 0);
     let _ = tty.write_all(CLEAR);
-    if active(&tty) == VT {
+    if active(tty) == VT {
         let from = std::fs::read_to_string(CAME_FROM).ok().and_then(|s| s.parse().ok()).unwrap_or(1);
         if from != VT {
-            let _ = set(&tty, VT_ACTIVATE, from.into());
+            let _ = set(tty, VT_ACTIVATE, from.into());
         }
     }
     let _ = std::fs::remove_file(CAME_FROM);
+}
+
+/// Whether there is something to read, or the other end is closed, within `limit`.
+pub fn ready(from: &impl AsRawFd, limit: Duration) -> bool {
+    let mut fd = PollFd { fd: from.as_raw_fd(), events: POLLIN, revents: 0 };
+    // SAFETY: one valid entry.
+    unsafe { poll(&mut fd, 1, limit.as_millis() as c_int) > 0 }
 }
 
 /// What inotify says of a directory: the last `event<n>` that was opened, and whether the watch has
@@ -245,10 +270,10 @@ pub fn wake_inputs(say: impl FnMut(&str)) {
     });
 }
 
-struct Release;
+struct Release(File);
 impl Drop for Release {
     fn drop(&mut self) {
-        release();
+        give_back(&self.0);
     }
 }
 
@@ -330,6 +355,8 @@ struct Keys<'a> {
     end: Instant,
     /// The clock that goes on while the machine sleeps, less the one that does not.
     ahead: f64,
+    /// Whether any key came, also in the first second.
+    typed: bool,
 }
 
 fn clocks() -> f64 {
@@ -361,7 +388,10 @@ impl Keys<'_> {
                 let mut key = [0u8];
                 let mut tty = self.tty;
                 return match tty.read(&mut key) {
-                    Ok(1) => Ok(key[0]),
+                    Ok(1) => {
+                        self.typed = true;
+                        Ok(key[0])
+                    }
                     _ => Err("refused: the console cannot be read".into()),
                 };
             }
@@ -431,9 +461,40 @@ fn passphrase(made: &str, words: &str, keys: &mut Keys) -> Result<Option<String>
     }
 }
 
+/// The question is over, and it was not the person who ended it. They may be in the middle of the
+/// password: its rest would go to the window in front, which can be one of the program that asked
+/// (F161). So the console stays until Escape, or until there was no key for five times as long as
+/// a question stands. No program can type here, so none can make that longer. Who has typed nothing
+/// sees for a moment that it is over, and is back: a key in that moment counts as well.
+fn over(mut tty: &File, why: &str, typed: bool, seconds: u64) {
+    let why = match why {
+        "timeout" => format!("no answer in {seconds} s"),
+        "gone" => "who asked is gone, or the service was stopped".into(),
+        why => why.trim_start_matches("refused: ").into(),
+    };
+    let text = format!("The question is over: {why}.\nNothing was done. If it is still wanted, it has to be asked for again.\n\nWhat you type now goes nowhere: this console stays, so that nothing of a password\nreaches the window you came from.\n\nEscape: back to where you were.\n");
+    let _ = tty.write_all(&[CLEAR, clean(&text).replace('\n', "\r\n").as_bytes()].concat());
+    let mut end = Instant::now() + if typed { Duration::from_secs(5 * seconds) } else { SEEN };
+    let mut keys = Vec::with_capacity(64);
+    while Instant::now() < end {
+        if !ready(tty, Duration::from_millis(200)) {
+            continue;
+        }
+        keys.resize(64, 0);
+        // The key of an arrow begins with the byte of Escape; only Escape ends with it.
+        let back = tty.read(&mut keys).map_or(true, |n| n == 0 || keys[..n].ends_with(b"\x1b"));
+        wipe(&mut keys);
+        if back {
+            return;
+        }
+        end = Instant::now() + Duration::from_secs(5 * seconds);
+    }
+}
+
 /// The question from its first line to the answer: `once`, `always`, `denied`, `never`, or `Err`
 /// with the reason there is none (`timeout`, `gone`, `refused: ...`). When `pass` is not empty,
-/// `passphrase` follows the yes, and what was typed is a second line.
+/// `passphrase` follows the yes, and what was typed is a second line. An `Err` after the question
+/// was shown is on its way to the daemon before the console is given back.
 fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bool, pass: &str) -> Result<String, String> {
     let refused = |e: &str| format!("refused: {e}");
     let ahead = clocks();
@@ -445,9 +506,11 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
         signal(SIGWINCH, on_resize as extern "C" fn(c_int) as usize);
     }
     let mut tty = OpenOptions::new().read(true).write(true).open(CONSOLE).map_err(|e| refused(&format!("{CONSOLE}: {e}")))?;
+    // The daemon has seen that no question holds it; whoever gives it back now is done in a moment.
+    tty.lock().map_err(|e| refused(&format!("{CONSOLE}: {e}")))?;
     let from = active(&tty);
     std::fs::write(CAME_FROM, from.to_string()).map_err(|e| refused(&format!("{CAME_FROM}: {e}")))?;
-    let _release = Release;
+    let _release = Release(tty.try_clone().map_err(|e| refused(&e.to_string()))?);
     if !switched(&tty, VT, Duration::from_secs(5)) || set(&tty, VT_LOCKSWITCH, 0).is_err() || active(&tty) != VT {
         return Err(refused("the screen could not be switched to console 12"));
     }
@@ -458,12 +521,12 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
     }
     let mut t = Termios::default();
     let mut size = [0u16; 4];
-    // SAFETY: TCGETS and TCSETS take the kernel's termios, TIOCGWINSZ writes four u16.
+    // SAFETY: TCGETS and TCSETSF take the kernel's termios, TIOCGWINSZ writes four u16.
     let bad = unsafe {
         let got = ioctl(tty.as_raw_fd(), TCGETS, &mut t as *mut Termios);
         (t.iflag, t.lflag) = (0, 0); // no echo, no lines, no signals: each key as it is
         (t.cc[5], t.cc[6]) = (0, 1); // VTIME, VMIN
-        got < 0 || ioctl(tty.as_raw_fd(), TCSETS, &t as *const Termios) < 0 || ioctl(tty.as_raw_fd(), TIOCGWINSZ, size.as_mut_ptr()) < 0
+        got < 0 || ioctl(tty.as_raw_fd(), TCSETSF, &t as *const Termios) < 0 || ioctl(tty.as_raw_fd(), TIOCGWINSZ, size.as_mut_ptr()) < 0
     };
     let (rows, cols) = (usize::from(size[0]), usize::from(size[1]));
     if bad || cols < LEAST.0 || rows < LEAST.1 {
@@ -474,13 +537,24 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
     if shown.len() + 2 * TRIES as usize > rows {
         return Err(refused("the request is too long to be shown as a whole on this console"));
     }
-    let console = tty.try_clone().map_err(|e| refused(&e.to_string()))?;
-    let mut say = |s: &str| tty.write_all(clean(s).replace('\n', "\r\n").as_bytes()).map_err(|e| refused(&e.to_string()));
-    say(&shown.join("\n"))?;
+    tty.write_all(shown.join("\r\n").as_bytes()).map_err(|e| refused(&e.to_string()))?;
 
+    let mut keys = Keys { tty: &tty, end: Instant::now() + Duration::from_secs(1), ahead, typed: false };
+    let answer = answer(account, seconds, words, can_always, pass, &mut keys);
+    if let Err(why) = &answer {
+        tell(why);
+        over(&tty, why, keys.typed, seconds);
+    }
+    answer
+}
+
+/// What the person answers to the question that is on the console.
+fn answer(account: &str, seconds: u64, words: &str, can_always: bool, pass: &str, keys: &mut Keys) -> Result<String, String> {
+    let refused = |e: &str| format!("refused: {e}");
+    let mut tty = keys.tty;
+    let mut say = |s: &str| tty.write_all(clean(s).replace('\n', "\r\n").as_bytes()).map_err(|e| refused(&e.to_string()));
     let start = Instant::now();
-    let mut keys = Keys { tty: &console, end: start + Duration::from_secs(1), ahead };
-    // What was typed before, or without having read it, does not count.
+    // What was typed without having read it does not count.
     let early = loop {
         if let Err(why) = keys.next() {
             break why;
@@ -502,7 +576,7 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
     let mut password = Vec::with_capacity(512);
     for _ in 0..TRIES {
         say(&format!("\n{}. Password of {account} (not shown; Escape: no): ", if answer == "once" { "Once" } else { "Always" }))?;
-        if !line(&mut keys, &mut password, false)? {
+        if !line(keys, &mut password, false)? {
             return Ok("denied".into());
         }
         if right(account, &mut password).map_err(|e| refused(&format!("{CHECK}: {e}")))? {
@@ -510,7 +584,7 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
                 return Ok(answer.into());
             }
             keys.end = Instant::now() + Duration::from_secs(WRITING);
-            let typed = passphrase(pass, words, &mut keys).map_err(|why| if why == "timeout" { format!("the passphrase was not typed in {WRITING} s") } else { why })?;
+            let typed = passphrase(pass, words, keys).map_err(|why| if why == "timeout" { format!("the passphrase was not typed in {WRITING} s") } else { why })?;
             return Ok(typed.map_or("denied".into(), |typed| format!("{answer}\n{typed}")));
         }
         say("\nThat is not the password.")?;
@@ -519,8 +593,8 @@ fn question(account: &str, seconds: u64, words: &str, text: &str, can_always: bo
 }
 
 /// Reads the question from stdin: the account, the seconds, the three words, `yes` when it can be
-/// answered for always, the text, and nothing, a passphrase or `READ`. The answer is one line on
-/// stdout, or two.
+/// answered for always, the text, and nothing, a passphrase or `READ`. The answer is a message on
+/// stdout, of one line or two.
 pub fn run(err: &mut dyn Write) -> u8 {
     let Ok(parts) = crate::privd::receive(&mut io::stdin().lock()) else { return 2 };
     let [account, seconds, words, always, text, pass] = parts.as_slice() else {
@@ -528,10 +602,14 @@ pub fn run(err: &mut dyn Write) -> u8 {
         return 2;
     };
     match question(account, seconds.parse().unwrap_or(0), words, text, always == "yes", pass) {
-        Ok(answer) => println!("{answer}"),
-        Err(why) => println!("{why}"),
+        Ok(answer) | Err(answer) => tell(&answer),
     }
     0
+}
+
+/// The daemon reads one answer; a second one, of a question that `over` had, it does not hear.
+fn tell(answer: &str) {
+    let _ = crate::privd::send(&mut io::stdout(), &[answer]).and_then(|()| io::stdout().flush());
 }
 
 #[cfg(test)]
@@ -603,6 +681,29 @@ mod tests {
         let whole: String = rows[1..rows.len() - 1].iter().map(|r| r.strip_prefix("    > ").unwrap_or(r)).collect();
         assert_eq!(whole, long);
         assert!(rows[2..rows.len() - 1].iter().all(|r| r.starts_with("    > ")));
+    }
+
+    #[test]
+    fn a_question_that_is_over_stays_for_who_has_typed_until_escape() {
+        let run = |typed: bool, keys: &[&[u8]]| {
+            let (mut person, console) = std::os::unix::net::UnixStream::pair().unwrap();
+            let console = File::from(std::os::fd::OwnedFd::from(console));
+            let start = Instant::now();
+            let over = std::thread::spawn(move || over(&console, "gone", typed, 1));
+            for key in keys {
+                std::thread::sleep(Duration::from_millis(500));
+                assert!(!over.is_finished());
+                person.write_all(key).unwrap();
+            }
+            over.join().unwrap();
+            start.elapsed().as_secs_f32()
+        };
+        // Neither a word with its Enter nor an arrow is a way out; Escape is, also behind other keys.
+        assert!((1.5..5.0).contains(&run(true, &[b"word\r", b"\x1b[A", b"x\x1b"])));
+        // No key any more: five times the time of a question, from the last one on.
+        assert!((5.4..9.0).contains(&run(false, &[b"w"])));
+        // Nothing typed at all.
+        assert!((2.0..5.0).contains(&run(false, &[])));
     }
 
     #[test]
