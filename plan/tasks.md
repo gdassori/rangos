@@ -1225,6 +1225,13 @@ The owner asked for graphical assets on 2026-12-27. Provide original dark, light
 - Done-check: `python3 test/wallpaper.py` validates the vector masters and the palette, three opaque 2560x1440 PNGs with a clear 1280x720 centre, visible curves and a total size <= 1 MiB; high contrast uses a solid accent. Inspect the three wallpapers before review.
 - Out of scope: desktop runtime integration (T08.3); icon themes, a logo, added runtime packages or core image contents.
 
+### T08.23 The nest of each release: artwork of the interface [M5]
+The owner asked for it on 2027-01-01 (ruling 1.50): the theme is the hive, and each release line has a nest of its own, by the animal of its codename. First the proposals, as pictures on the real surfaces (wallpaper, launcher, unlocking, a view, the console, a mark); after the owner's choice the files for Betta.
+- Status: [~] 2027-01-01, the orchestrator: the proposals are being drawn. Nothing goes into the tree before the owner has chosen.
+- Depends: T08.21
+- Done-check: the owner has chosen from the proposals; then `python3 test/wallpaper.py` passes on the new set of Betta (dark, light, high contrast: three opaque 2560x1440 PNGs with a clear 1280x720 centre, at most 1 MiB together, colours from `cli/data/theme.palette`), and the same version always gives the same picture.
+- Out of scope: the nests of later releases; a logo, unless the owner decides for one; moving pictures.
+
 ### T09.18 The vault in the launcher [M5]
 The vault in the launcher. New 2026-12-28, split off T09.16 (ruling 1.48). Detail and decisions: `plan/design/09-security.md` D09.16.
 - Status: [x] merged 2027-01-01 as b7a36a9, PR 142 (c70495d), read whole, no objection, with Codex; run 52362571395 green, 112 of 112. Waits for the review. test/vault-launcher.sh 47 checks on an installed desktop, test/vault-use.sh 48 and test/priv.sh whole. First failed attempt: run 52347593088: `show --briefly` lost a key that came within 300 ms of the secret (corrected: the input is emptied before it is shown), and F151 (corrected here) 2027-01-01: OpenCode read it and found no defect; it takes main in after PR 141 (the same line of recipe.conf) and is looked at once more. Main with PR 141 and 147 is in, 6d31153, run 53161234697; the short look at it is asked for. Run 53161234697 on 6d31153 green, 116 of 116; waits for the short look and for the run of main 53163218883. OpenCode has no blocker on 6d31153 and asks for current main in it: f30da06, run 53167590170. Run 53167590170 on f30da06 (main taken in, no own change) is green, 121 of 121; only the short word of another agent on the integration is missing. OpenCode at f30da06: no blocker. Run 53172845684 of main with it: 121 of 121.
