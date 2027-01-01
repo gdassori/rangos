@@ -90,13 +90,13 @@ check "the same rollback again completes that record, and has nothing else to do
 	eval '[ $rc = 0 ] && settled && [ "$(git rev-parse HEAD)" = "$sha" ] && says "that record is complete now" && says "nothing to do"'
 
 # --- the two others that record something: the commit of rang priv, and rang update. ---
-wants figlet tree
+wants tree
 killed $AT $moves rang apply
 echo "by hand" > motd
 /usr/libexec/os/ao-priv etc-commit -- "a motd" >/tmp/log 2>&1 && rc=0 || rc=$?
 check "the commit of rang priv completes that record first, and then makes its own" \
-	eval '[ $rc = 0 ] && settled && [ "$(git log -2 --format=%s | tr "\n" ,)" = "a motd,apply: 1 installed," ] && says "that record is complete now"'
-wants tree
+	eval '[ $rc = 0 ] && settled && [ "$(git log -2 --format=%s | tr "\n" ,)" = "a motd,apply: 1 removed," ] && says "that record is complete now"'
+wants figlet tree
 killed $AT $moves rang apply
 sha=$(git rev-parse HEAD)
 /usr/libexec/os/ao-priv update 00 >/tmp/log 2>&1 && rc=0 || rc=$?

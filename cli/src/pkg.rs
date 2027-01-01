@@ -1925,7 +1925,10 @@ impl IndexLock {
     /// The lock file becomes the index: one rename, which is the index's update and the
     /// lock's release at once. When it fails the lock is still held.
     fn becomes(&self, index: &Path) -> Result<(), String> {
-        std::fs::rename(&self.path, index).map_err(|e| format!("cannot rename {} to {}: {e}", self.path.display(), index.display()))
+        std::fs::rename(&self.path, index).map_err(|e| format!("cannot rename {} to {}: {e}", self.path.display(), index.display()))?;
+        // On the disk before the note goes, whatever order the file system keeps.
+        let _ = std::fs::File::open(&self.git_dir).and_then(|d| d.sync_all());
+        Ok(())
     }
 }
 
@@ -2596,6 +2599,7 @@ fn by_hand(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
 /// the lock is not held, and another operation may be at work.
 pub(crate) fn to_commit() -> Result<Vec<String>, String> {
     rollback::under_way()?;
+    settle::standing()?;
     Ok(by_hand(&look_commit()?)?.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect())
 }
 

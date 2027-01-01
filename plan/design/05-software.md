@@ -253,7 +253,8 @@ design (9, 6); views (7).
   `test/rollback.sh` a VM, once. Not shown: a disk that loses what it reported as written; a cut
   while musl or busybox is replaced, after which the machine may not start.
 - An operation stopped while it records its change (F94; `cli/src/pkg/settle.rs`): the next
-  `ao`, `rang apply`, `rang rollback`, `rang generations` or `os-try-gc` ends it first. A lock
+  `ao`, `rang apply`, `rang update apply`, `rang rollback`, `rang generations`, `os-try-gc` or
+  `ao-priv etc-commit` ends it first; the question of `rang priv` only names it. A lock
   on git's index is ours only if it is the same file as `/etc/.git/index.ao`, which we make
   first and link it to; every other one is left alone and named. If the commit was ready (a
   note says which branch, from which to which), branch and index move to it, with what somebody

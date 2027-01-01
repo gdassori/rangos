@@ -88,6 +88,18 @@ pub(super) fn settle(io: &mut Io) -> Result<(), String> {
     Ok(())
 }
 
+/// For who only asks and does not hold the lock of the package operations (`to_commit`): an
+/// operation is at work on git's index, or was stopped there. Nothing is touched, and what git
+/// says of `/etc` until then is not what it will be.
+pub(super) fn standing() -> Result<(), String> {
+    match git_dir() {
+        Ok(git_dir) if std::fs::symlink_metadata(own(&git_dir)).is_ok() => {
+            Err(format!("an operation is recording its change in {ETC}, or was stopped while it did: when none is running, rang apply completes that record; then ask again"))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn settle_in(git_dir: &Path, wait: Duration) -> Result<Option<String>, String> {
     let (own, note, lock, index) = (own(git_dir), note(git_dir), git_dir.join("index.lock"), git_dir.join("index"));
     branch::settle(git_dir, wait)?;
@@ -136,6 +148,10 @@ fn settle_in(git_dir: &Path, wait: Duration) -> Result<Option<String>, String> {
             // goes where it was to go. Until then what was done would be left unrecorded.
             let subject = git_out(&["log", "-1", "--format=%s", &new])?;
             move_branch(git_dir, &format!("commit: {}", String::from_utf8_lossy(&subject).trim()), &on, &new, &old).map_err(|e| format!("cannot record in {ETC} what a stopped operation did: {e}"))?;
+        }
+        // That took a while: somebody may have removed our lock, and the one there be another's.
+        if !one_file(&lock, &own) {
+            return Err(format!("the lock of a stopped operation on git's index, {}, was removed while its record was being completed: run this again", lock.display()));
         }
         std::fs::rename(&lock, &index).map_err(|e| format!("cannot rename {} to {}: {e}", lock.display(), index.display()))?;
         let _ = std::fs::File::open(git_dir).and_then(|d| d.sync_all());
@@ -295,6 +311,20 @@ mod tests {
         let said = s.settle().unwrap().unwrap();
         assert!(said.contains("(add: ksh); that record is complete now"), "{said}");
         s.complete();
+    }
+
+    #[test]
+    fn who_only_asks_is_told_and_touches_nothing() {
+        for at in [At::Locked, At::Ready, At::Moved] {
+            let Some(s) = stopped("who_only_asks", at) else { return };
+            let state = || (s.repo.head(), s.repo.index(), s.repo.index_files());
+            let was = state();
+            assert!(to_commit().unwrap_err().contains("rang apply completes that record"));
+            assert_eq!(state(), was);
+            s.settle().unwrap();
+            assert_eq!(standing(), Ok(()));
+            s.repo.ran();
+        }
     }
 
     #[test]
