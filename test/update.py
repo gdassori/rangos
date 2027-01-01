@@ -216,9 +216,9 @@ echo "AFTER: $(whole)"
     check("when the cause is gone, apply repairs it (0)", rc(out, "AGAIN") == "0" and "1 repaired" in said(out, "AGAIN"), out)
 
 
-# `cut`: starts an update as root, and kills it when a script of the test has begun to wait.
+# `cut_off`: starts an update as root, and kills it when a script of the test has begun to wait.
 CUT = """
-cut() { doas sh -c 'rang update apply --yes > /run/cut 2>&1 &
+cut_off() { doas sh -c 'rang update apply --yes > /run/cut 2>&1 &
 i=0; until pgrep -f "^sleep 600" > /dev/null || [ $i -ge 300 ]; do i=$((i + 1)); sleep 1; done; sleep 1
 pkill -9 -x rang; pkill -9 -x apk; pkill -9 -f "^sleep 600"'; doas sed 's/^/CUT| /' /run/cut; }
 """
@@ -227,7 +227,7 @@ pkill -9 -x rang; pkill -9 -x apk; pkill -9 -f "^sleep 600"'; doas sed 's/^/CUT|
 def cut(m):
     serve("main6", "stable4")
     out = m.run(CUT + """
-doas touch /run/t-slow; cut; doas rm /run/t-slow
+doas touch /run/t-slow; cut_off; doas rm /run/t-slow
 try_ STATUS rang update status; try_ CHECK alone rang update check
 try_ APPLY rang update apply --yes; try_ AFTER rang update status
 """ + RECORDED, 600)
@@ -238,7 +238,7 @@ try_ APPLY rang update apply --yes; try_ AFTER rang update status
     # Killed when apk's database has the new state already, and nothing of what the packages had before.
     serve("main6", "stable5")
     out = m.run(CUT + WHOLE + """
-doas touch /run/t-cut; cut; doas rm /run/t-cut
+doas touch /run/t-cut; cut_off; doas rm /run/t-cut
 echo "THERE: $(apk info -v 2>/dev/null | grep '^t-' | sort | tr '\\n' ' ')"; echo "DIRTY: $(doas git -C /etc status --porcelain | tr '\\n' ' ')"
 echo "BEFORE: $(whole)"; try_ CHECK alone rang update check; try_ JSON alone rang update check --json; echo "AFTER: $(whole)"
 try_ APPLY rang update apply --yes
