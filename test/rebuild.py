@@ -56,6 +56,7 @@ new kinds; git update-index --add --cacheinfo "160000,$(git rev-parse main),mod"
 new secret; echo 'root:x:1::::::' | put 100644 shadow; made; git read-tree main~1; made
 new key; echo other | put 100644 apk/keys/other.rsa.pub; made
 new gone; git show main:apk/world.lock | sed 's/^jq=[^ ]*/jq=0.1-r0/' > /tmp/lock; put 100644 apk/world.lock < /tmp/lock; made
+new nozones; for f in world world.lock; do git show main:apk/$f | grep -v '^tzdata' > /tmp/lock; put 100644 apk/$f < /tmp/lock; done; made
 """, GIT=GIT)
 
 
@@ -147,6 +148,7 @@ try bundle --from /tmp/etc.bundle
 try other --from /tmp/etc.bundle --from-commit {"0" * 40}
 for n in kinds secret key gone; do try $n --from {url}/open-$n.git; done
 try newest --from {url}/open-gone.git --from-packages newest
+try nozones --from {url}/open-nozones.git --timezone Europe/Rome
 try wrong --from {url}/system.git --from-login-file /tmp/no-login
 try desktop --from /tmp/etc.bundle --desktop yes
 try inside --from https://me:not-shown@10.0.2.2/system.git
@@ -171,6 +173,8 @@ cmp {NEW} /dev/zero 2>&1 | sed 's/^/CMP: /'; ls /tmp | sed 's/^/TMP: /'
     check("a key only the repository brings is refused until the person allows it", rc(out, "key") == "1" and "other.rsa.pub, NOT a key of this medium" in said(out, "key") and "from_keys" in said(out, "key"), out)
     check("a version that is gone from the mirror is named, and nothing is installed", rc(out, "gone") == "1" and "gone: jq-0.1-r0" in said(out, "gone") and "from_packages" in said(out, "gone"), out)
     check("with the newest versions instead it says that it is not the same world.lock", rc(out, "newest") == "1" and "this will NOT be the world.lock" in said(out, "newest") and "from_commit = " in said(out, "newest"), out)
+    check("a time zone for a repository without the package of them: it is added, and that is said before the question",
+          rc(out, "nozones") == "1" and re.search(r"the other one did not have:.* tzdata( |$)", said(out, "nozones"), re.M) and "from_commit = " in said(out, "nozones"), out)
     check("a wrong login is refused by the server, and git asks nothing", rc(out, "wrong") == "1" and "Authentication failed" in said(out, "wrong"), out)
     check("the answer desktop is refused beside a repository, which says it itself", rc(out, "desktop") == "1" and "desktop does not go with --from" in said(out, "desktop"), out)
     check("an address with a login in it is refused and not repeated", rc(out, "inside") == "1" and "not-shown" not in out and "login in it" in said(out, "inside"), out)
@@ -189,13 +193,13 @@ cmp {NEW} /dev/zero 2>&1 | sed 's/^/CMP: /'; ls /tmp | sed 's/^/TMP: /'
     check("at the terminal git asks for the login, and only a yes erases the disk", field(out, "RC") == "1" and f"its last commit: {commit}" in out and "that was no yes" in out and "EOF on" in field(out, "CMP"), out)
 
 
-def the_same(out, said):
-    """What `compare` found on a new machine, and what the installer said of it."""
+def the_same(out, said, more=()):
+    """What `compare` found on a new machine, and what the installer said of it; `more`: what else differs."""
     check("Done-check: the same world.lock, and the installer says so", field(out, "LOCK") == "0" and "world.lock: the same as in the repository" in said, out)
     product = re.search(r"(\w+)/secrets/db.key", field(out, "DIFF"))
     product = product.group(1) if product else "?"
     here = {"fstab", "hostname", "kernel/cmdline", "shadow", *(f"{product}/secrets/{role}.{part}" for role in ("PK", "KEK", "db") for part in ("key", "crt"))}
-    want = {f"{sign}./{f}" for f in here | {"app.conf"} for sign in "+-"}
+    want = {f"{sign}./{f}" for f in here | {"app.conf"} for sign in "+-"} | set(more)
     # The machine id, the SSH host keys (made at its first start) and the backups of the account tools (X22).
     differ = {d for d in field(out, "DIFF").split() if not re.fullmatch(r"[+-]\./(machine-id|shadow-|ssh/ssh_host_\w+_key(\.pub)?)", d)}
     check("Done-check: the same /etc, file by file with modes and owners, but for what is this machine's own", differ == want, f"more: {differ - want}, missing: {want - differ}\n{out}")
@@ -232,10 +236,10 @@ shut
 
 
 def from_the_bundle(m, commit):
-    """By the other name of the command, and with the bundle as the only source of /etc."""
+    """By the other name of the command, with the bundle as the only source of /etc, and a time zone."""
     out = m.run(rf"""
 head -c {1536 << 20} /dev/zero > {OLD}; sync; cmp {OLD} /dev/zero 2>&1 | sed 's/^/CMP: /'
-answers {OLD} bundled > /tmp/bundled.toml; printf 'from = "/tmp/etc.bundle"\nfrom_commit = "{commit}"\n' >> /tmp/bundled.toml
+answers {OLD} bundled > /tmp/bundled.toml; printf 'from = "/tmp/etc.bundle"\nfrom_commit = "{commit}"\ntimezone = "Europe/Rome"\n' >> /tmp/bundled.toml
 private_install rang rebuild --answers /tmp/bundled.toml </dev/null > /tmp/o 2>&1; echo "INSTALLED: $?"
 sed 's/^/bundled| /' /tmp/o
 open {OLD}
@@ -247,7 +251,7 @@ shut
     if not check("Done-check: rang rebuild with the bundle of the old machine, on a disk that is blank, ends well",
                  "EOF on" in field(out, "CMP") and OLD in field(out, "CMP") and field(out, "INSTALLED") == "0" and field(out, "OPEN") == "0", out):
         return False
-    the_same(out, said)
+    the_same(out, said, ("+./localtime", "+./timezone"))
     return field(out, "SHUT") == "0"
 
 
@@ -262,7 +266,7 @@ def its_first_start(q, disk, name, commit, old):
         out = m.run(rf"""
 g() {{ doas git -C /etc "$@"; }}
 doas rang diff > /tmp/diff 2>&1; echo "DIFF: $? $(wc -c < /tmp/diff)"; cat /tmp/diff  # root: nothing is left out
-echo "NAME: $(hostname)"; echo "LOCK: $(sha256sum < /etc/apk/world.lock | cut -d' ' -f1)"
+echo "NAME: $(hostname)"; echo "ZONE: $(date +%Z) $(cat /etc/timezone 2>/dev/null)"; echo "LOCK: $(sha256sum < /etc/apk/world.lock | cut -d' ' -f1)"
 echo "STATUS: $(g status --porcelain | wc -l)"; echo "OWN: $(g diff --name-only {commit} HEAD | xargs)"; echo "COUNT: $(g rev-list --count HEAD)"
 i=0; until [ -s /etc/ssh/ssh_host_ed25519_key.pub ] || [ $i -ge {int(30 * SLOW)} ]; do i=$((i + 1)); sleep 1; done
 echo "ID: $(cat /etc/machine-id)"; echo "KEY: $(cut -d' ' -f2 /etc/ssh/ssh_host_ed25519_key.pub)"
@@ -272,10 +276,13 @@ echo "RUNS: $(echo $(jq -n 1) $(doas -n /usr/bin/uptime >/dev/null 2>&1; echo $?
         check("Done-check: rang diff is clean on the first start", field(out, "DIFF") == "0 0", out)
         check("Done-check: the world.lock is still that of the old machine", field(out, "LOCK") == field(old, "LOCK").split()[0], out)
         check("Done-check: the name that was asked for", field(out, "NAME") == name, out)
+        zone = name == "bundled"
+        check("its clock has the time zone that was given" if zone else "its clock is that of the old machine, UTC",
+              re.fullmatch("CES?T Europe/Rome", field(out, "ZONE")) if zone else field(out, "ZONE").strip() == "UTC", out)
         uuids = field(out, "UUIDS").split()
         check("Done-check: new UUIDs, those of this disk", len(uuids) == 2 and set(uuids) <= set(field(out, "REAL").split()) and not any(u in field(old, "OWN") for u in uuids), out)
         check("Done-check: a new machine id and new SSH host keys", all(len(field(out, k)) >= 32 and field(out, k) not in field(old, "OWN") for k in ("ID", "KEY")), out)
-        check("the history of the old machine, and one commit with what is this machine's own", field(out, "COUNT") == str(int(field(old, "COUNT")) + 1) and field(out, "OWN") == "fstab hostname kernel/cmdline" and field(out, "STATUS") == "0", out)
+        check("the history of the old machine, and one commit with what is this machine's own", field(out, "COUNT") == str(int(field(old, "COUNT")) + 1) and field(out, "OWN") == "fstab hostname kernel/cmdline" + zone * " localtime timezone" and field(out, "STATUS") == "0", out)
         check("the package, the rule for doas and the files of the old machine are there, and what it did without is not", field(out, "RUNS") == "1 0 changed $Id$ 1", out)
     finally:
         m.vm.close()

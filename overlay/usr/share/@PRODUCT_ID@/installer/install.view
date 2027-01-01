@@ -13,6 +13,7 @@ text state "Install" <- installer show install  every 2s
 text words "Three words (write them down; shown only here)" <- installer priv-words  every 2s
 text key "Recovery key (write it down; shown only here)" <- installer recovery-key  every 2s
 text layout "It is typed where the passphrase is asked; keyboard layout" <- installer show keyboard  every 2s
+text zone "Time zone" <- installer show timezone  every 2s
 text said "Installer" <- installer said  every 2s
 button "Back: local model" -> installer step model
 button "Restart" -> installer reboot  confirm
