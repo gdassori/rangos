@@ -2,9 +2,9 @@
 # T11.21 end-to-end: the installed system has the network of the live medium (F84, D03.1,
 # D03.5), and the Wi-Fi network joined on the medium with its passphrase.
 #   1. the lists the installer has for it are those of recipe.conf (no container, no VM);
-#   2. in a container, what the installer says of what installer-wifi did, which joins a Wi-Fi
-#      network and carries those of the medium over. What that does is tested where it is,
-#      in cli/src/installwifi.rs;
+#   2. in a container, the question of part 4 for the passphrase: what it accepts and refuses. How
+#      the installer carries a Wi-Fi network over and joins one is tested where that is, in
+#      cli/src/installwifi.rs;
 #   3. one install, from a medium with four made-up NetworkManager profiles (joined, tried and
 #      never joined, wired, a link); no test has a radio (an association is T03.1);
 #   4. that disk started with a network card: the services, `nmcli -t device`, the one manager,
@@ -28,56 +28,6 @@ no() { ! "$@"; }
 
 # ---- 2, in the container ----
 if [ "${1:-}" = in-container ]; then
-	set -e
-	installer=$ROOT/overlay/usr/sbin/installer
-	sed -n '/^\(carry_wifi\|cmd_ask\)() {/,/^}/p; /^log() {/p' "$installer" | sed '/! -t 0/d' > /tmp/functions
-	mkdir -p /usr/libexec/os
-	# helper <exit status> <what it prints>: installer-wifi. It names a network on stderr.
-	helper() {
-		printf '%s' "$2" > /tmp/prints
-		printf '#!/bin/sh\necho "$*" > /tmp/called\ncat /tmp/prints\necho Net 1 >&2\nexit %s\n' "$1" > /usr/libexec/os/installer-wifi
-		chmod 755 /usr/libexec/os/installer-wifi
-	}
-	set +e
-	# A failure does not end the installer, whose shell ends at any other.
-	carry() { out=$(set -eu; target="/tmp/the disk"; . /tmp/functions; carry_wifi 2>&1; echo "goes on") || :; }
-	helper 0 ""; carry
-	check "carry_wifi: nothing to say: nothing said" [ "$out:$(cat /tmp/called)" = "goes on:carry /tmp/the disk" ]
-	helper 0 "one: 1
-two: 2
-"; carry
-	check "carry_wifi: each line is one of the installer's, and no error is shown" [ "$out" = "installer: one: 1
-installer: two: 2
-goes on" ]
-	lost="installer: WARNING: the Wi-Fi networks joined on this medium could not be looked through. Join them again on the installed system: nmtui, or nmcli --ask device wifi connect <network>
-goes on"
-	helper 1 ""; carry
-	check "carry_wifi: it fails: one general line, and the install goes on" [ "$out" = "$lost" ]
-	rm /usr/libexec/os/installer-wifi; carry
-	check "carry_wifi: it is not there: the same" [ "$out" = "$lost" ]
-
-	# The wizard's step that joins a network: cmd_ask itself, but for its question whether it is
-	# on a terminal.
-	asked() {
-		helper "$2" ""
-		out=$(
-			state_get() { case $1 in ask) echo wifi ;; wifi_ssid) echo "Net 1" ;; esac; }
-			state_set() { if [ "$1" = said ]; then echo "$2"; fi; }
-			set -eu
-			. /tmp/functions
-			die() { echo "$*"; exit 1; }
-			cmd_ask 2>/dev/null
-		)
-		check "$1" [ "$out:$(cat /tmp/called)" = "$3:join Net 1" ]
-	}
-	asked "a join: the wizard says so" 0 "ok: joined Net 1"
-	asked "a refused join of which nothing is left: that is said" 1 "wifi-join: could not join Net 1; if it has a password, check it and try again"
-	for i in 2 134; do
-		asked "a refused join of which a profile may be left (exit $i): that is said" $i \
-			"wifi-join: could not join Net 1; if it has a password, check it. Before another attempt a saved one may have to go, in a shell: nmcli connection delete <network>"
-	done
-	unset -f helper carry asked
-
 	# The two lines of the first start that ask NetworkManager for the passphrase (F115), and the
 	# script they run, with a stand-in for dbus-send: rows and exit status of each question.
 	sed -n "/^cat > .tmp.nm-psk <<'ASK'\$/,/^ASK\$/p; /^echo \"\(USER-\)*NM-PSK: /p" "$0" > /tmp/questions
@@ -139,7 +89,7 @@ check "its services are all in SERVICES_DEFAULT_core_hw: $services (not:${missin
 	eval '[ -n "$services" ] && [ -z "$missing" ]'
 
 docker run --rm --network none -v "$ROOT":/src:ro "alpine:${ALPINE_BRANCH#v}" \
-	sh /src/test/installed-network.sh in-container || bad "what the installer says of Wi-Fi networks, in a container"
+	sh /src/test/installed-network.sh in-container || bad "the question for the passphrase, in a container"
 
 # ---- 3. the install ----
 d=$ROOT/out/test

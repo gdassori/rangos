@@ -141,13 +141,28 @@ extern "C" fn on_signal(_: i32) {
 
 /// From here a signal does not end this process; it is noticed where `stopped` is asked. A
 /// program started from here gets the default again (exec resets a handler).
-pub(crate) fn catch_signals() {
+fn catch_signals() {
     for s in SIGNALS {
         // SAFETY: the handler only stores into an atomic. `siginterrupt`: the question to the
         // person must end with the signal instead of being asked on.
         unsafe {
             signal(s, on_signal as extern "C" fn(i32) as usize);
             siginterrupt(s, 1);
+        }
+    }
+}
+
+/// The same for a program that always comes to its end, with the key for QUIT too. A signal that
+/// whoever started it has ignored stays so, also for the programs started from here.
+pub(crate) fn catch_signals_not_ignored() {
+    const QUIT: i32 = 3;
+    const SIG_IGN: usize = 1;
+    for s in SIGNALS.into_iter().chain([QUIT]) {
+        // SAFETY: as above; the handler is back to what it was where that was no handler.
+        unsafe {
+            if signal(s, on_signal as extern "C" fn(i32) as usize) == SIG_IGN {
+                signal(s, SIG_IGN);
+            }
         }
     }
 }

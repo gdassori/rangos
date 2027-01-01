@@ -98,9 +98,11 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   `rang` on the medium (`cli/src/installwifi.rs`).
   Only with proof of a join: a time above 0 for the profile, from NetworkManager itself
   (`connection.timestamp`; measured with 1.58: set at once when a connection is up, and in the file
-  `/var/lib/NetworkManager/timestamps` at the same moment) or, if it does not answer, from that
-  file. Unknown means no: a mistyped passphrase leaves a profile as well. Wired profiles stay
-  behind. How many are carried over, not carried over or could not be is said, never a name; none
+  `/var/lib/NetworkManager/timestamps` at the same moment) or, if it does not say, from that
+  file. The file alone carries nothing: the name of iwd's file needs the SSID, which is asked of
+  NetworkManager. If that does not answer at all, a joined network is counted as one that could not be
+  carried over, instead of as never joined.
+  No time means no: a mistyped passphrase leaves a profile as well. Wired profiles stay behind. How many are carried over, not carried over or could not be is said, never a name; none
   of it stops the install, which is complete by then.
 - iwd exits at start when the kernel lacks a cipher it uses through AF_ALG, and bluetoothd without
   the Bluetooth core: `recipe/modules-services.list` and `recipe/modules-desktop.list` carry those
