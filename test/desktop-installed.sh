@@ -26,6 +26,7 @@ cleanup
 trap cleanup EXIT INT TERM
 rm -f "$picture"
 
+if guest_check; then ok "test/guest-check is built, and its unit tests pass"; else bad "test/guest-check is built, and its unit tests pass"; exit 1; fi
 setup="${MEDIUM_SETUP:-:}
 /usr/sbin/installer plan --disk /dev/vda --desktop yes"
 WITH_DESKTOP=1 DOAS=1 MEDIUM_SETUP="$setup" USERPASS_OUT="$userpassf" "$TESTDIR/mkinstalled.sh" "$img" "$passf" > "$log" 2>&1
