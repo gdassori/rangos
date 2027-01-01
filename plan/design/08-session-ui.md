@@ -313,6 +313,10 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     is there to be read when it is done. It changes nothing else, needs no clock and works for every change of console,
     not only for a question. To be taken out when wlroots reads the queue itself.
     What is typed before sway has its devices again (0.5 s under emulation) still goes nowhere.
+    When the watch cannot be had or ends (the kernel removes `/dev/input` with the last input device), the daemon says so
+    in the system log, once for each cause, and tries again after 1 s, then at longer and longer intervals up to 60 s, for
+    as long as it runs; that it works again is logged too. Until then the first keys may be lost as before, and requests
+    and questions are not affected.
   - `rang theme` writes the colours of sway, foot and swaynag anew before each session, and names the wallpaper of the
     theme, which `swaybg` draws. `swaybg` and `font-dejavu` are packages of the desktop now: without a font foot
     opens no window.

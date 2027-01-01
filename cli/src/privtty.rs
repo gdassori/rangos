@@ -14,7 +14,7 @@
 //! The daemon's end of stdin closes when the client is gone or the daemon is: that is a no. The
 //! console is given back (`release`) by this process, by the daemon when this process has ended,
 //! however it did, and by the service at its start and its stop.
-use std::ffi::{c_char, c_int, c_ulong};
+use std::ffi::{c_char, c_int, c_ulong, CStr};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -129,20 +129,98 @@ pub fn release() {
     let _ = std::fs::remove_file(CAME_FROM);
 }
 
-/// The last `event<n>` in what inotify says of a directory: each is a watch, a mask, a cookie, the
-/// length of the name, and the name with NULs after it.
-fn last_opened(mut said: &[u8]) -> Option<String> {
-    let mut last = None;
+/// What inotify says of a directory: the last `event<n>` that was opened, and whether the watch has
+/// ended, as it does with the directory. Each record is a watch, a mask, a cookie, the length of the
+/// name, and the name with NULs after it.
+fn last_opened(mut said: &[u8]) -> (Option<String>, bool) {
+    let (mut last, mut ended) = (None, false);
     while let Some((head, rest)) = said.split_at_checked(16) {
-        let len = u32::from_ne_bytes([head[12], head[13], head[14], head[15]]) as usize;
-        let Some((name, more)) = rest.split_at_checked(len) else { break };
+        let word = |at: usize| u32::from_ne_bytes([head[at], head[at + 1], head[at + 2], head[at + 3]]);
+        let Some((name, more)) = rest.split_at_checked(word(12) as usize) else { break };
+        ended |= word(4) & IN_IGNORED != 0;
         let name = String::from_utf8_lossy(name).trim_end_matches('\0').to_string();
         if name.strip_prefix("event").is_some_and(|n| n.parse::<u32>().is_ok()) {
             last = Some(name);
         }
         said = more;
     }
-    last
+    (last, ended)
+}
+
+const IN_OPEN: u32 = 0x20;
+const IN_IGNORED: u32 = 0x8000;
+const INPUTS: &CStr = c"/dev/input";
+
+/// What is opened in `dir` from now on can be read from it.
+fn watch(dir: &CStr) -> io::Result<File> {
+    extern "C" {
+        fn inotify_init1(flags: c_int) -> c_int;
+        fn inotify_add_watch(fd: c_int, path: *const c_char, mask: u32) -> c_int;
+    }
+    // SAFETY: a new descriptor (IN_CLOEXEC), which gets one owner; the path is a C string.
+    unsafe {
+        let fd = inotify_init1(0o2000000);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let opened = File::from_raw_fd(fd);
+        if inotify_add_watch(fd, dir.as_ptr(), IN_OPEN) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(opened)
+    }
+}
+
+/// Calls `wake` for what is opened, until the watch ends. That is always an error: there is no
+/// other way out.
+fn follow(mut opened: File, mut wake: impl FnMut(&str)) -> io::Error {
+    let mut said = [0; 4096];
+    loop {
+        let n = match opened.read(&mut said) {
+            Ok(n) => n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return e,
+        };
+        let (last, ended) = last_opened(&said[..n]);
+        if let Some(name) = last {
+            wake(&name);
+        }
+        if ended || n == 0 {
+            return io::Error::new(io::ErrorKind::NotFound, "the directory is gone");
+        }
+    }
+}
+
+const SHORTEST: Duration = Duration::from_secs(1);
+const LONGEST: Duration = Duration::from_secs(60);
+
+/// Runs `once` again each time it ends, after a pause that doubles up to `LONGEST`; it is the
+/// shortest again after a run that held at least that long. `once` calls what it is given when it
+/// has begun to work. `say` is told of a failure, once for as long as it stays the same, and of the
+/// end of it. `pause` waits, and says whether to go on.
+fn keep(mut once: impl FnMut(&mut dyn FnMut()) -> io::Error, mut say: impl FnMut(&str), mut pause: impl FnMut(Duration) -> bool) {
+    let (mut failed, mut wait) = (None, SHORTEST);
+    loop {
+        let mut since = None;
+        let e = once(&mut || {
+            since = Some(Instant::now());
+            if failed.take().is_some() {
+                say("the input devices are watched again");
+            }
+        });
+        if since.is_some_and(|t: Instant| t.elapsed() >= LONGEST) {
+            wait = SHORTEST;
+        }
+        let e = format!("the input devices are not watched, so the first keys after a change of console may be lost: {e}");
+        if failed.as_ref() != Some(&e) {
+            say(&e);
+            failed = Some(e);
+        }
+        if !pause(wait) {
+            return;
+        }
+        wait = (wait * 2).min(LONGEST);
+    }
 }
 
 /// For as long as the daemon runs: whoever opens an input device is followed by a uevent of one,
@@ -150,32 +228,21 @@ fn last_opened(mut said: &[u8]) -> Option<String> {
 /// but its library, wlroots 0.20, takes them only when libinput has something to read: until the
 /// next key there is no keyboard, and that key, with those right behind it, reaches no window. A
 /// uevent of the subsystem is something to read too, and libinput listens for them before it opens
-/// the first device.
-pub fn wake_inputs() -> io::Result<()> {
-    extern "C" {
-        fn inotify_init1(flags: c_int) -> c_int;
-        fn inotify_add_watch(fd: c_int, path: *const c_char, mask: u32) -> c_int;
-    }
-    const IN_OPEN: u32 = 0x20;
-    // SAFETY: a new descriptor (IN_CLOEXEC), which gets one owner; the path is a C string.
-    let mut opened = unsafe {
-        let fd = inotify_init1(0o2000000);
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
+/// the first device. The directory is not there on a machine without an input device, and goes with
+/// the last one: then it is tried again (`keep`). Questions and answers do not depend on this.
+pub fn wake_inputs(say: impl FnMut(&str)) {
+    let once = |works: &mut dyn FnMut()| match watch(INPUTS) {
+        Ok(opened) => {
+            works();
+            // A device that is gone again by now needs nothing.
+            follow(opened, |name| drop(std::fs::write(format!("/sys/class/input/{name}/device/uevent"), "change")))
         }
-        let opened = File::from_raw_fd(fd);
-        if inotify_add_watch(fd, c"/dev/input".as_ptr(), IN_OPEN) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        opened
+        Err(e) => e,
     };
-    let mut said = [0; 4096];
-    loop {
-        let n = opened.read(&mut said)?;
-        if let Some(name) = last_opened(&said[..n]) {
-            let _ = std::fs::write(format!("/sys/class/input/{name}/device/uevent"), "change");
-        }
-    }
+    keep(once, say, |wait| {
+        std::thread::sleep(wait);
+        true
+    });
 }
 
 struct Release;
@@ -486,9 +553,45 @@ mod tests {
             e
         };
         let all = [event("event1", 16), event("", 0), event("event12", 16), event("mice", 16), event("eventful", 16)].concat();
-        assert_eq!(last_opened(&all).as_deref(), Some("event12"));
-        assert_eq!(last_opened(&all[..40]).as_deref(), Some("event1"));
-        assert_eq!(last_opened(&[event("", 0), event("mouse0", 16), event("event../..", 16)].concat()), None);
+        assert_eq!(last_opened(&all), (Some("event12".into()), false));
+        assert_eq!(last_opened(&all[..40]), (Some("event1".into()), false));
+        assert_eq!(last_opened(&[event("", 0), event("mouse0", 16), event("event../..", 16)].concat()), (None, false));
+    }
+
+    #[test]
+    fn the_watch_of_the_inputs_ends_with_their_directory() {
+        let dir = std::env::temp_dir().join(format!("privtty-inputs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
+        assert_eq!(watch(&path).unwrap_err().kind(), io::ErrorKind::NotFound);
+        std::fs::create_dir(&dir).unwrap();
+        let opened = watch(&path).unwrap();
+        File::create(dir.join("event7")).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        let mut woken = Vec::new();
+        assert_eq!(follow(opened, |name| woken.push(name.to_string())).kind(), io::ErrorKind::NotFound);
+        assert_eq!(woken, ["event7"]);
+    }
+
+    #[test]
+    fn a_watch_that_fails_is_told_once_and_tried_again() {
+        let (mut said, mut waits, mut run) = (Vec::new(), Vec::new(), 0);
+        keep(
+            |works| {
+                run += 1;
+                if run == 9 {
+                    works();
+                }
+                io::Error::other(if run < 9 { "no directory" } else { "it is gone" })
+            },
+            |what| said.push(what.rsplit(": ").next().unwrap().to_string()),
+            |wait| {
+                waits.push(wait.as_secs());
+                waits.len() < 10
+            },
+        );
+        assert_eq!(said, ["no directory", "the input devices are watched again", "it is gone"]);
+        assert_eq!(waits, [1, 2, 4, 8, 16, 32, 60, 60, 60, 60]);
     }
 
     #[test]
