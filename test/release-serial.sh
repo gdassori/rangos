@@ -8,6 +8,11 @@ cd "$(dirname "$0")/.."
 ROOT=$PWD
 unset VARIANT BUILD_VERIFY BUILD_EPOCH
 . ./recipe.conf
+variant_cmdline() {
+  suffix=$(printf %s "$1" | tr - _)
+  eval "printf '%s' \"\${CMDLINE_$suffix-\$CMDLINE}\""
+}
+default_cmdline=$(variant_cmdline "$VARIANT")
 case "${1:-}" in
   '') [ "$#" -eq 0 ] || exit 2 ;;
   --host) [ "$#" -eq 1 ] || exit 2 ;;
@@ -95,6 +100,15 @@ shell = Terminal(True)
 assert qemu.prime(shell, stop_at_login=True) and len(shell.sent) == 3
 print("ok   - run.sh primes a test shell as before")
 EOF
+sed 's/^CMDLINE_core_hw=.*/CMDLINE_core_hw="quiet os.test=1"/' recipe.conf > "$tmp/recipe.conf"
+reject "recipe check refuses a variant test flag even for the default variant" "os.test is reserved" env TEST_IMAGE=0 sh "$tmp/off-alpine.sh" check
+sed -e 's/^HOSTNAME=.*/HOSTNAME=os.test=1/' -e 's/^CMDLINE_core_hw=.*/CMDLINE_core_hw="$HOSTNAME"/' recipe.conf > "$tmp/recipe.conf"
+reject "selected variant expansion cannot embed the test flag" "os.test is reserved" env VARIANT=core-hw TEST_IMAGE=0 sh "$tmp/off-alpine.sh" efi
+check "linux-virt recipe cmdline stays unchanged" test "$(variant_cmdline core-vm)" = "$CMDLINE"
+for v in core-hw desktop; do
+  check "$v recipe default contains all six D09.11 parameters" test "$(variant_cmdline "$v")" = "$CMDLINE lockdown=integrity init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 vsyscall=none randomize_kstack_offset=on"
+done
+
 [ "${1:-}" != --host ] || exit 0
 
 # Check the actual .cmdline section, not unrelated strings somewhere in the UKI.
@@ -105,7 +119,7 @@ cmdline_of() {
 dir() { if [ "$1" = "$VARIANT" ]; then echo out; else echo "out/$1"; fi; }
 for v in $VARIANTS; do
   uki=$(dir "$v")/$PRODUCT_ID.efi
-  check "$v CI UKI embeds exactly the recipe cmdline and test flag" test "$(cmdline_of "$uki")" = "$CMDLINE os.test=1"
+  check "$v CI UKI embeds exactly the recipe cmdline and test flag" test "$(cmdline_of "$uki")" = "$(variant_cmdline "$v") os.test=1"
 done
 
 # An isolated, deliberately stale build output. Copy the existing kernel/initrd and
@@ -126,13 +140,13 @@ while IFS= read -r apk; do
 done
 uki="$work/out/$PRODUCT_ID.efi"
 iso="$work/out/$PRODUCT_ID.iso"
-check "the release build starts with a stale test UKI" test "$(cmdline_of "$uki")" = "$CMDLINE os.test=1"
+check "the release build starts with a stale test UKI" test "$(cmdline_of "$uki")" = "$default_cmdline os.test=1"
 epoch=$(git log -1 --format=%ct)
 if ! (cd "$work" && unset TEST_IMAGE && SOURCE_DATE_EPOCH="$epoch" ./build.sh iso) > "$tmp/build.log" 2>&1; then
   cat "$tmp/build.log"
   bad "default build.sh iso succeeds with a stale test UKI"
 fi
-check "default ISO build replaces its stale test UKI with the release cmdline" test "$(cmdline_of "$uki")" = "$CMDLINE"
+check "default ISO build replaces its stale test UKI with the release cmdline" test "$(cmdline_of "$uki")" = "$default_cmdline"
 check "release ISO exists" test -s "$iso"
 
 # Both modes must boot through firmware, not the direct-kernel override.

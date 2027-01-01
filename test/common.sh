@@ -43,6 +43,9 @@
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
 . "$ROOT/recipe.conf"
+# Direct boot always uses out/ (the recipe default, not out/<variant>).
+cmdline_suffix=$(printf %s "$VARIANT" | tr - _)
+eval "CMDLINE=\${CMDLINE_$cmdline_suffix-\$CMDLINE}"
 # The tag carries a hash of test/Dockerfile, so a changed Dockerfile builds a new image
 # instead of reusing a stale one (T10.13 added a QEMU display module).
 QEMU_IMAGE=$PRODUCT_ID-qemu:$(sha256sum "$TESTDIR/Dockerfile" | cut -c1-12)

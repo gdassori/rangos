@@ -2038,8 +2038,8 @@ FSTAB
 	luksuuid=$(uuid_of "$root")
 	[ -n "$luksuuid" ] || die "no LUKS UUID for $root"
 	install_machine_keys
-	# D09.11: lockdown=integrity awaits the kernel capability check (T09.5).
-	install_boot_image "$(console_args) cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 vsyscall=none randomize_kstack_offset=on"
+	# D09.11/T09.5: linux-lts supports integrity lockdown. New installs only.
+	install_boot_image "$(console_args) cryptroot=UUID=$luksuuid cryptdm=$BOOT_MAP root=/dev/mapper/$BOOT_MAP rw lockdown=integrity init_on_alloc=1 slab_nomerge page_alloc.shuffle=1 vsyscall=none randomize_kstack_offset=on"
 
 	install_boot_loader
 

@@ -224,8 +224,12 @@ mv "$(dir "$other")/$PRODUCT_ID.iso" "$tmp/kept"
 refused "a variant without an ISO" "no out/$other/$PRODUCT_ID.iso" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 truncate -s 2G "$(dir "$other")/$PRODUCT_ID.iso"
 refused "an ISO of 2 GiB" "not under 2 GiB" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
+# The hardware variants must not accept the common linux-virt cmdline.
 cp "out/$PRODUCT_ID.iso" "$(dir "$other")/$PRODUCT_ID.iso"
-refused "the ISO of another variant" "the VARIANT_ID of its UKI is $VARIANT, not $other" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
+refused "a hardware ISO with the common command line" "not a release image, its command line is" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
+# Test identity separately using the other linux-lts variant with the same cmdline.
+cp "$(dir "$3")/$PRODUCT_ID.iso" "$(dir "$other")/$PRODUCT_ID.iso"
+refused "the ISO of another variant" "the VARIANT_ID of its UKI is $3, not $other" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 mv "$tmp/kept" "$(dir "$other")/$PRODUCT_ID.iso"
 # The start of the ESP in the second entry of the partition table (sectors 2 and on).
 cp "out/$PRODUCT_ID.iso" "$tmp/kept"

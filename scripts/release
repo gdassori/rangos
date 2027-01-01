@@ -76,15 +76,19 @@ def output(*command):
 
 
 def recipe():
-    """The recipe as the build reads it, and the lock file of each variant."""
+    """The recipe as the build reads it, and each variant's lock and cmdline."""
     keys = "PRODUCT_ID PRODUCT_VERSION CHANNEL CMDLINE VARIANT VARIANTS ALPINE_BRANCH ALPINE_MIRROR ARCH".split()
     script = ". ./recipe.conf\n" + "".join(f'printf "%s\\n" "${k}"\n' for k in keys)
     script += ('for v in $VARIANTS; do s=$(printf %s "$v" | tr - _)\n'
-               'eval "printf \'%s\\n\' \\"\\${LOCK_FILE_$s-$LOCK_FILE}\\""; done\n')
+               'eval "printf \'%s\\n\' \\"\\${LOCK_FILE_$s-$LOCK_FILE}\\""\n'
+               'eval "printf \'%s\\n\' \\"\\${CMDLINE_$s-$CMDLINE}\\""; done\n')
     lines = output("env", "-i", "PATH=" + os.environ["PATH"], "sh", "-euc", script).splitlines()
     r = dict(zip(keys, lines))
     r["VARIANTS"] = r["VARIANTS"].split()
-    r["locks"] = dict(zip(r["VARIANTS"], lines[len(keys):], strict=True))
+    variants = r["VARIANTS"]
+    values = lines[len(keys):]
+    r["locks"] = dict(zip(variants, values[::2], strict=True))
+    r["cmdlines"] = dict(zip(variants, values[1::2], strict=True))
     return r
 
 
@@ -212,7 +216,7 @@ def root_os_release(initrd, tools):
 def check_iso(iso, variant, r, epoch, commit, tools):
     uki = booted(iso, tools)
     command = [text.rstrip(b"\0").decode() for text in sections(uki, b".cmdline")]
-    need(command == [r["CMDLINE"]], f"not a release image, its command line is {command}")
+    need(command == [r["cmdlines"][variant]], f"not a release image, its command line is {command}")
     release, initrd = sections(uki, b".osrel"), sections(uki, b".initrd")
     need(len(release) == len(initrd) == 1, "not one os-release and one root filesystem in it")
     # `./build.sh iso` takes the root filesystem that is there, whatever commit that is of.

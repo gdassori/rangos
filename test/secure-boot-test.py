@@ -112,7 +112,8 @@ class HardeningChecks(unittest.TestCase):
         return {
             "kernel": "1.2.3-0-lts", "securityfs": "mounted",
             "lockdown": "none [integrity] confidentiality",
-            "lockdown_config": "enabled", "lockdown_arg": "absent",
+            "lockdown_config": "enabled", "lockdown_arg": "integrity",
+            "cmdline_flags": " ".join(sb.HARDENING_FLAGS), "boot_module": "loaded",
             **sb.HARDENING_VALUES, **overrides,
         }
 
@@ -153,7 +154,7 @@ class HardeningChecks(unittest.TestCase):
             good.replace("none [integrity] confidentiality", "[none] [integrity] confidentiality"),
             good.replace("securityfs=mounted", "securityfs=unavailable"),
             good.replace("lockdown_config=enabled", "lockdown_config=disabled"),
-            good.replace("lockdown_arg=absent", "lockdown_arg=unknown"),
+            good.replace("lockdown_arg=integrity", "lockdown_arg=unknown"),
             good + "unexpected=1\n",
         ]
         for output in invalid:
@@ -171,6 +172,18 @@ class HardeningChecks(unittest.TestCase):
                     with patch.object(sb.qemu, "run_capture", return_value=(self.output(fields), 0)), \
                             self.assertRaisesRegex(RuntimeError, "D09.11 sysctl mismatch"):
                         sb.check_hardening(vm)
+
+    def test_phase_two_requires_integrity_flags_and_module(self):
+        for overrides in (
+                {"lockdown": "[none] integrity confidentiality"},
+                {"lockdown_arg": "absent"}, {"boot_module": "missing"},
+                {"cmdline_flags": ""}, {"cmdline_flags": " ".join(sb.HARDENING_FLAGS[:-1])},
+                {"cmdline_flags": " ".join(sb.HARDENING_FLAGS) + " invalid"},
+                {"cmdline_flags": " ".join(sb.HARDENING_FLAGS) + " slab_nomerge"}):
+            with self.subTest(overrides=overrides), patch.object(
+                    sb.qemu, "run_capture", return_value=(self.output(self.fields(**overrides)), 0)), \
+                    self.assertRaises(RuntimeError):
+                sb.check_hardening(Mock())
 
     def test_probe_failure_and_firmware_order(self):
         vm = Mock()
@@ -199,10 +212,13 @@ class HardeningChecks(unittest.TestCase):
             config = root / "config.gz"
             config.write_bytes(gzip.compress(b"CONFIG_SECURITY_LOCKDOWN_LSM=y\n"))
             cmdline = root / "cmdline"
-            cmdline.write_text("fixture-private-value=not-reported lockdown=integrity\n")
+            cmdline.write_text("fixture-private-value=not-reported " + " ".join(sb.HARDENING_FLAGS) + "\n")
+            modules = root / "modules"
+            modules.write_text("virtio_pci 123 0 - Live 0x0\n")
             script = sb.HARDENING
             for old, new in (("/proc/mounts", mounts), ("/sys/kernel/security", sec),
-                             ("/proc/config.gz", config), ("/proc/cmdline", cmdline)):
+                             ("/proc/config.gz", config), ("/proc/cmdline", cmdline),
+                             ("/proc/modules", modules)):
                 script = script.replace(old, str(new))
             stubs = ("uname() { echo 1.2.3-0-lts; }\n"
                      "mount() { return 1; }\n"
@@ -213,7 +229,11 @@ class HardeningChecks(unittest.TestCase):
             output = subprocess.check_output(["sh", "-c", stubs + script], text=True)
             self.assertNotIn("not-reported", output)
             fields = sb.hardening_fields(output)
-            self.assertEqual(fields, self.fields(lockdown_arg="integrity"))
+            self.assertEqual(fields, self.fields())
+            cmdline.write_text(" ".join(sb.HARDENING_FLAGS) + " init_on_alloc=0\n")
+            conflicting = sb.hardening_fields(subprocess.check_output(
+                ["sh", "-c", stubs + script], text=True))
+            self.assertTrue(conflicting["cmdline_flags"].endswith(" invalid"))
             (sec / "lockdown").unlink()
             config.write_bytes(gzip.compress(b"# CONFIG_SECURITY_LOCKDOWN_LSM is not set\n"))
             fields = sb.hardening_fields(subprocess.check_output(

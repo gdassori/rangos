@@ -34,7 +34,7 @@ value SetupMode SetupMode-{EFI_GLOBAL}
 """
 PROBE_STATE = STATE + f"value UnsignedRejected T094UnsignedRejected-{PROBE_GUID}\n"
 
-# T09.5: measure the *running* release-signed linux-lts after proving the
+# T09.5: check the *running* release-signed linux-lts after proving the
 # firmware state. Only the disposable guest is read; securityfs may not yet be
 # mounted. An unavailable interface is not proof of an unsupported kernel.
 HARDENING_VALUES = {
@@ -46,6 +46,10 @@ HARDENING_VALUES = {
     "fs.protected_fifos": "1",
     "fs.protected_regular": "1",
 }
+HARDENING_FLAGS = (
+    "lockdown=integrity", "init_on_alloc=1", "slab_nomerge",
+    "page_alloc.shuffle=1", "vsyscall=none", "randomize_kstack_offset=on",
+)
 HARDENING = r"""
 set -eu
 printf 'kernel=%s\n' "$(uname -r)"
@@ -70,14 +74,29 @@ fi
 printf 'lockdown_config=%s\n' "$config"
 # Report only the lockdown argument, not the kernel command line in full.
 arg=absent
+flags=
 set -f
 for word in $(cat /proc/cmdline); do
     case "$word" in
         lockdown=integrity|lockdown=confidentiality|lockdown=none) arg=${word#lockdown=} ;;
         lockdown=*) arg=other ;;
     esac
+    case "$word" in
+        lockdown=integrity|init_on_alloc=1|slab_nomerge|page_alloc.shuffle=1|vsyscall=none|randomize_kstack_offset=on)
+            flags="$flags $word" ;;
+        lockdown|lockdown=*|init_on_alloc|init_on_alloc=*|slab_nomerge=*|page_alloc.shuffle|page_alloc.shuffle=*|vsyscall|vsyscall=*|randomize_kstack_offset|randomize_kstack_offset=*)
+            flags="$flags invalid" ;;
+    esac
 done
 printf 'lockdown_arg=%s\n' "$arg"
+printf 'cmdline_flags=%s\n' "${flags# }"
+# virtio_pci is a module (not built in) in this linux-lts guest. The
+# guest reached the ESP via it and booted with lockdown enabled.
+if grep -q '^virtio_pci ' /proc/modules; then
+    echo boot_module=loaded
+else
+    echo boot_module=missing
+fi
 for key in """ + " ".join(HARDENING_VALUES) + r"""; do
     value=$(sysctl -n "$key" 2>/dev/null) || value=unavailable
     printf '%s=%s\n' "$key" "$value"
@@ -89,11 +108,12 @@ def hardening_fields(output):
     """Require one unambiguous observation for every expected field."""
     expected = set(HARDENING_VALUES) | {
         "kernel", "securityfs", "lockdown", "lockdown_config", "lockdown_arg",
+        "cmdline_flags", "boot_module",
     }
     fields = {}
     for line in output.splitlines():
         key, sep, value = line.partition("=")
-        if not sep or key not in expected or key in fields or not value:
+        if not sep or key not in expected or key in fields or (not value and key != "cmdline_flags"):
             raise RuntimeError(f"invalid hardening observation: {line!r}")
         fields[key] = value
     if set(fields) != expected:
@@ -135,11 +155,17 @@ def check_hardening(vm):
     if rc != 0 or output is None:
         raise RuntimeError("could not read hardening observations")
     fields = hardening_fields(output)
-    # This first measurement records rather than asserts a lockdown mode:
-    # the supported parameter/alternative must be decided from actual evidence.
     print("note - T09.5 lockdown: " + lockdown_result(fields), flush=True)
     for key in ("kernel", "securityfs", "lockdown", "lockdown_config", "lockdown_arg"):
         print(f"note - T09.5 {key}: {fields[key]}", flush=True)
+    if (fields["lockdown"] != "none [integrity] confidentiality" or
+            fields["lockdown_arg"] != "integrity"):
+        raise RuntimeError("D09.11 lockdown integrity not active")
+    if sorted(fields["cmdline_flags"].split()) != sorted(HARDENING_FLAGS):
+        raise RuntimeError("D09.11 cmdline flags missing, conflicting or duplicated")
+    if fields["boot_module"] != "loaded":
+        raise RuntimeError("D09.11 expected virtio_pci boot module not loaded")
+    print("ok   - T09.5: integrity, six cmdline parameters and boot module match", flush=True)
     mismatches = [f"{key}={fields[key]} (wanted {value})"
                   for key, value in HARDENING_VALUES.items() if fields[key] != value]
     if mismatches:
