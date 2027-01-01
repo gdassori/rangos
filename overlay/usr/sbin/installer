@@ -1510,6 +1510,13 @@ install_ao() {
 		chown 0:0 "$target/usr/bin/$b"
 		chmod 755 "$target/usr/bin/$b"
 	done
+	# Views in windows of their own (D07.4): on the medium with the desktop only. Without it the
+	# launcher opens them in a terminal window.
+	if [ -x /usr/bin/vw-gui ]; then
+		cp /usr/bin/vw-gui "$target/usr/bin/vw-gui"
+		chown 0:0 "$target/usr/bin/vw-gui"
+		chmod 755 "$target/usr/bin/vw-gui"
+	fi
 	mkdir -p "$target/usr/libexec/os"
 	ln -sf /usr/bin/ao "$target/usr/libexec/os/ao-priv"
 	cp /usr/libexec/os/os-launcher "$target/usr/libexec/os/os-launcher"

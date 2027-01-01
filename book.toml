@@ -11,3 +11,5 @@ create-missing = false
 [output.html]
 default-theme = "light"
 preferred-dark-theme = "navy"
+
+additional-css = ["theme/rang.css"]
