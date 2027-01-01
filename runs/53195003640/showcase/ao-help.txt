@@ -3,7 +3,7 @@ usage: ao <verb> [--json] [args...]
   try        install a package until the session ends, not recorded
   rm         remove a package and record it in /etc
   --deb      install a .deb file or package in the box `deb`
-  --app      install into the /data apps sysroot
+  --sandbox  run a package apart from your files, in a root of its own
   mise       install mise, and language toolchains through it
   search     search available packages
   list       list installed packages
