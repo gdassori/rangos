@@ -573,6 +573,8 @@ by itself and the document says so.
     what was answered; a line `rule` after it says whether the rule was kept, and who asked is told if not: then the
     request is asked again next time, and an approved one is done this once.
   - Serial console only, or a console under 80x24: refused, never asked elsewhere (R06.3 wanted it there; not built).
+  - `os-privd` also sees to it that the desktop has its keyboard back after a change of console (F149, D08.3): it sends a
+    uevent after each opening of an input device. That has nothing to do with a request, and no request can ask for it.
   - The managed settings of Claude Code above are not part of T06.2 as built; nothing here depends on them.
 
 ### D06.9 Privacy: what leaves the machine

@@ -1196,6 +1196,11 @@ fn listen() -> io::Result<()> {
     // the first login: a console that is made later takes the font of the one on the screen.
     privtty::release();
     let _held = privtty::console();
+    // Without it the daemon does all it is asked; what does not work is in the system log.
+    let warn = |what: &str| drop(tool("logger").args(["-t", NAME, "-p", "daemon.warning", "--", what]).status());
+    if let Err(e) = std::thread::Builder::new().spawn(move || privtty::wake_inputs(warn)) {
+        warn(&format!("the input devices are not watched: {e}"));
+    }
     std::fs::create_dir_all("/run/os")?;
     let _ = std::fs::remove_file(SOCKET);
     let listener = UnixListener::bind(SOCKET)?;
