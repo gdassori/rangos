@@ -176,7 +176,8 @@ fn entries(listing: &[u8]) -> Result<Vec<Entry>, String> {
 }
 
 /// The files of `/etc` that are written by this program or the installer after the tree is
-/// laid: neither they nor a directory above them may be a link that leads elsewhere.
+/// laid: neither they nor a directory above them may be a link that leads elsewhere. An `x` at the
+/// end stands for any file of that directory.
 fn written(product: &str) -> Vec<String> {
     let fixed = ["hostname", "inittab", "timezone", "keymap/x", "fstab", "crypttab", "kernel/cmdline", "apk/world", "apk/world.lock", "conf.d/loadkmap", "runlevels/boot/x", "init.d/x"];
     let secret = ["shadow", "machine-id", "ssh/x", "iwd/x", "NetworkManager/system-connections/x"];
@@ -233,6 +234,18 @@ fn refusals(tree: &[Entry], product: &str) -> Vec<String> {
         } else if READ.iter().any(|r| p == r || r.ends_with('/') && p.starts_with(r) || *r == "apk/repositories" && p.starts_with("apk/repositories.d/")) {
             no.push(format!("{} is a link, where it is decided who is root", shown(p)));
         }
+    }
+    // A file in place of a directory, or the other way round: git would take away what is there, with
+    // all that is below it (a directory `fstab`, and a file `ssh` over the host keys), when the disk
+    // is erased already.
+    let written = written(product);
+    let has_dir = |p: &str| dirs.contains(p) || written.iter().any(|w| above(w).any(|d| d == p));
+    let has_file = |p: &str| p == "localtime" || local(p) || written.iter().any(|w| w == p && !w.ends_with("/x"));
+    for e in tree {
+        if e.mode != "120000" && has_dir(&e.path) {
+            no.push(format!("{} is a file, where an /etc has a directory", shown(&e.path)));
+        }
+        no.extend(above(&e.path).filter(|p| has_file(p)).last().map(|p| format!("{} is a directory, where an /etc has a file", shown(p))));
     }
     no.sort();
     no.dedup();
@@ -396,18 +409,18 @@ fn unusual(files: &Files, read: &dyn Fn(&str) -> Vec<u8>, all: &[Account], group
         let under = |dir: &str| path.strip_prefix(dir).filter(|rest| !rest.is_empty());
         let as_fresh = fresh.get(*path) == Some(to);
         if *path == "doas.conf" || under("doas.d/").is_some() {
-            found.extend(more(path, FRESH_DOAS).iter().map(|rule| format!("a rule in {path}: {rule}")));
+            found.extend(more(path, FRESH_DOAS).iter().map(|rule| format!("a rule in {}: {rule}", shown(path))));
         } else if let Some(service) = under("runlevels/") {
             if !as_fresh {
                 let name = service.rsplit('/').next().unwrap_or(service);
                 let odd = to.as_ref().filter(|to| **to != format!("/etc/init.d/{name}")).map(|to| format!(" (a link to {})", shown(to))).unwrap_or_default();
-                found.push(format!("a service that starts: {service}{odd}"));
+                found.push(format!("a service that starts: {}{odd}", shown(service)));
             }
         } else if let Some(name) = under("apk/keys/") {
             let key = read(path);
             if !medium.keys.contains(&key) {
                 let whose = if vendors_key(name, &key) { "pinned in rang" } else { "NOT a key of this medium" };
-                found.push(format!("a key packages may be signed with: {name}, {whose} (sha256 {})", sha256::hex(&key)));
+                found.push(format!("a key packages may be signed with: {}, {whose} (sha256 {})", shown(name), sha256::hex(&key)));
             }
         } else if *path == "apk/repositories" || under("apk/repositories.d/").is_some() {
             found.extend(more(path, &medium.repositories).iter().map(|source| format!("a source of packages: {source}")));
@@ -710,14 +723,18 @@ fn lay(more: &[&str], out: &mut dyn Write) -> Result<(), String> {
             gone.push(path);
         }
     }
+    // What its .gitignore names is not in any commit: nobody can say what the other machine had there.
+    let ignored: BTreeSet<Vec<u8>> = pkg::git_out(&["ls-files", "-z", "--others", "--ignored", "--exclude-standard"])?.split(|b| *b == 0).filter(|p| !p.is_empty()).map(<[u8]>::to_vec).collect();
+    let secret = diff::never_commit(&ignored);
+    let ignored: Vec<String> = ignored.iter().filter(|p| !secret.contains(p)).map(|p| String::from_utf8_lossy(p).into_owned()).filter(|p| !local(p)).collect();
     if !more.is_empty() {
         write("/etc/apk/world", world.as_bytes())?;
     }
     let mut say = |line: String| writeln!(out, "{line}").map_err(|e| e.to_string());
     say("/etc is that of the repository. Compared with a fresh installation of the same packages:".into())?;
-    for (what, paths) in [("other content", &changed), ("only in the repository", &new), ("not in the repository, removed", &gone)] {
+    for (what, paths) in [("other content", &changed), ("only in the repository", &new), ("not in the repository, removed", &gone), ("named by its .gitignore, as this installation has it", &ignored)] {
         if !paths.is_empty() {
-            say(format!("  {what}: {}", paths.join(" ")))?;
+            say(format!("  {what}: {}", shown(&paths.join(" "))))?;
         }
     }
     if !new.is_empty() {
@@ -816,6 +833,25 @@ mod tests {
             (("120000", 9, "NetworkManager"), "NetworkManager is a link"),
             (("120000", 9, "prod/secrets"), "prod/secrets is a link"),
             (("120000", 9, "runlevels"), "runlevels is a link"),
+            // What git would take away, to make room for it.
+            (("100644", 9, "fstab/x"), "fstab is a directory, where an /etc has a file"),
+            (("100644", 9, "crypttab/a/b"), "crypttab is a directory"),
+            (("100644", 9, "hostname/x"), "hostname is a directory"),
+            (("100644", 9, "kernel/cmdline/x"), "kernel/cmdline is a directory"),
+            (("120000", 9, "machine-id/x"), "machine-id is a directory"),
+            (("100644", 9, "shadow/x"), "shadow is a directory"),
+            (("100644", 9, "timezone/x"), "timezone is a directory"),
+            (("100644", 9, "localtime/x"), "localtime is a directory"),
+            (("100644", 9, "conf.d/loadkmap/x"), "conf.d/loadkmap is a directory"),
+            (("100644", 9, "ssh/ssh_host_ed25519_key/x"), "ssh/ssh_host_ed25519_key is a directory"),
+            (("100644", 9, "ssh"), "ssh is a file, where an /etc has a directory"),
+            (("100755", 9, "iwd"), "iwd is a file"),
+            (("100644", 9, "kernel"), "kernel is a file"),
+            (("100644", 9, "NetworkManager/system-connections"), "NetworkManager/system-connections is a file"),
+            (("100644", 9, "prod/secrets"), "prod/secrets is a file"),
+            (("100644", 9, "runlevels/boot"), "runlevels/boot is a file"),
+            (("100644", 9, "doas.d"), "doas.d is a file"),
+            (("100644", 9, "apk/commit_hooks.d"), "apk/commit_hooks.d is a file"),
         ] {
             let no = refusals(&tree(&[entry]), "prod");
             assert!(no.len() == 1 && no[0].contains(why), "{entry:?}: {no:?}");
@@ -823,6 +859,11 @@ mod tests {
         }
         let large: Vec<_> = ["a", "b", "c", "d", "e"].map(|p| ("100644", MAX_FILE, p)).to_vec();
         assert_eq!(refusals(&tree(&large), "prod"), ["it has 14 files with 80 MiB"]);
+        // The keys this machine signs with, by the name the product has here.
+        let key = format!("{}/secrets/db.key", pkg::product_id());
+        assert!(refusals(&tree(&[("100644", 1, &format!("{key}/x"))]), &pkg::product_id()).contains(&format!("{key} is a directory, where an /etc has a file")));
+        // Beside them, in directories that are there.
+        assert_eq!(refusals(&tree(&[("100644", 1, "ssh/sshd_config.d/x.conf"), ("100644", 1, "kernel/x"), ("100644", 1, "fstab.d/x"), ("100644", 1, "app/x")]), "prod"), Vec::<String>::new());
         // Another repository, and one whose accounts are a link.
         assert!(refusals(&[], "prod")[0].starts_with("it is not the /etc of an installed prod: no apk/world, "));
         let mut linked = tree(&[]);
@@ -958,6 +999,11 @@ mod tests {
         }
         for path in ["sudoers", "sudoers.d/x", "apk/config", "apk/commit_hooks.d/x", "crontabs/me", "ld-musl-x86_64.path", "NetworkManager/dispatcher.d/x", "udev/rules.d/x.rules", "network/if-up.d/x", "profile.d/x.sh"] {
             assert!(f().with(path, "").said()[0].starts_with(&format!("{path}: root runs")), "{path}");
+        }
+        // A name does not turn the line around.
+        for path in ["apk/keys/b\u{202e}.pub", "doas.d/b\u{202e}", "runlevels/default/b\u{202e}", "profile.d/b\u{202e}"] {
+            let said = f().with(path, "other").said().join("|");
+            assert!(said.contains("b?") && !said.contains('\u{202e}'), "{said}");
         }
         assert!(f().with("apk/keys/b.pub", "other").said()[0].contains("b.pub, NOT a key of this medium"));
     }

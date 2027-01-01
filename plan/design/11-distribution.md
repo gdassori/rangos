@@ -417,7 +417,8 @@ never asks for root.
   that away, so none claims to. In this order, all before the disk is touched:
   1. What is refused whatever the person says: another kind of entry than a file, a program or a link (submodules; git
      knows no devices and no setuid), a name with `..`, `.git` or control characters, more than 16 MiB in a file,
-     64 MiB or 20 000 files in all; a link where the installation writes; no `/etc` of this system (its world,
+     64 MiB or 20 000 files in all; a link where the installation writes; a directory in place of a file that this
+     machine has of its own, or a file in place of a directory (git would make room for it when the disk is erased already); no `/etc` of this system (its world,
      lock, accounts, `os-greetd`, `priv.policy`); an account whose password field is not `x`, two accounts with one number; a world that is
      not the lock's. **A secret in any commit** (the files of X22, a token, a private key: the look of `rang remote
      push`, D09.17) is refused too, by name: who could read the repository has it already.
@@ -441,7 +442,9 @@ never asks for root.
        in, and before the first start, the installer names every file that differs: that list needs nobody's word.
        Rejected: sums of all fresh files in `rang`, which would be out of date with every update of a package.
   3. The yes is for that commit: typed at the terminal, or `from_commit` with the whole id. A branch that moved in
-     between is refused.
+     between is refused. **Before it nothing of the repository is used, only read**: its keys and its sources of packages
+     go to `apk`, which runs as root, after the yes. So a lock that is partly gone from the mirror is named after the
+     yes, and still before the disk is touched.
 - **Packages** are pinned by the checksum in the lock, not only by version, and checked with the keys of the medium
   and those pinned in `rang` for a vendor. A key only the repository brings is a refusal, with `from_keys = "yes"`
   as the way on: with it, whoever has its other half can install anything. Alpine's mirror keeps only
@@ -468,6 +471,7 @@ never asks for root.
   the vault's key (`rang vault import`), the home (`rang backup`).
 - **git keeps no modes and owners.** A file a package brings keeps those of the package; one that only the
   repository has is `root`'s with mode 644, and the installer names these, so that the person closes what was closed.
+  A file that the repository's `.gitignore` names is in no commit: it stays as this installation has it, and is named.
   Rejected: 600 for them all, which breaks what services and programs of the user read, without a word.
 - **The login of a private address** is typed at git's own prompt, or is in a file (`from_login_file`) that a
   credential helper reads: it is in no argument, environment, log or file of the new disk. It goes to that one server;

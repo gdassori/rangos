@@ -37,6 +37,8 @@ const RULE: &str = "permit nopass :wheel as root cmd /usr/bin/uptime";
 /// By this git would write a name of its own for `$Id$`.
 const ATTRIBUTES: &str = "motd ident\n";
 const MOTD: &str = "changed $Id$\n";
+/// The package source of the repository `source`: a listener of this program, on the medium.
+const SOURCE: &str = "127.0.0.1:8099";
 /// Runs a command with the recovery key of an installation kept off the screen (F40).
 const PRIVATE: &str = include_str!("../../private-install.sh");
 
@@ -375,10 +377,22 @@ pub fn repositories(report: &mut Report, more: &[&str]) -> Result<(), String> {
     let key = Repository::copy(all, "key")?;
     key.put("100644", "apk/keys/other.rsa.pub", "other\n")?;
     key.commit()?;
+    // One in which git would take away what the installer has written, when the disk is erased already.
+    let places = Repository::copy(all, "places")?;
+    places.git(&["update-index", "--force-remove", "fstab", "iwd/main.conf"], None)?;
+    places.put("100644", "fstab/x", "x\n")?;
+    places.put("100644", "iwd", "x\n")?;
+    places.commit()?;
     let gone = Repository::copy(all, "gone")?;
     let lock = gone.git(&["show", "main:apk/world.lock"], None)?;
     gone.put("100644", "apk/world.lock", &other_version(&lock, "jq", "0.1-r0"))?;
     gone.commit()?;
+    // With a key and a source of packages of its own; the lock keeps it from being installed.
+    let source = Repository::copy(all, "source")?;
+    source.put("100644", "apk/world.lock", &other_version(&lock, "jq", "0.1-r0"))?;
+    source.put("100644", "apk/keys/other.rsa.pub", "other\n")?;
+    source.put("100644", "apk/repositories", &format!("{}http://{SOURCE}/main\n", source.git(&["show", "main:apk/repositories"], None)?))?;
+    source.commit()?;
     let zones = Repository::copy(all, "nozones")?;
     for name in ["apk/world", "apk/world.lock"] {
         let text = zones.git(&["show", &format!("main:{name}")], None)?;
@@ -419,7 +433,7 @@ fn refusals<'a>(url: &str, commit: &'a str) -> Vec<Refusal<'a>> {
         of("a submodule and links where the installation writes or the review looks, by name", &["--from", &open("kinds")], &["periodic is a link", "mod is a repository of its own", "hostname is a link"]),
         of("Done-check: a repository with a secret in an old commit, by name", &["--from", &open("secret")], &["shadow: "]),
         of("a key only the repository brings, until the person allows it", &["--from", &open("key")], &["other.rsa.pub, NOT a key of this medium", "from_keys"]),
-        of("a version that is gone from the mirror, by name", &["--from", &open("gone")], &["gone: jq-0.1-r0", "from_packages"]),
+        of("a directory in place of fstab and a file in place of iwd, by name", &["--from", &open("places")], &["fstab is a directory, where an /etc has a file", "iwd is a file, where an /etc has a directory"]),
         of("without a yes the newest versions instead, and it says that it is not the same world.lock", &["--from", &open("gone"), "--from-packages", "newest"], &["this will NOT be the world.lock", "from_commit = "]),
         of("a wrong login, by the server, and git asks nothing", &["--from", &format!("{url}/system.git"), "--from-login-file", "/tmp/no-login"], &["Authentication failed"]),
         of("the answer desktop beside a repository, which says it itself", &["--from", BUNDLE, "--desktop", "yes"], &["desktop does not go with --from"]),
@@ -467,6 +481,11 @@ fn refuses(report: &mut Report, heard: &mut Heard, url: &str, commit: &str) -> R
         let ended = run(&options)?;
         report.check(&format!("refused: {}", r.what), ended.code == Some(1) && r.says.iter().all(|s| ended.said.contains(s)), &ended.told());
     }
+    // The id of the commit is in what the first answer says.
+    let gone = format!("{url}/open-gone.git");
+    let id = the_commit(&run(&["--from", &gone])?.said);
+    let ended = run(&["--from", &gone, "--from-commit", &id])?;
+    report.check("refused: a version that is gone from the mirror, by name", ended.code == Some(1) && ended.said.contains("gone: jq-0.1-r0") && ended.said.contains("from_packages"), &ended.told());
     let ended = run(&["--from", &format!("{url}/open-nozones.git"), "--timezone", "Europe/Rome"])?;
     let added = between(&ended.said, "the other one did not have:", "\n").split_whitespace().any(|w| w == "tzdata");
     report.check(
@@ -489,6 +508,38 @@ fn refuses(report: &mut Report, heard: &mut Heard, url: &str, commit: &str) -> R
         ended.code == Some(1) && ended.said.contains(&format!("its last commit: {commit}")) && ended.said.contains("that was no yes") && blank(NEW)?,
         &ended.told().replace(&heard.needle, "***"),
     );
+    not_before_the_yes(report, heard, url)
+}
+
+/// The id that a refused installation gives to say yes with.
+fn the_commit(said: &str) -> String {
+    between(said, "from_commit = \"", "\"").to_string()
+}
+
+/// The keys and the sources of packages of a repository are used after the yes, and not before it:
+/// root's apk would read there what whoever wrote the repository has put there.
+fn not_before_the_yes(report: &mut Report, heard: &mut Heard, url: &str) -> Result<(), String> {
+    let listener = std::net::TcpListener::bind(SOURCE).map_err(|e| format!("{SOURCE}: {e}"))?;
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = asked.clone();
+    // It answers nothing. The thread ends with this program.
+    std::thread::spawn(move || {
+        for _ in listener.incoming() {
+            count.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+    let source = format!("{url}/open-source.git");
+    let argv = ["installer", "run", "--answers", ANSWERS, "--from", &source, "--from-keys", "yes"];
+    let no = heard.of(terminal::talk(&argv, &[("Type yes: ", "no")])?);
+    let before = asked.load(Ordering::SeqCst);
+    let shown = no.said.contains(&format!("a source of packages: http://{SOURCE}/main")) && no.said.contains("other.rsa.pub, NOT a key of this medium");
+    report.check("the source of packages of a repository is shown, and after a no nobody has asked it for anything", no.code == Some(1) && shown && no.said.contains("that was no yes") && before == 0, &format!("asked {before} times\n{}", no.told()));
+    let id = the_commit(&heard.of(run(&argv)?).said);
+    let without = asked.load(Ordering::SeqCst);
+    report.check("nor without a terminal, where the id is there to say yes with", id.len() == 40 && without == 0, &format!("asked {without} times; the id: {id:?}"));
+    let yes = heard.of(run(&[&argv[..], &["--from-commit", &id]].concat())?);
+    let after = asked.load(Ordering::SeqCst);
+    report.check("with the yes it is asked (so the two above would have seen it), and a lock that is gone is refused", yes.code == Some(1) && after > 0 && yes.said.contains("gone: jq-0.1-r0") && blank(NEW)?, &format!("asked {after} times\n{}", yes.told()));
     Ok(())
 }
 

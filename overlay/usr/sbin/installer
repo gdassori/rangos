@@ -760,7 +760,7 @@ from_look() {
 		: > "$from_root/.rebuild" || die "run: no root to read the repository in; refusing before touching the disk"
 	case $from_repo in
 		/*)
-			[ -r "$from_repo" ] || die "run: cannot read $from_repo; refusing before touching the disk"
+			{ [ -f "$from_repo" ] || [ -d "$from_repo" ]; } && [ -r "$from_repo" ] || die "run: cannot read $from_repo, or it is no file and no directory; refusing before touching the disk"
 			[ "$(du -sk "$from_repo" | cut -f1)" -le 262144 ] || die "run: $from_repo has more than 256 MiB; refusing before touching the disk"
 			cp -R "$from_repo" "$from_root/from" && chown -R 65534:65534 "$from_root/from" || die "run: cannot read $from_repo; refusing before touching the disk" ;;
 	esac
@@ -789,14 +789,13 @@ from_apk() {
 	apk --root "$fa_in" --keys-dir "$from_root/out/keys" --repositories-file "$from_root/out/repositories" --no-cache "$@"
 }
 
-# from_pick: $from_list, the packages to install; refuses what the mirror cannot give. $from_more:
-# what the other machine did not have and this one keeps: its firmware, and the time zones if one
-# was given.
-from_pick() {
+# from_needs: what there is to say before the question. $from_base: what the installer itself needs.
+# $from_more: what the other machine did not have and this one keeps: its firmware, and the time
+# zones if one was given. Nothing of the repository is used here: no key, no source of packages.
+from_needs() {
 	o=$from_root/out
 	if [ -n "$(ls "$o/foreign")" ]; then
 		[ "$from_keys" = yes ] || die "run: the repository brings keys which are not those of this medium: $(cd "$o/foreign" && echo ./*). Whoever has the other half can install anything on the new machine. If that is right: from_keys = \"yes\" (--from-keys yes); refusing before touching the disk"
-		cp "$o"/foreign/* "$o/keys/"
 	fi
 	# What the installer itself needs is installed too, and taken out again at the end if the
 	# other machine did not have it (`rang rebuild lay`).
@@ -809,6 +808,13 @@ from_pick() {
 		grep -q "^$p " "$o/locked" || from_more="$from_more $p"
 	done
 	[ -z "$from_more" ] || log "this machine needs, and the other one did not have:$from_more"
+	[ "$from_packages" != newest ] || log "the packages are the newest ones: this will NOT be the world.lock of the repository"
+}
+
+# from_pick: $from_list, the packages to install; refuses what the mirror cannot give. After
+# from_consent: from here on apk, as root, reads the sources of the repository with its keys.
+from_pick() {
+	[ -z "$(ls "$o/foreign")" ] || cp "$o"/foreign/* "$o/keys/"
 	mkdir "$from_root/try"
 	apk --root "$from_root/try" --initdb add >/dev/null
 	fp=1
@@ -826,10 +832,7 @@ from_pick() {
 		die "run: $(printf '%s\n' "$gone" | wc -l) packages of world.lock are not at its sources any more, so the same system cannot be installed. With from_packages = \"newest\" (--from-packages newest) it gets the versions of today, and another world.lock; refusing before touching the disk"
 	fi
 	from_list=$(cat "$o/pins")
-	if [ "$from_packages" = newest ]; then
-		from_list=$(cat "$o/world")
-		log "the packages are the newest ones: this will NOT be the world.lock of the repository"
-	fi
+	[ "$from_packages" != newest ] || from_list=$(cat "$o/world")
 	from_list="$from_list $from_base $from_more"
 	# shellcheck disable=SC2086
 	fp_out=$(from_apk "$from_root/try" add --simulate -- $from_list 2>&1) || {
@@ -2273,8 +2276,9 @@ run_install() {
 		desktop=no # what there is of it is in the world of the repository
 		desktop_pick run
 		picks_available
-		from_pick
+		from_needs
 		from_consent
+		from_pick
 	else
 		desktop_pick run
 		if [ -n "$desktop_packages" ]; then log "with the desktop"; else log "without the desktop: a text session"; fi
