@@ -385,18 +385,48 @@ impl Keys<'_> {
                 return Err("timeout".into());
             }
             if n > 0 && fds[0].revents != 0 {
-                let mut key = [0u8];
-                let mut tty = self.tty;
-                return match tty.read(&mut key) {
-                    Ok(1) => {
-                        self.typed = true;
-                        Ok(key[0])
-                    }
-                    _ => Err("refused: the console cannot be read".into()),
-                };
+                let key = pressed(self.tty).ok_or("refused: the console cannot be read")?;
+                self.typed = true;
+                if let Some(key) = key {
+                    return Ok(key);
+                }
             }
         }
     }
+}
+
+/// Reads one key of the console. `Some(None)` for one that has no meaning here: an arrow, a function
+/// key, or a key with Alt. Each is more than one byte, and the first is the one of Escape; it was
+/// taken for the no of the person, whose password then went to the window in front (F168). The
+/// kernel writes all of them at once, so what comes later is another key. `None`: no console.
+fn pressed(tty: &File) -> Option<Option<u8>> {
+    const ESC: u8 = 0x1b;
+    let byte = || {
+        let (mut from, mut b) = (tty, [0u8]);
+        (from.read(&mut b).ok()? == 1).then_some(b[0])
+    };
+    let more = || ready(tty, Duration::from_millis(50));
+    let first = byte()?;
+    if first != ESC || !more() {
+        return Some(Some(first));
+    }
+    match byte()? {
+        // Escape twice, quickly.
+        ESC => return Some(Some(ESC)),
+        // ESC [ 3 ~, ESC O P, and ESC [ [ A of the function keys: up to the letter or the ~ at the end.
+        b'[' | b'O' => {
+            let mut start = true;
+            while more() {
+                let b = byte()?;
+                if matches!(b, b'@'..=b'~') && !(start && b == b'[') {
+                    break;
+                }
+                start = false;
+            }
+        }
+        _ => {}
+    }
+    Some(None)
 }
 
 /// Reads a line into `typed`; `false` if it ended with a no. With `shown` it is seen on the console.
@@ -681,6 +711,31 @@ mod tests {
         let whole: String = rows[1..rows.len() - 1].iter().map(|r| r.strip_prefix("    > ").unwrap_or(r)).collect();
         assert_eq!(whole, long);
         assert!(rows[2..rows.len() - 1].iter().all(|r| r.starts_with("    > ")));
+    }
+
+    #[test]
+    fn an_arrow_is_not_the_escape_it_begins_with_and_nothing_of_it_is_a_key() {
+        let (mut person, console) = std::os::unix::net::UnixStream::pair().unwrap();
+        let console = File::from(std::os::fd::OwnedFd::from(console));
+        let mut read = |keys: &[u8]| {
+            person.write_all(keys).unwrap();
+            let mut got = Vec::new();
+            while ready(&console, Duration::ZERO) {
+                got.push(pressed(&console).unwrap());
+            }
+            got
+        };
+        let word = [Some(b'w'), None, Some(b'd'), Some(b'\r')];
+        // Up, Delete, F1 of the console, F1 of others, F12, Shift and an arrow, Alt+x.
+        for key in ["\x1b[A", "\x1b[3~", "\x1b[[A", "\x1bOP", "\x1b[24~", "\x1b[1;2C", "\x1bx"] {
+            assert_eq!(read(format!("w{key}d\r").as_bytes()), word, "{key:?}");
+        }
+        assert_eq!(read(b"w\x1b"), [Some(b'w'), Some(0x1b)]);
+        assert_eq!(read(b"\x1b\x1b"), [Some(0x1b)]);
+        // A key after an Escape is one of its own.
+        assert_eq!((read(b"\x1b"), read(b"a")), (vec![Some(0x1b)], vec![Some(b'a')]));
+        drop(person);
+        assert_eq!(pressed(&console), None);
     }
 
     #[test]

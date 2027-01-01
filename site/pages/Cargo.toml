@@ -1,0 +1,18 @@
+[package]
+name = "ci-pages"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Generator of the CI report site (T10.19): pages, thumbnails, pruning"
+license = "MIT"
+publish = false
+
+# The only dependency: PNG is read and written by the crate the image libraries of the
+# ecosystem themselves use. JSON is read by the reader of cli/ (src/main.rs), HTML and SVG are
+# written by hand. Pinned to an exact version; Cargo.lock pins the checksums of it and of
+# what it brings, and every build uses --locked.
+[dependencies]
+png = "=0.18.1"
+
+[profile.release]
+opt-level = 3
