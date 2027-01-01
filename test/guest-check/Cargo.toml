@@ -1,0 +1,13 @@
+[package]
+name = "guest-check"
+version = "0.1.0"
+edition = "2021"
+description = "Test program, never shipped: checks that run inside the guest"
+license = "MIT"
+publish = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"

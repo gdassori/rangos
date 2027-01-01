@@ -1,2 +1,2 @@
-# T06.2 on an installed disk (one install, one start, with the network): rang priv, the question on console 12 answered with the keyboard of the machine, what a program of the account cannot do to it, the rules, the log, and that no console stays locked when the question or its daemon is killed.
+# T06.2 on an installed disk (one install, one start, with the network): rang priv, the question on console 12 answered with the keyboard of the machine, what a program of the account cannot do to it, the rules, the log, that no console stays locked when the question or its daemon is killed, and that nothing of a password reaches the console from before when the question ends in the middle of it (F161).
 test/priv.sh

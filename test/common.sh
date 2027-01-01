@@ -58,6 +58,12 @@ work_path() {
   esac
 }
 
+# guest_check: builds test/guest-check, which the machines of some tests run (qemu.py), into
+# out/test. Says what went wrong if it fails.
+guest_check() {
+  gc_said=$("$ROOT/build.sh" guest-check 2>&1) || { printf '%s\n' "$gc_said" | tail -n 40; return 1; }
+}
+
 # F33(e): a subshell keeps the container's cleanup traps and temporary variables
 # inside this call, including when a caller invokes qemu_py directly.
 qemu_py() (
