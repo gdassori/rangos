@@ -659,7 +659,7 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
             return Err(unchanged("not every package could be downloaded and verified (apk's own messages are above)".into()));
         }
         // Before the first change: an update that is cut off leaves them for `rang rollback` too.
-        hand_over(&dir.0.join("cache"), io);
+        hand_over(&dir.0.join("cache"), Path::new(cache::DIR), &|from, to| std::fs::hard_link(from, to), io);
     }
     let (kernel, image) = (read(KERNEL), image());
     let db = installed_db().map_err(unchanged)?;
@@ -764,22 +764,37 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     Ok(if no_image { EXIT_BOOT_IMAGE } else { 0 })
 }
 
-/// The packages in `from` go to those that are kept for `rang rollback` (`cache`), which takes
-/// none by its name alone. What could not be kept is said; it is no reason to stop.
-fn hand_over(from: &Path, io: &mut Io) {
-    let packages = std::fs::read_dir(from).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "apk"));
-    for package in packages {
-        let Some(name) = package.file_name() else { continue };
-        let to = Path::new(cache::DIR).join(name);
-        if to.exists() || std::fs::hard_link(&package, &to).is_ok() {
-            continue;
-        }
-        if let Err(e) = std::fs::copy(&package, &to) {
-            let _ = std::fs::remove_file(&to);
-            io.fail(&format!("rang update apply: note: {} could not be kept for a later rang rollback without a network: {e}", name.to_string_lossy()));
-        }
+/// The packages in `from`, which apk has verified, go to those that are kept for `rang rollback`
+/// (`cache`), in `to`. Each gets its name there whole and on the disk, over one that has it
+/// already: that may be what a copy left that was cut off. `link` is `hard_link`; where it
+/// cannot, on another file system, it is a copy. What could not be kept is said; it is no
+/// reason to stop.
+fn hand_over(from: &Path, to: &Path, link: &dyn Fn(&Path, &Path) -> std::io::Result<()>, io: &mut Io) {
+    let in_dir = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let ends = |p: &Path, end: &str| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(end));
+    for left in in_dir(to).iter().filter(|p| ends(p, HALF)) {
+        let _ = std::fs::remove_file(left);
+    }
+    let mut failed = Vec::new();
+    for package in in_dir(from).iter().filter(|p| ends(p, ".apk")) {
+        let Some(name) = package.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let half = to.join(format!(".{name}{HALF}"));
+        let kept = link(package, &half)
+            .or_else(|_| std::fs::copy(package, &half).map(|_| ()))
+            .and_then(|()| std::fs::File::open(&half)?.sync_all())
+            .and_then(|()| std::fs::rename(&half, to.join(&name)));
+        // Also when it went well: a name for the same file is not renamed over another one of it.
+        let _ = std::fs::remove_file(&half);
+        failed.extend(kept.err().map(|e| format!("{name}: {e}")));
+    }
+    failed.extend(sync_dir(to).err());
+    if !failed.is_empty() {
+        io.fail(&format!("rang update apply: note: not kept for a later rang rollback without a network: {}", failed.join("; ")));
     }
 }
+
+/// The end of the name of a package that `hand_over` has not finished.
+const HALF: &str = ".ao-tmp";
 
 /// What tells one boot image from another: made anew, it has another time.
 fn image() -> Option<(std::time::SystemTime, u64)> {
@@ -803,6 +818,35 @@ mod tests {
             let e = steps(bad).unwrap_err();
             assert!(e.contains("not understood") && !e.contains('\x1b'), "{e}");
         }
+    }
+
+    #[test]
+    fn packages_are_handed_over_whole_by_link_and_by_copy() {
+        let dir = std::env::temp_dir().join(format!("rang-hand-over-{}", std::process::id()));
+        let refused = |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices));
+        let linked = |from: &Path, to: &Path| std::fs::hard_link(from, to);
+        let ways: [&dyn Fn(&Path, &Path) -> std::io::Result<()>; 2] = [&linked, &refused];
+        for way in ways {
+            let _ = std::fs::remove_dir_all(&dir);
+            let (from, to) = (dir.join("from"), dir.join("to"));
+            for (file, text) in [("from/a-1.0a.apk", "all of a"), ("from/b-1.0b.apk", "all of b"), ("from/APKINDEX.gz", "index"), ("to/a-1.0a.apk", "all"), ("to/.b-1.0b.apk.ao-tmp", "al"), ("to/c-1.0c.apk", "c")] {
+                std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            // Twice: an update that goes on hands over what is there already.
+            for _ in 0..2 {
+                hand_over(&from, &to, way, &mut Io { out: &mut out, err: &mut err, json: false });
+                let mut there: Vec<(String, String)> = std::fs::read_dir(&to).unwrap().flatten().map(|e| (e.file_name().into_string().unwrap(), std::fs::read_to_string(e.path()).unwrap())).collect();
+                there.sort();
+                assert_eq!(there, [("a-1.0a.apk", "all of a"), ("b-1.0b.apk", "all of b"), ("c-1.0c.apk", "c")].map(|(n, t)| (n.to_string(), t.to_string())));
+            }
+            assert!(out.is_empty() && err.is_empty(), "{}", String::from_utf8_lossy(&err));
+            std::fs::remove_dir_all(&to).unwrap();
+            hand_over(&from, &to, way, &mut Io { out: &mut out, err: &mut err, json: false });
+            assert!(String::from_utf8_lossy(&err).contains("a-1.0a.apk: "), "{}", String::from_utf8_lossy(&err));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

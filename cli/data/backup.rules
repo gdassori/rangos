@@ -45,8 +45,9 @@ exclude /home/*/.cache/mise
 exclude /home/*/.cache/PRODUCT_ID/cnf.tsv
 exclude /var/log
 
-# --- exclude: a rollback that is not finished, which is about the packages of this disk now ---
+# --- exclude: a rollback and an update that are not finished, which are about the packages of this disk now ---
 exclude /var/lib/PRODUCT_ID/rollback
+exclude /var/lib/PRODUCT_ID/update.begun
 
 # --- exclude: the first-run marker ---
 exclude /var/lib/PRODUCT_ID/.first-run
