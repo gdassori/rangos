@@ -1517,6 +1517,43 @@ mod tests {
     }
 
     #[test]
+    fn who_changes_packages_or_commits_looks_for_an_update_that_was_cut_off_and_its_apk() {
+        let Some((dir, head)) = scratch("cut-off") else { return };
+        let db = dir.0.join("lib/apk/db");
+        std::fs::create_dir_all(&db).unwrap();
+        for (file, text) in [("installed", "C:Q1a=\nP:a\nV:1-r0\n\n"), ("lock", "")] {
+            std::fs::write(db.join(file), text).unwrap();
+        }
+        std::fs::create_dir_all(update::begun().parent().unwrap()).unwrap();
+        std::fs::write(update::begun(), "?").unwrap();
+        std::fs::write(dir.0.join("etc/motd"), "of the update\n").unwrap();
+        // None of them gets further than a few looks: there is no world file here.
+        type Asked<'a> = &'a dyn Fn(&mut Io) -> Result<(), String>;
+        let ao: Asked = &|io| before("ao", io).map(drop);
+        let back: Asked = &|io| rollback(&head, io).map(drop);
+        let again: Asked = &|io| update::update("", io).map(drop).map_err(|(_, e)| e);
+        for (who, asked) in [("ao", ao), ("rang rollback", back), ("rang update apply", again)] {
+            let apk = std::fs::File::open(db.join("lock")).unwrap();
+            apk.lock().unwrap();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let refused = std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    apk.unlock().unwrap();
+                });
+                asked(&mut Io { out: &mut out, err: &mut err, json: false }).unwrap_err()
+            });
+            let said = String::from_utf8(out).unwrap();
+            assert!(said.contains(&format!("{who}: an apk is still at work")), "{said}{refused}");
+            if who == "ao" {
+                assert!(refused.contains("/etc/motd") && refused.contains(update::FINISH) && refused.contains(UNCHANGED), "{refused}");
+            }
+            assert!(update::begun().exists(), "{who}");
+        }
+        assert!(update::under_way().is_err_and(|e| e.contains("/etc/motd") && e.contains("rang update apply finishes")));
+    }
+
+    #[test]
     fn what_a_stopped_run_leaves_beside_its_files() {
         for p in [".shadow.ao-tmp", "a/.b.ao-tmp", "apk/world.new", "apk/world.lock.new", "conf.d/.apk.3f7ad9a6c5c99aa3840d9c328db94b7ffc0251207ab2b5e9"] {
             assert!(half_written(p.as_bytes()), "{p}");

@@ -348,7 +348,7 @@ fn state(name: &str) -> PathBuf {
 }
 
 /// There from before apk changes a package until the change is recorded (`Begun`).
-fn begun() -> PathBuf {
+pub(super) fn begun() -> PathBuf {
     state("update.begun")
 }
 
@@ -483,7 +483,7 @@ fn end(last: &str, finished: bool) -> Result<(), String> {
 }
 
 /// The way on, where another operation finds something of an update that was cut off.
-const FINISH: &str = "An update was cut off: rang update apply finishes and records it";
+pub(super) const FINISH: &str = "An update was cut off: rang update apply finishes and records it";
 
 /// Before another operation, under the lock and when no apk is at work: `drift` says what stands
 /// in its way. If nothing does, an update that was cut off had changed nothing, or all of it is
@@ -681,7 +681,7 @@ fn run_root(args: &[String], io: &mut Io) -> u8 {
 }
 
 /// The update, under the lock. `digest`: that of the list somebody said yes to.
-fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
+pub(super) fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     const UNCHANGED: &str = "nothing was changed";
     let unchanged = |e: String| (1, format!("{e}; {UNCHANGED}"));
     if !has_repo() {

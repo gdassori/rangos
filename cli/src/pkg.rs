@@ -1202,7 +1202,7 @@ pub(crate) fn git_out(args: &[&str]) -> Result<Vec<u8>, String> {
 /// True if `/etc` is the git repository the installer seeds (T04.13). The live medium has
 /// none: there a change is made and not recorded.
 pub(crate) fn has_repo() -> bool {
-    Path::new(ETC).join(".git").is_dir()
+    repo_dir().join(".git").is_dir()
 }
 
 /// The paths of `/etc` that differ from the last commit, untracked files one by one.
@@ -1244,7 +1244,7 @@ pub(crate) fn head_world() -> Result<String, String> {
 
 /// The world file as it is on disk; an error if it cannot be read.
 pub(crate) fn read_world() -> Result<String, String> {
-    std::fs::read_to_string(WORLD).map_err(|e| format!("cannot read {WORLD}: {e}"))
+    std::fs::read_to_string(on_disk(WORLD)).map_err(|e| format!("cannot read {WORLD}: {e}"))
 }
 
 /// The lock file as it is on disk and what it says; `None` when there is none. A lock file
