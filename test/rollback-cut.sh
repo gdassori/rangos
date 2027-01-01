@@ -348,7 +348,8 @@ check "emptied while a rollback is under way: what it needs, on or back, is in i
 
 # --- 2. power cuts, spread over a rollback. ---
 fresh
-now() { awk '{ printf "%d\n", $1 * 1000 }' /proc/uptime; }
+# (%.0f: with %d the awk of busybox stays at 2^31 ms, which is 25 days after the start of the host.)
+now() { awk '{ printf "%.0f\n", $1 * 1000 }' /proc/uptime; }
 run rang rollback "$A"; run rang rollback "$B"
 begin=$(now); run rang rollback "$A"; took=$(($(now) - begin))
 echo "INFO a rollback takes $took ms here"

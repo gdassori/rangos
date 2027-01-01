@@ -349,7 +349,7 @@ fn begun() -> PathBuf {
 }
 
 /// Whether an update was cut off.
-fn cut_off() -> Result<bool, String> {
+pub(super) fn cut_off() -> Result<bool, String> {
     begun().try_exists().map_err(|e| format!("whether an update was cut off is not known: {}: {e}", begun().display()))
 }
 
@@ -457,6 +457,11 @@ fn end(last: &str, finished: bool) -> Result<(), String> {
     if !Command::new("sync").status().is_ok_and(|s| s.success()) {
         return Err("sync failed".into());
     }
+    forget()
+}
+
+/// The note of an update that was cut off goes: the system is what its last commit says.
+pub(super) fn forget() -> Result<(), String> {
     let marker = begun();
     std::fs::remove_file(&marker).map_err(|e| format!("{} could not be removed ({e})", marker.display()))?;
     marker.parent().map_or(Ok(()), sync_dir)
@@ -770,6 +775,7 @@ fn hand_over(from: &Path, io: &mut Io) {
             continue;
         }
         if let Err(e) = std::fs::copy(&package, &to) {
+            let _ = std::fs::remove_file(&to);
             io.fail(&format!("rang update apply: note: {} could not be kept for a later rang rollback without a network: {e}", name.to_string_lossy()));
         }
     }

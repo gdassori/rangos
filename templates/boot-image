@@ -293,6 +293,8 @@ make_image() {
 	# shellcheck disable=SC2086
 	objcopy -O binary --only-section=.initrd "$tmp/image" "$tmp/initrd" &&
 		cat $microcode "$tmp/initramfs" | cmp -s - "$tmp/initrd" || fail "the image of kernel $ver does not hold its initramfs"
+	# The signature takes room for a second image: these two are not needed any more.
+	rm -f "$tmp/initrd" "$tmp/initramfs"
 
 	# The signature covers the command line and initrd already checked above (D02.9,
 	# D09.15). Do not touch the working images if the signature cannot be made or

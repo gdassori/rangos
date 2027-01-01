@@ -834,7 +834,7 @@ fn desktop_note(req: &Request, typed: &[String], desktop: &str) -> Option<String
 fn desktop_free(names: &[String], proc: &Path) -> Result<(), String> {
     let runs = || std::fs::read_dir(proc).is_ok_and(|d| d.flatten().any(|p| std::fs::read(p.path().join("comm")).is_ok_and(|c| c == b"sway\n")));
     if names.iter().any(|n| n == "sway") && runs() {
-        return Err("ao rm: the desktop is running, and without these packages it could not even be left: log out of it, then log in on a text console (Ctrl+Alt+F2) and remove it there; nothing was changed".to_string());
+        return Err("ao rm: the desktop is running, and without these packages it could not even be left: log out of it, then log in on a text console (Ctrl+Alt+F2) and do this there; nothing was changed".to_string());
     }
     Ok(())
 }
@@ -2552,9 +2552,11 @@ fn by_hand(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
     if paths.is_empty() { Err(format!("nothing in {ETC} differs from its last commit")) } else { Ok(paths) }
 }
 
-/// What `etc-commit` would commit now, for the question of `rang priv` (`privd`).
+/// What `etc-commit` would commit now, for the question of `rang priv` (`privd`). It only looks:
+/// the lock is not held, and another operation may be at work.
 pub(crate) fn to_commit() -> Result<Vec<String>, String> {
-    Ok(by_hand(&before_commit()?)?.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect())
+    rollback::under_way()?;
+    Ok(by_hand(&look_commit()?)?.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect())
 }
 
 /// `ao-priv etc-commit -- <message>` (T06.2): one commit of what was changed in `/etc` by hand,

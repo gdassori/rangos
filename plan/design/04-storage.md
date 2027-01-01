@@ -180,7 +180,7 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
   | `commands/` | user | `~/.local/share/PRODUCT_ID/commands` | user and learned `*.cmd` (git, 05): `learned.cmd` | include |
   | `logs/` | root | `/var/log` | service logs (`messages*`, `rc.log`), `boot/<n>.dmesg`, update log, `software.log` (05), `agent-usage.jsonl`, `agent-tools.jsonl`, `priv.log` (06), `telemetry/` preview log (09) | exclude |
   | `apps/` | user | `~/.local/share/mise`, `~/.local/share/flatpak`, `apps/sysroot` (direct), `apps/export/` | mise installs, Flatpak, the apps sysroot (05), exported wrappers `export/<name>.app`, `export/bin` | exclude |
-  | `state/` | root | `/var/lib/PRODUCT_ID` | `layout-version`, `rollback-floor`, `trust-epoch`, `local-serial` (02), `hostname`, `localtime`, `firmware` (03 D03.9), `local-model` (06), `priv/` (06 D06.8), backup config, telemetry consent | include (not `rollback-floor`) |
+  | `state/` | root | `/var/lib/PRODUCT_ID` | `layout-version`, `rollback-floor`, `trust-epoch`, `local-serial` (02), `hostname`, `localtime`, `firmware` (03 D03.9), `local-model` (06), `priv/` (06 D06.8), backup config, telemetry consent, `rollback/` (05 D05.12, while a rollback runs) | include (not `rollback-floor`, `rollback/`) |
   | `.first-run` | root | `/data/.first-run` (direct, flag file) | marker consumed by `rang first-run` (11); absence means the installer/first boot must still run it | exclude |
 
   `PRODUCT_ID` in these paths is substituted at build time (no product name in code). The user name is the one created at

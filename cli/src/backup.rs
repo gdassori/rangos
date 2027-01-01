@@ -949,10 +949,11 @@ mod tests {
             "/home/*/.cache/pid/cnf.tsv",
             "/var/log",
             "/var/lib/pid/.first-run",
+            "/var/lib/pid/rollback",
         ] {
             assert!(r.exclude.contains(&e.to_string()), "missing exclude {e}");
         }
-        assert_eq!(r.exclude.len(), 12, "an exclude was added: name it in this test too");
+        assert_eq!(r.exclude.len(), 13, "an exclude was added: name it in this test too");
         assert!(r.machine.contains(&"/etc/fstab".to_string()));
         assert!(r.machine.contains(&"/etc/ssh/ssh_host_*".to_string()));
         // What this machine needs to start (F143): the disk its boot images open, their keys.

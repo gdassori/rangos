@@ -195,13 +195,13 @@ for mib in 504 16384; do
 done
 # asked <what> <exit status> [<text>]: os-data-init --check, which needs no passphrase.
 asked() {
-	size 1024
 	out=$(/usr/libexec/os/os-data-init --check /dev/vdq 2>&1); rc=$?
 	if [ $rc -eq "$2" ] && has "$out" "${3:-}" && [ -n "$out" -o $rc -eq 0 ] && [ ! -s $F/calls ]; then ok "os-data-init --check: $1: exit status $rc, nothing is changed"; else bad "os-data-init --check: $1 (exit status $rc: $out; called: $(calls))"; fi
 }
-fresh; asked "a disk that may be erased" 0
-fresh; medium; asked "the boot medium" 1 "refusing: /dev/vdq looks like the boot medium"
-fresh; mkdir -p $S/holders/dm-5; asked "a disk in use" 1 "is mounted or in use"
+fresh; size 1024; asked "a disk that may be erased" 0
+fresh; size 1024; medium; asked "the boot medium" 1 "refusing: /dev/vdq looks like the boot medium"
+fresh; mkdir -p $S/holders/dm-5; size 1024; asked "a disk in use" 1 "is mounted or in use"
+fresh; asked "a disk that cannot be looked at (F141)" 1 "it cannot be told whether /dev/vdq is the boot medium"
 stub_layout
 
 # --- 2. os-data-init by itself: the same refusal at the boundary. ---

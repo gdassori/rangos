@@ -258,7 +258,7 @@ def back(m):
     nowhere = ("nothing-there", "nothing-there")
     serve("main2", "stable2")
     out = m.run("""
-echo "NETWORK: $(rang generations | grep -c 'needs the network: ')"
+echo "NETWORK: $(rang generations > /tmp/generations && grep -c 'needs the network: ' /tmp/generations)"
 echo "KEPT: $(ls /var/cache/apk | grep '^t-' | sed 's/\\.[0-9a-f]*\\.apk$//' | sort | tr '\\n' ' ')"
 """)
     check("after an update, the packages it brought and the ones it replaced are kept: no generation needs the network",
