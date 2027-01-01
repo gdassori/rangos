@@ -237,13 +237,18 @@ try_ APPLY rang update apply --yes; try_ AFTER rang update status
           rc(out, "APPLY") == "0" and field(out, "VERSIONS") == "t-base-1.2-r0 t-new-1.2-r0 t-tool-1.3-r0 " and field(out, "COMMIT") == "update: 2 upgraded" and field(out, "LEFT") == "" and "cut off" not in said(out, "AFTER"), out)
     # Killed when apk's database has the new state already, and nothing of what the packages had before.
     serve("main6", "stable5")
-    out = m.run(CUT + """
+    out = m.run(CUT + WHOLE + """
 doas touch /run/t-cut; cut; doas rm /run/t-cut
 echo "THERE: $(apk info -v 2>/dev/null | grep '^t-' | sort | tr '\\n' ' ')"; echo "DIRTY: $(doas git -C /etc status --porcelain | tr '\\n' ' ')"
+echo "BEFORE: $(whole)"; try_ CHECK alone rang update check; try_ JSON alone rang update check --json; echo "AFTER: $(whole)"
 try_ APPLY rang update apply --yes
 """ + RECORDED, 600)
     check("killed after apk replaced one package with a file in /etc and removed another, before that was recorded",
           field(out, "THERE") == "t-base-1.2-r0 t-tool-1.4-r0 " and "D t-new.conf" in field(out, "DIRTY") and "M t-tool.conf" in field(out, "DIRTY"), out)
+    check("then there is no package to change, and check still says that something is to be done (1), in words and in JSON",
+          rc(out, "CHECK") == "1" and "was cut off" in said(out, "CHECK") and "nothing newer" in said(out, "CHECK") and "up to date" not in said(out, "CHECK")
+          and rc(out, "JSON") == "1" and '"cut_off":true' in said(out, "JSON"), out)
+    check("and check finishes nothing by itself: packages and /etc are as they were", field(out, "BEFORE") == field(out, "AFTER") != "", out)
     check("apply again records it (0): the commit has the changes of both packages in /etc, and nothing is left over",
           rc(out, "APPLY") == "0" and field(out, "COMMIT") == "update: 1 upgraded, 1 removed" and field(out, "FILES") == "M apk/world.lock D t-new.conf M t-tool.conf " and field(out, "LEFT") == "", out)
 

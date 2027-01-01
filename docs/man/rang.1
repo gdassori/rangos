@@ -219,7 +219,8 @@ committed, and the exit status is 1; it is 1 as well if the end cannot be writte
 made, for a new kernel mostly, \fBapply\fR and \fBstatus\fR say that a restart is needed; if the
 new image could not be made, the exit status is 5.
 .PP
-Exit status of \fBcheck\fR: 0 up to date; 1 there is something to do; 2 usage error; 4 not known.
+Exit status of \fBcheck\fR: 0 up to date; 1 there is something to do, which an
+update that was cut off is too; 2 usage error; 4 not known.
 Of \fBapply\fR: 0 done, or nothing to do; 1 failed or not confirmed; 2 usage error, or nobody to
 ask; 3 denied; 4 not known, nothing was changed; 5 done and recorded, without a new boot image. Of
 \fBstatus\fR: 0; 1 whether an update was cut off is not known; 2 usage error.

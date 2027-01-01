@@ -32,7 +32,8 @@ pub const HELP: &str = "\
 usage: rang update check [--json]           what an update would do; changes nothing
        rang update apply [--yes] [--json]   the same list, a question, and the update
        rang update status [--json]          the last update, and whether a restart is due
-Exit status of check: 0 up to date; 1 there is something to do; 2 usage error;
+Exit status of check: 0 up to date; 1 there is something to do: packages to change, or
+an update that was cut off and is to be finished (rang update apply); 2 usage error;
 4 not known: an index could not be fetched, or its signature is not good.
 Exit status of apply: 0 done, or nothing to do; 1 failed or not confirmed; 2 usage error,
 or nobody to ask; 3 denied; 4 as above, nothing was changed; 5 done, without a new boot image.
@@ -82,7 +83,8 @@ committed, and the exit status is 1; it is 1 as well if the end cannot be writte
 made, for a new kernel mostly, \\fBapply\\fR and \\fBstatus\\fR say that a restart is needed; if the
 new image could not be made, the exit status is 5.
 .PP
-Exit status of \\fBcheck\\fR: 0 up to date; 1 there is something to do; 2 usage error; 4 not known.
+Exit status of \\fBcheck\\fR: 0 up to date; 1 there is something to do, which an
+update that was cut off is too; 2 usage error; 4 not known.
 Of \\fBapply\\fR: 0 done, or nothing to do; 1 failed or not confirmed; 2 usage error, or nobody to
 ask; 3 denied; 4 not known, nothing was changed; 5 done and recorded, without a new boot image. Of
 \\fBstatus\\fR: 0; 1 whether an update was cut off is not known; 2 usage error.
@@ -537,7 +539,7 @@ fn list(apply: bool, yes: bool, io: &mut Io) -> u8 {
         io.say(&format!("{who}: the last update was cut off{}", if apply { ": this one finishes and records it" } else { "; rang update apply finishes it" }));
     }
     if look.plan.steps.is_empty() {
-        io.say(&format!("{who}: up to date: the repositories have nothing newer for this system"));
+        io.say(&format!("{who}: {}the repositories have nothing newer for this system", if cut { "" } else { "up to date: " }));
     }
     if apply && (cut || !look.plan.steps.is_empty()) {
         if let Err(status) = io.confirm_as(who, yes) {
@@ -556,7 +558,7 @@ fn list(apply: bool, yes: bool, io: &mut Io) -> u8 {
     if io.json {
         let _ = writeln!(io.out, "{{\"ok\":true,\"verb\":\"update {}\",{},\"cut_off\":{cut}}}", if apply { "apply" } else { "check" }, look.json());
     }
-    u8::from(!apply && !look.plan.steps.is_empty())
+    u8::from(!apply && (cut || !look.plan.steps.is_empty()))
 }
 
 /// `status`: what is known without the network and without root.
