@@ -32,7 +32,7 @@ vt() { doas cat /sys/class/tty/tty0/active; }
 
 class Machine(power.Machine):
     def __init__(self, q, disk):
-        super().__init__(q, disk, ["-nic", "user,model=virtio-net-pci"])
+        super().__init__(q, disk, ["-nic", "user,model=virtio-net-pci", *q.GUEST_CHECK])
 
     def type(self, text):
         for c in text:
@@ -185,11 +185,7 @@ echo "DIFF: $(doas /usr/libexec/os/ao-priv diff 2>&1 | grep -c 'priv[./]')"
     m.type("y\nz\n")
     out = m.run("answer bad")
     check("three wrong passwords are a no", m.rc("bad", out) == "3" and "three wrong passwords" in out and "uid=0" not in out, out)
-    m.type("a fourth\n")
-    came, active, text = m.screen("The question is over: three wrong passwords")
-    check("who types another one types it on console 12, which says that it is over", came and active == "tty12" and "Escape: back" in text, text)
-    m.type("\x1b")
-    m.freed("after that")
+    m.type("\x1b")  # console 12 stays until then (F161)
     m.rested()
 
 
@@ -298,7 +294,6 @@ doas sed -i 's/^timeout 4/timeot 4/' $p; ask broken exec -- id; answer broken
 doas sed -i '/^timeot/d' $p
 """, 120)
     check("no answer in time (4 s, which only root can set) is exit 3", m.rc("late", out) == "3" and "ERR late: rang priv: no answer in 4 s" in out, out)
-    m.freed("after that, with no key pressed")
     m.rested()
     out = m.run(r"""
 p=$(echo /etc/*/priv.policy)
@@ -317,61 +312,6 @@ sleep 2; ask card exec -- id; answer card; doas sh -c 'kill $(cat /tmp/card.pid)
         check("another program holds the graphics card: refused, with words", m.rc("card", out) == "3" and "another program holds the screen" in out and "(card0: " in out, out)
         m.freed("after that too")
         m.rested()
-
-
-def typed_on(m):
-    """F161: the question ends by itself in the middle of the password, and the person types on. What
-    reads console 9 is the window in front, which may be the one of the program that asked."""
-    def typed():
-        return int(field(m.run("sleep 1; echo \"TYPED: $(doas cat /run/typed | wc -c)\""), "TYPED") or -1)
-    def back(seconds):
-        """Once console 9 is in front again: after how many seconds, or None."""
-        out = m.run(f"doas sh -c 'i=0; until grep -qx tty9 /sys/class/tty/tty0/active; do [ $i -lt {seconds} ] || exit; i=$((i + 1)); sleep 1; done; echo \"BACK: $i\"'", seconds + 60)
-        return field(out, "BACK") and int(field(out, "BACK"))
-    m.run("""doas sh -c 'setsid sh -c "stty raw -echo; exec cat >/run/typed" </dev/tty9 >/dev/null 2>&1 & sleep 2; timeout 10 chvt 9'""")
-    m.type("x")
-    check("what is typed on the console in front reaches its reader", typed() == 1)
-    limit = int(15 * SLOW)
-    m.run(f"doas sed -i 's/^ask/timeout {limit}\\nask/' /etc/*/priv.policy")
-    ways = (
-        ("the time is up", ":", f"no answer in {limit} s"),
-        ("the asker is killed", "pkill -9 -f '^rang priv exec -- id$'", "who asked is gone"),
-        ("the daemon is killed", "doas pkill -9 -f '^/usr/libexec/os/os-privd$'; sleep 5", "who asked is gone"),
-        ("the service is started anew", "doas rc-service -q os-privd restart", "who asked is gone"),
-    )
-    for n, (what, how, why) in enumerate(ways, 1):
-        m.run("ask half exec -- id; sleep 1" + "; ask next exec -- id -u" * (n == 2))
-        m.question(f"a question, and in the middle of the password {what}", "exec /usr/bin/id")
-        m.type("a")
-        m.screen("Password of")
-        m.type(m.password[:4])
-        out = m.run(f"{how}; answer half; doas sed -i '/^timeout/d' /etc/*/priv.policy", 180)
-        m.type(m.password[4:] + "\n")
-        came, active, text = m.screen("The question is over", 5)
-        got = typed()
-        check(f"{what}: no key of the rest of the password reaches the console from before", got == n, f"{got - n} bytes")
-        check("the question stays refused, and is not asked again", m.rc("half", out) not in (None, "0") and "uid=0" not in out, out)
-        check("console 12 stays, and says why it is over and how to go on", came and active == "tty12" and why in text and "Escape: back" in text, text)
-        if n == 1:
-            after = back(8 * limit)
-            check("when no key comes any more for five times the time of a question, the person is back", after and after > 2 * limit, after)
-        else:
-            m.type("\x1b")
-        if n == 2:
-            m.question("the request that waited is asked now, not before", "exec /usr/bin/id -u")
-            m.type("d")
-        came = back(int(20 * SLOW)) is not None
-        m.type("x")
-        check("then the person is where they were, and what they type arrives again", came and typed() == n + 1)
-        m.rested()
-    # Console 12 is empty between two questions, and what is typed there then is not for the next one.
-    m.run("doas timeout 10 chvt 12")
-    m.type("abc")
-    m.run(f"doas timeout 10 chvt 9; doas sed -i 's/^ask/timeout {limit}\\nask/' /etc/*/priv.policy; ask late exec -- id; answer late; doas sed -i '/^timeout/d' /etc/*/priv.policy", 180)
-    check("a question nobody has typed into goes away by itself, whatever was typed on console 12 before it", back(2 * limit) is not None)
-    m.rested()
-    m.run("doas sh -c 'pkill -x cat; rm /run/typed; chvt 1'")
-    m.freed("after all of it")
 
 
 def log(m):
@@ -409,7 +349,8 @@ def main(q, image):
             commits(m)
             shown(m)
             gone(m)
-            typed_on(m)
+            check("test/guest-check priv ran to its end with every check passing (F161)",
+                  q.guest_check(m.vm, "priv", m.user, 900, m.password))
             log(m)
             m.vm.send("rang power off\n")
             m.ends("the machine is turned off", "guest-shutdown")

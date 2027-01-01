@@ -416,6 +416,24 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
     return out, int(m.group("rc"))
 
 
+# More arguments of QEMU for a machine that runs test/guest-check: the program is its last disk,
+# and it presses the keys of the machine through a monitor of its own.
+GUEST_CHECK = ["-drive", "file=/work/out/test/guest-check,format=raw,if=virtio,readonly=on",
+               "-qmp", "tcp:127.0.0.1:4445,server=on,wait=off"]
+
+
+def guest_check(vm, what, user, timeout, secret="", more=""):
+    """Runs test/guest-check <what> in the guest: the work and the checks are all its own. Prints
+    what it says. True if it came to its end with every check passing. With a secret, the password
+    of the logged-in user, it is started through doas."""
+    slow, doas = max(CMD_TIMEOUT / 60, 1), "doas " if secret else ""
+    out, _ = run_capture(vm, f"""for d in /dev/vd?; do {doas}head -c 4 "$d" | grep -q ELF && break; done
+{doas}install -m 755 "$d" /tmp/guest-check && {doas}/tmp/guest-check {what} {user} {slow} {more}""",
+                         timeout=timeout * slow, doas_secret=secret)
+    print(out or "(no answer in time)\n" + vm.text()[-3000:], flush=True)
+    return "guest-check: the end, every check passed" in (out or "").split("\n")
+
+
 def gpu_fault(vm, timeout=CMD_TIMEOUT):
     """What is wrong with the nodes of the graphics card, "" if nothing is: each device of
     /sys/class/drm has its node in /dev, and it is that device's (F107: the initramfs took the
