@@ -100,6 +100,23 @@ enable() {
   ln -sf "/etc/init.d/$2" "$OUT/rootfs/etc/runlevels/$1/$2"
 }
 
+# zone_names <zoneinfo directory>: every time zone, a line each: name, a tab, the code of its
+# country, a tab, the country; the two are empty for a name that is another one's or no country's.
+# In the order of zone.tab, which puts the main zone of nearly every country first.
+zone_names() {
+  [ -s "$1/zone.tab" ] && [ -s "$1/iso3166.tab" ] && [ -f "$1/UTC" ] || return 1
+  (cd "$1" && find . -type f -o -type l) | sed -n 's|^\./\([A-Z].*\)$|\1|p' | grep -vx Factory | LC_ALL=C sort |
+    awk -F '\t' '
+      /^#/ { next }
+      FILENAME ~ /iso3166/ { name[$1] = $2; next }
+      FILENAME ~ /zone\.tab$/ { row[++n] = $3; code[$3] = $1; next }
+      { there[$1]; other[++m] = $1 }
+      END {
+        for (i = 1; i <= n; i++) if (row[i] in there) print row[i] "\t" code[row[i]] "\t" name[code[row[i]]]
+        for (i = 1; i <= m; i++) if (!(other[i] in code)) print other[i] "\t\t"
+      }' "$1/iso3166.tab" "$1/zone.tab" -
+}
+
 # desktop_packages: what an installed system needs for the desktop (T08.22), a package per line:
 # those of the variant without what core-hw has and without greetd, which the installer gives
 # every system for its login and which must stay when the desktop goes.
@@ -936,6 +953,11 @@ rootfs() {
     install -m 644 "$OUT/rootfs/usr/share/bkeymaps/${map%%-*}/$map.bmap.gz" "$kb/maps/$name.bmap.gz" || exit 1
   done || { echo "build.sh: cannot install the console map of a layout of cli/data/keyboard/layouts" >&2; return 1; }
   rm -rf "$OUT/rootfs/usr/share/bkeymaps"
+  # The time zones (F153, D03.6): of the package tzdata only their names stay in the image, for
+  # the installer to ask with; the data comes to the installed system with the package.
+  zone_names "$OUT/rootfs/usr/share/zoneinfo" > "$OUT/rootfs/usr/share/$PRODUCT_ID/timezones" ||
+    { echo "build.sh: cannot list the time zones of the package tzdata" >&2; return 1; }
+  rm -rf "$OUT/rootfs/usr/share/zoneinfo"
   # apps-sysroot.conf: the mirror and the branch of recipe.conf, for the installer and
   # `rang audit` on this medium. Its name is from the apps sysroot it was made for (D05.2).
   mkdir -p "$OUT/rootfs/etc/os"

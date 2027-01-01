@@ -18,6 +18,7 @@ This machine runs @PRODUCT_NAME@ (this text: release @PRODUCT_VERSION@): Alpine 
 - Exit status of `ao` and `rang`: 0 done, 1 failed, 2 usage error, 3 denied.
 - `rang agent check`: whether the agent is installed and somebody is logged in.
 - `rang backup --help`: backups, which only root can run.
+- The desktop, which you cannot reach: `rang shot --window`, `rang win list`, `rang clip read` ask the person for it.
 - Services: `rc-status`. System log: `/var/log/messages`.
 - Views, small text interfaces over commands, are files ending in .view, checked with `vw check <file.view>`.
 
