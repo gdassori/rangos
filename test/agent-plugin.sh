@@ -88,10 +88,10 @@ if [ "$AGENT_PLUGIN_SCENARIO" = installer ]; then
     code="$code
 $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
   done
-  # named: the functions of the installer with a line, not a comment, that names the
+  # named: the functions of the installer with a line, not a comment or a constant of the file, that names the
   # directory of the product under /usr/share. Two are no steps: desktop_list and desktop_pick read
   # the list of the desktop's packages before there is a target, and have no line that names it.
-  named=$(awk '/^[a-z_]+\(\) \{/ { f = $1; sub(/\(\)/, "", f) } /^[ \t]*#/ { next } /usr\/share\/\$PRODUCT_ID/ { print f }' /usr/sbin/installer | sort -u | tr '\n' ' ')
+  named=$(awk '/^[a-z_]+\(\) \{/ { f = $1; sub(/\(\)/, "", f) } /^[ \t]*#|^[A-Z_]+=/ { next } /usr\/share\/\$PRODUCT_ID/ { print f }' /usr/sbin/installer | sort -u | tr '\n' ' ')
   # run_steps <tree>: the steps with <tree> as the installer's target, under a umask that
   # gives nothing to anybody: the modes that come out are the ones the steps set.
   run_steps() {

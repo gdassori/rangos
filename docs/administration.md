@@ -38,6 +38,21 @@ uncommitted states rather than guessing how to proceed. It is not a
 filesystem restore or a guarantee of the exact earlier set of package
 versions. Consult the matching `rang(1)` manual before using it.
 
+## Change the time zone
+
+The installer asks for it. Later it is two files in `/etc`, a link and a
+name; the names are the files below `/usr/share/zoneinfo`:
+
+```sh
+doas ln -sf /usr/share/zoneinfo/Europe/Rome /etc/localtime
+echo Europe/Rome | doas tee /etc/timezone
+doas git -C /etc add localtime timezone
+doas git -C /etc commit -m "time zone: Europe/Rome" localtime timezone
+```
+
+A program that already runs keeps the zone it started with: restart the
+machine to change all of them.
+
 ## Back up independently
 
 An encrypted disk protects data at rest; it does not protect you from losing
