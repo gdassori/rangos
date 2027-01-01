@@ -78,13 +78,19 @@ battery and power profile; suspend, turn off or restart (owned by T03.4).
 the brightness of the screen and of the keyboard (owned by T03.4).
 .TP
 .B net
-captive-portal network login helper (owned by T08.5).
+is there a login page of this network? Opens it (owned by T08.5).
 .TP
 .B clip
 read or write the clipboard (owned by T08.5).
 .TP
 .B win
-list or act on windows (owned by T08.5).
+list the windows, or act on one (owned by T08.5).
+.TP
+.B shot
+a picture of a window or of the screen, after a yes (owned by T08.5).
+.TP
+.B open
+start an application of the desktop (owned by T08.5).
 .TP
 .B bug
 file a prefilled hardware/bug report issue (owned by T11.16).
@@ -429,6 +435,60 @@ opened, they are in var/lib/\fIproduct\fR/priv/words.
 .PP
 This does not protect the password elsewhere: a program that reads what you type to
 \fBdoas\fR in its terminal has it, and is root with it.
+.SH THE DESKTOP FOR A PROGRAM THAT CANNOT REACH IT
+.B rang shot
+[\-\-window [\fIid\fR]|\-\-region|\-\-output] [\-\-to \fIfile\fR|\-],
+.B rang win
+list [\-\-titles]|act \fIid\fR \fIcommand\fR|agent [\fIcommand\fR],
+.B rang open
+\fIapplication\fR,
+.B rang clip
+read|write
+.PP
+A coding agent gets neither the socket of the screen nor that of the window manager: who has them sees
+every window and the clipboard, and types into them. These ask instead, by the way of \fBrang priv\fR,
+and the person at the machine answers on console 12.
+.PP
+.nf
+a picture                    asked each time; for a window, A says yes until it is closed
+the list of the windows      asked; A says yes until the desktop session ends
+rang win act, clip read      asked each time
+rang win agent, open,        not asked; a notification says that the clipboard was written
+  clip write
+.fi
+.PP
+The picture and the text of the clipboard are taken before the question, so that what is handed out is
+what was there then. They are in the memory of the daemon only, and dropped after a no, when nobody
+answers, and when the program that asked is gone. \fBD\fR is a no for good to all requests of that kind:
+\fBrang priv rules\fR shows it and \fBrang priv forget\fR takes it back. What a window is
+called is what the program in it says; it is in quotes and cut after 100 characters. A window of an agent never takes the
+focus by itself: what is typed at that moment would go to it.
+.PP
+The window that \fBrang win agent\fR is about is the one of the terminal it was started in. In tmux
+there is none: a server that belongs to no window started it.
+.PP
+Nothing types or clicks for a program. Every request is a line in the system log (user.notice) and, with the
+answer, in that of \fBrang priv\fR; the text of the clipboard is in neither. The rules are the lines of priv.policy (PRIV).
+.PP
+\fB\-\-json\fR prints one object. Without a desktop it is available, false, and reason, and the exit status is 0.
+Otherwise available is true, and there are: for a picture file, width, height and bytes; for the list windows, each with id, app,
+title (null when it was not asked for), workspace, focused, visible, floating, x, y, width and height; for
+\fBrang win agent\fR window, the same; for a command and \fBopen\fR done; for the clipboard text or bytes. When it was
+not done there is error.
+.SH NET LOGIN
+.B rang net login
+[\-\-json]
+.PP
+Says whether the network wants a login on a page of its own first, as in a hotel or a train, and opens
+that page. It sends one HTTP request without encryption to the first host in /etc/apk/repositories, for the first
+bytes of the package list, when it is run and at no other time; nothing in the system asks by itself. State is
+\fBopen\fR when the list came, \fBportal\fR when the network answered with a page of its own, \fBoffline\fR when
+nothing answered, and \fBunclear\fR when the answer was an error. The page opens in chromium or firefox on the
+desktop, or in links on a terminal without \-\-json, where one is installed; url has its address (null when
+there is none), opened says whether a browser was started, and reason why the state is offline or unclear.
+.PP
+The address comes from the network. A page there that asks for the password of this machine, or of anything
+but the network, is a false one.
 .SH VAULT
 \fBrang vault\fR keeps passwords, tokens and small files (64 KiB), each in an encrypted file of its own, in the
 git repository ~/.passage/store. The files are those of \fBpassage\fR(1): with a copy of the key and its

@@ -5,4 +5,9 @@
 # etc-commit, forget, exec with a *, and an exec whose arguments may lead to something the
 # account can change can only be asked or denied. With a line in here that
 # is not understood every request is refused. More: man rang, PRIV.
+# For the desktop (rang win, open, clip): only these three can be allowed here. An agent does not
+# see anything with them, and its own window never takes the focus.
+allow win-agent *
+allow open *
+allow clip-write *
 ask *
