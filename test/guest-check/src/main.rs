@@ -7,12 +7,14 @@
 //! as root, with the account of the person and how many times slower than usual this machine is:
 //! - `priv` (F161, test/priv.sh): a question of `rang priv` that ends in the middle of the password,
 //!   on the text consoles;
-//! - `desktop` (F161, test/desktop-installed.sh): the same, with a window of sway in front.
+//! - `desktop` (F161, test/desktop-installed.sh): the same, with a window of sway in front;
+//! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`.
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
 mod machine;
 mod question;
+mod views;
 
 use std::process::ExitCode;
 
@@ -64,6 +66,9 @@ fn main() -> ExitCode {
     let ran = match *what {
         "priv" => question::on_the_consoles(&mut m, &mut report),
         "desktop" => question::with_a_window(&mut m, &mut report),
+        "views-image" => views::image(&m, &mut report),
+        "views-session" => views::session(&m, &mut report),
+        "views-disk" => views::disk(&mut m, &mut report),
         _ => return usage(),
     };
     // What could not be done at all: then there is no check of it.

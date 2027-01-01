@@ -127,7 +127,7 @@ def shown(desc, good, picture, looked):
 
 
 def main(q, image):
-    d = desktop.Desktop(q, image, extra=["-device", "virtio-tablet-pci"])  # the mouse
+    d = desktop.Desktop(q, image, extra=["-device", "virtio-tablet-pci", *q.GUEST_CHECK])  # the mouse
     product = desktop.recipe("PRODUCT_ID")
     colours = palette("os-dark")
 
@@ -220,16 +220,7 @@ def main(q, image):
     try:
         if not check("the desktop image boots", d.boot(), d.vm.text()[-1500:]):
             return 1
-        # F162: the views are in the image, root's, and the account reads with them what this machine
-        # has: the log in memory, and no radio.
-        out = d.root(f"cd /usr/share/{product}/views && stat -c '%a %U:%G %n' * && sha256sum *")
-        with open("/work/out/views.sha256", encoding="utf-8") as f:
-            want = [f"644 root:root {v}.view" for v in VIEWS] + f.read().split("\n")[:-1]
-        check("F162: the five views are in the image, as they are in the source, and root's", out.split("\n") == want, out)
-        out = d.in_session("logger -t f162 'a line in memory'; for v in " + " ".join(VIEWS) + "; do vw run --once $v; echo \"RC $v: $?\"; done")
-        check("F162: each of them has its data here, for the account without root", re.findall(r"^RC (\w+): 0$", out, re.M) == list(VIEWS), out)
-        check("syslog reads the log that is in memory", "f162: a line in memory" in out, out)
-        check("wifi says that there is no card", re.search(r"^text Card\n  missing$", out, re.M), out[-1500:])
+        check("test/guest-check views-image ran to its end with every check passing (F162)", q.guest_check(d.vm, "views-image", d.user, 180))
         d.root(PREPARE)
         if not check("a login of the account reaches sway", d.login(), d.why()):
             return 1
@@ -371,22 +362,7 @@ done""", timeout=120)
         check("a vw-gui that cannot start opens the view in a window of foot", foot and running, f"{d.windows()}\n{d.root('cat /tmp/vw-gui.log')}")
         d.root("mv /tmp/DejaVuSans-Bold.ttf /usr/share/fonts/dejavu/")
         d.in_session("swaymsg '[app_id=\"^foot$\"] kill'")
-        gone = d.until("! pgrep -x vw >/dev/null", 10)
-        check("F65: the window of a terminal is closed: the view in it ends", gone, d.root("top -b -n 1 | head -n 12"))
-        d.in_session("tmux -L f65 new-session -d 'vw run processes'; sleep 3")
-        there = d.until("pgrep -x vw >/dev/null")
-        d.in_session("tmux -L f65 kill-pane")
-        gone = d.until("! pgrep -x vw >/dev/null", 10)
-        check("F65: and so does one whose pane of tmux is killed", there and gone, d.root("top -b -n 1 | head -n 12"))
-
-        # The account's own view of the same name is the one that opens.
-        own = f"/home/{d.user}/.local/share/{product}/views"
-        d.in_session(f"mkdir -p {own}; echo 'view \"My disks\"' > {own}/disk.view")
-        window = start("disk")
-        check("F162: a view of the account wins over the one of the image with its name", window and window["name"] == "My disks", window)
-        d.key("q")
-        closed()
-        d.in_session(f"rm {own}/disk.view")
+        check("test/guest-check views-session ran to its end with every check passing (F65, F162)", q.guest_check(d.vm, "views-session", d.user, 180))
 
         # The light theme: what is opened after the change has it.
         said = d.in_session("rang theme os-light && swaymsg reload")
