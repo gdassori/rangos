@@ -341,6 +341,10 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   exists or if it fails its budget, the launcher itself (`app_id` `PRODUCT_ID.launcher`, floating).
 - Terminal: foot (479 KiB; server mode `foot --server` started by the session so new windows open in ~ms). `foot-terminfo`
   in the core. Default font DejaVu Sans Mono 11 (D08.7).
+- As built (T08.5): `mako`, `libnotify` (`notify-send`) and `wl-clipboard` are packages of the desktop: 112, 74 and
+  77 KiB installed, and nothing else comes with them (`apk --simulate` on the desktop set, 131 to 134 packages). sway
+  starts mako with the colours that `rang theme` writes, and a notification stays for 10 s (by itself mako keeps
+  them for ever; `makoctl history` has the last ones). The agent has no `wl-copy`: it asks (D08.5).
 - Notifications: mako, speaking the standard `org.freedesktop.Notifications` on the session bus, so Chromium
   and boxed apps work unmodified. Agent and OS messages use `notify-send`. Views can show the history via
   `makoctl history` (area 7 may wrap it). Rejected: notifications as views (boxed and browser apps could not use them).
@@ -356,22 +360,45 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
 
 | Operation | Helper | Default | Grant |
 |---|---|---|---|
-| Screenshot of one window or region | `rang shot --window <id> / --region` (grim + slurp) | ask each time | per session for the same window |
-| Screenshot of whole output | `rang shot --output` | ask each time, notification shows thumbnail | never persistent |
-| Read window tree and titles | `rang win list` (`swaymsg -t get_tree`, titles redacted unless granted) | ask once per session | session |
-| Focus or move its own agent window | `rang win agent ...` | allowed | n/a |
-| Launch an application | `rang open <desktop-id>` | allowed for apps already in the launcher; ask otherwise | session |
+| Screenshot of one window | `rang shot --window [<id>]` (grim) | ask each time | until that window is closed |
+| Screenshot of a region | `rang shot --region` (the person draws it with slurp, then grim) | ask each time | none |
+| Screenshot of whole output | `rang shot --output` | ask each time | never persistent |
+| Read window tree and titles | `rang win list` (without the titles), `--titles` | ask once per session, the titles apart | session |
+| Mark or move its own agent window | `rang win agent [attention / move <n>]` | allowed; it never takes the focus: what the person types at that moment, a password into a browser too, would go to the agent. It is marked as urgent, and the person goes there; a move takes neither the focus nor the view along | n/a |
+| Launch an application | `rang open <desktop-id>` | allowed for the applications of the system (`/usr/share/applications`, root's files and programs, those the launcher lists); refused otherwise | n/a |
 | Close, move or resize other windows | `rang win act ...` | ask each time | none |
 | Read clipboard | `rang clip read` | ask each time | none |
 | Write clipboard | `rang clip write` | allowed, notification | n/a |
 | Synthesize keyboard or mouse input | not provided (no `wtype`, `ydotool`) | denied | none |
 
-- Every helper logs the request to syslog `user.notice` and shows a mako notification. Images are
+- As built (T08.5, 2026-12-28). `cli/src/desk.rs` is the half of the caller, `cli/src/deskd.rs` that of `os-privd`: no
+  second daemon and no second prompt. A caller needs one thing, `/run/os/priv.sock`.
+  - `os-privd` finds the desktop itself: the sockets in `/run/user/<uid>` on which, by what the kernel says, `/usr/bin/sway`
+    of that account listens. It starts grim, slurp, `wl-paste`, `wl-copy` and `notify-send` by their absolute paths, as the
+    account and with an environment made from nothing, for 10 s at most (60 to draw a region), and reads at most 32 MiB
+    of a picture and 1 MiB of the clipboard. Only an application of `rang open` gets, of the session, the variables that say
+    where its configuration is. sway is talked to directly, with commands made of numbers.
+  - A picture and the clipboard are taken before the question: while console 12 is in front the desktop draws nothing, and so
+    what was agreed to is what is handed out. What was taken is held in memory, for the one request whose turn it is, is given
+    to nobody, and is dropped at a no, at a timeout, and when the client goes away.
+  - A yes until a window is closed holds for its `foreign_toplevel_identifier`, 128 random bits, never for its number or name;
+    a command to a window looks again after the yes whether the number is still that window, once the desktop is back on
+    the screen: while another console is in front sway has no screen, and then no window in its tree. These answers are in the memory of
+    the daemon only. `D` is a no to the verb, not to the number of one window.
+  - The program of a window is what the kernel says; its app and title are what the program says: in quotes, cut after 100
+    characters, in the question, the list, the log and the notification, where they are the title, in which nothing is markup.
+  - The question for the clipboard has the number of its characters. Neither log has its text.
+  - Without a desktop that is the answer (D03.7): exit status 0, `"available":false` and a reason.
+  - `rang win agent` does not find the window of a program in tmux, whose server belongs to no window; it says so. The window of
+    `Mod+a` has the agent without tmux.
+  - Changed: every call is in syslog, but a notification is shown only where nothing was asked (the clipboard was written, a yes
+    that was remembered): the question is the notice for the others. No thumbnail: the picture would stay on the screen, over
+    what it shows. `rang open` asks nothing about files of the user, which any program of the account can write: refused.
+- Every helper logs the request to syslog `user.notice` and shows a mako notification (see above). Images are
   written to `/home/<user>/Pictures/Screenshots/` (superseded path, was `/data/home/<user>/...`) (agent captures to `.../agent/`, deleted after 7 days).
 - Honest limit: outside the sandbox the same-uid human session is unprotected; this is a convention plus
   the sandbox boundary, not isolation between desktop apps.
-- Rejected: sway `permit/reject` per-program policy (dropped from sway 1.0 upstream; estimate, to be
-  checked in T08.5); granting the agent `SWAYSOCK` with a command filter (the IPC socket is all or nothing).
+- Rejected: sway `permit/reject` per-program policy (sway 1.12 has no such command); granting the agent `SWAYSOCK` with a command filter (the IPC socket is all or nothing).
 - The broker protocol, prompt UI and grant storage are area 6.
 
 ### D08.6 Portals and boxed GUI apps
@@ -426,7 +453,8 @@ Updated by ruling 1.36 (2026-12-25, D08.10): the Launcher row is rewritten and t
 launcher are added; the launcher's full key list is in D08.10. The swap of `Mod+Space` and the agent key is
 not applied here: it is Q08.5.
 Updated by T08.18 (2026-12-28), Q08.5 (a): `Mod+Space` and `Mod+d` are the launcher's; the agent window (T08.5)
-gets `Mod+a`, which is not bound yet. `rang keys [--json]` prints the bindings of the vendor configuration of
+gets `Mod+a` (bound since T08.5: a foot of its own app id, floating, in the scratchpad, with `rang agent start` in it; the key
+shows and hides it, and opens it when there is none). `rang keys [--json]` prints the bindings of the vendor configuration of
 sway, in which a line `#: <what it does>` stands before those of one action, and the keys inside the launcher,
 from the table that its `F1` shows. T08.7 compares both with this table.
 
@@ -436,7 +464,7 @@ The exact currently shipped desktop and launcher help is recorded in
 [`docs/keys-desktop.txt`](../../docs/keys-desktop.txt) and
 [`docs/keys-tty.txt`](../../docs/keys-tty.txt). The latter is the launcher on a system
 without sway, not a listing of all tmux commands. The desktop help follows Q08.5(a):
-`Mod+Space` and `Mod+d` are the launcher; `Mod+a` is reserved for the agent window.
+`Mod+Space` and `Mod+d` are the launcher; `Mod+a` is the agent window.
 The separate floating Shell, Lock, screenshot, notification, media/brightness and
 desktop Key help rows below are not vendor sway bindings yet. Keep those documented
 as planned, not as shortcuts that work today. The check compares the actual
@@ -449,7 +477,7 @@ binding table. New implemented bindings must update the docs files and pass the 
 | Action | Desktop (sway) | TTY (tmux) |
 |---|---|---|
 | Terminal | `Mod+Return` (foot) | `M-Enter` (in tmux: new shell window; in the launcher on vt1, empty box: the account's login shell with `-l`, D08.10) |
-| Agent window (scratchpad, toggle) | `Mod+Space` (Q08.5 proposes `Mod+a`, as on the TTY) | `M-a` |
+| Agent window (scratchpad, toggle) | `Mod+a`, as on the TTY | `M-a` |
 | Launcher (superseded 2026-12-25: was "view in a floating foot"; now the launcher of D08.10) | `Mod+d` (Q08.5 proposes `Mod+Space`, keeping `Mod+d` as a second binding) | home screen of vt1; `M-Space` popup in tmux; `rang launcher` from a shell |
 | Run the selected row in a terminal (inside the launcher) | `Alt+Enter` | `M-Enter` |
 | Run row 1..9 (inside the launcher) | `Alt+1`..`9` | `M-1`..`M-9` (the launcher has the keyboard while it is open) |
@@ -964,7 +992,7 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
 - What is chosen runs in a session of its own (`setsid`), and what it says goes to the log of the desktop session. An
   application (`Terminal=false`) is started with the argv of its `Exec`, a text program as
   `foot -- os-launcher run -- <argv>`, which holds the output of one that failed or was over at once, as in tmux.
-  `rang open` does not exist yet (T08.5), so its log line is not written. `Alt+Enter` starts either in a terminal.
+  It does not go by `rang open` (T08.5), which is for a program that cannot reach the desktop: no line in the log. `Alt+Enter` starts either in a terminal.
 - An install has such a window too, not the box, which the launcher's key would end: `run --then <line> <n>` runs the
   command that was typed after an install that ended well.
 - `log out` on the desktop is `swaymsg exit`, and asks first: it ends every window.
