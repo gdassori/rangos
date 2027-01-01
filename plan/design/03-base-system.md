@@ -319,9 +319,25 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     the right time to the RTC seconds later, so the next start is right without a network too.
   - core-vm has no chronyd: the clock runs on from the RTC or from the floor, and nothing corrects it.
   - Limit: a certificate younger than the build is refused until chronyd has a server.
-- Timezone: asked by the installer, stored as `/etc/localtime` (symlink target into `tzdata`,
-  441 KiB; superseded path, was `/data/state/localtime` under the RAM-root design, D03.9).
-  Live default UTC.
+- Timezone, as built (F153, 2026-12-28; `test/timezone.sh`, `test/installer-views.sh`): `/etc/localtime`, a link
+  into `/usr/share/zoneinfo`, and `/etc/timezone`, the name; both are in the `/etc` repository. The live medium is
+  on UTC, and so is an installed system whose installer was given no zone: then neither file is there.
+  - Asked in the step "user": a city or a country is typed, in any case (`rome`, `new york`, `italy`), and there is
+    no list to scroll. One zone is taken, of several the names are shown, a place that is not known is refused.
+    `timezone` of the answers file and `--timezone` take the same words, and refuse before the disk is touched. The
+    last step and the output of `installer run` name the zone.
+  - Suggested is the main zone of the country the keyboard layout is called after, and one button takes it. It is
+    never taken by itself: the time zone of a layout is a guess. Nothing is suggested for `us`, `ca` and `latam`. That
+    layout is all the machine knows of its place by itself: the hardware clock says no zone, and nothing is asked
+    for this, of a server or of the networks in the air.
+  - The medium has the names only, with the country of each: 597 lines, 15 kB, made by the build from the pinned
+    package. The core-vm UKI grew by 15 kB, to 24.19 MB of the 25 allowed; all the data would be 79 kB of xz more.
+    The data is the package `tzdata` in the base set of the installed system (441 KiB; 1.5 MiB on the disk), with
+    or without a zone, so that it can be changed later (`docs/administration.md`). No `rang` verb for that: there
+    is none for the settings of the system.
+  - Whoever asks the C library for the time has it: `date`, the status line, cron, the login screen. In a box
+    distrobox puts the file over the box's own `/etc/localtime`. The sandboxes of `ao --sandbox` have an
+    `/etc` of their own and stay on UTC.
 - Why chrony over busybox ntpd: steps and slews, tracks RTC drift, NTS available later
   (`chrony-nts`, +33 KiB). Busybox ntpd has no `makestep` equivalent in a daemon and no RTC support.
 - Rejected: systemd-timesyncd (n/a); ntpd busybox (above).

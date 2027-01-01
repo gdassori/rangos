@@ -283,7 +283,7 @@ snapshot() {
 }
 # first <mode>: an inert install that waits in its `apk`; $first is its process.
 first() {
-	fresh; good; installer set timezone none; : > $F/hold.apk
+	fresh; good; installer set nothing none; : > $F/hold.apk
 	if [ "$1" = background ]; then
 		run_it background
 	else
@@ -306,7 +306,7 @@ stop_first() { rm -f $F/hold.apk; wait_until lock_free; wait_until released; }
 
 # While the first one lays the disk out there is no mount and no mapping yet: only the lock
 # can refuse the second.
-fresh; good; installer set timezone none; : > $F/hold.os-data-init
+fresh; good; installer set nothing none; : > $F/hold.os-data-init
 ( run_it synchronous; echo $rc > $F/rc ) &
 wait_until [ -s $F/ppid.os-data-init ]; first=$(cat $F/ppid.os-data-init)
 second "synchronous (in its layout)" synchronous
