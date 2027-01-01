@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|rollback-check}
+# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
@@ -663,6 +663,23 @@ os_verify() {
   echo "built out/bin/os-verify"
 }
 
+# guest-check: run the unit tests, then build the static musl program that some tests run in
+# their guest (guest_check of test/common.sh and of test/qemu.py). It goes to out/test, which no
+# image, package or packed artifact is made from, and `all` does not build it. As in os_verify
+# every step is checked by hand, and a failed build leaves no earlier program behind.
+guest_check() {
+  rm -f out/test/guest-check || return 1
+  install_tools || return 1
+  export CARGO_TARGET_DIR=/tmp/guest-check-target RUSTFLAGS="-C target-feature=+crt-static"
+  (cd test/guest-check && cargo test --release --locked && cargo build --release --locked) || return 1
+  mkdir -p out/test || return 1
+  if ! install -m 755 "$CARGO_TARGET_DIR/release/guest-check" out/test/guest-check; then
+    rm -f out/test/guest-check
+    return 1
+  fi
+  echo "built out/test/guest-check"
+}
+
 # rollback-check: run the unit tests, then build the static musl program that test/update.sh runs
 # in its guest (T05.12). A test's own: it goes to out/test, which no image, package or packed
 # artifact is made from, and `all` does not build it. As in os_verify every step is checked by
@@ -1182,9 +1199,9 @@ verify() {
   return "$rc"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|rollback-check}" 2; fi
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|rollback-check) ;;
+  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
@@ -1230,6 +1247,7 @@ case "$CMD" in
   views) views || rc=$? ;;
   cli) cli || rc=$? ;;
   os-verify) os_verify || rc=$? ;;
+  guest-check) guest_check || rc=$? ;;
   rollback-check) rollback_check || rc=$? ;;
   lock) lock || rc=$? ;;
   sbom) sbom || rc=$? ;;

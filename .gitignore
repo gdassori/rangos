@@ -2,6 +2,7 @@ out/
 views/target/
 cli/target/
 verify/target/
+test/guest-check/target/
 test/rollback-check/target/
 .claude/*
 !.claude/settings.json

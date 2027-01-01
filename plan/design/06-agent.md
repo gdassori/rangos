@@ -536,9 +536,28 @@ by itself and the document says so.
     | lie about who asks | uid and pid from the kernel, the files of the processes from `/proc`; names a program gives itself are not used | a chain can be hidden (a parent that ended, an interpreter for a script, a pid used again); it is information, nothing is decided by it |
     | wear the person down | one question at a time, 3 more wait, 20 a minute; after a no the account waits 5 s, doubled up to 10 min, a yes ends it | one bad program keeps a good one of the same account from asking; the message and `rang priv rules` name who caused it |
     | wait for the person to be away, kill, or sleep | 120 s, then no; asker or daemon gone, machine asleep, console resized: no | |
+    | end its question in the middle of the password, whose rest then goes to the window in front, its own | a question that ends by itself keeps the console from the first key on, see below (F161) | who types without looking, and begins more than 2 s after the end |
 
-  - The lock of the console never outlives the question: the question gives it back, the daemon does when the question
-    has ended in whatever way, and so does the service at its start and stop. `test/priv.sh` kills each with `kill -9`.
+  - The lock of the console never outlives the question: the question gives it back; the daemon does when the question
+    has ended without that, and so does the service at its start and stop. A living question has a lock (`flock`) on
+    `/dev/tty12`, and nobody gives the console back over its head. `test/priv.sh` kills each with `kill -9`.
+  - **A question that ends by itself (F161, 2026-12-28).** The time is up, the asker or the daemon is gone, three passwords were
+    wrong, the machine slept: before, the person was back on their window at once, and what they still typed of the
+    password went there. Now:
+    - The answer goes out at once and is a no for good; the asker and the log have it while the console still stands.
+    - If any key was pressed since the question was shown, console 12 stays, switching locked, says why it is over, and drops every
+      key. Escape leads back; Enter does not, since it is the end of a password. An `a` counts as a key: who has pressed it is
+      about to type the password.
+    - If none was, the person is back by themselves after 2 s in which the same is on the screen. A key in these 2 s counts: a program
+      chooses when it ends, and would choose the moment before the first key.
+    - What bounds it: one key of the person, or no key for five times as long as a question stands (10 minutes). Both are up to the
+      keyboard alone, which no program of the account has; without a key a question that comes and goes holds the screen for its 2 s,
+      and after each the account waits twice as long, up to 10 minutes. Not for ever, because the requests behind it wait too,
+      those that a rule allows as well.
+    - The next question does not come up before the console is free, whichever daemon started the one before: the daemon asks the
+      lock, so one that was started anew waits for the question of the last one, and does not take it away.
+    - What remains: a question that is itself killed (by root, or by the kernel when there is no memory) cannot hold anything, and the
+      console goes back at once, as it has to. After 10 minutes without a key the rest of a password would go to the window.
   - Under sway with elogind (X10, R06.3), tried once by hand in a VM with an emulated screen (2026-12-27): at the switch
     elogind takes the card away from sway, the question is readable on the screen, and after the answer sway has the card
     and its picture again. No test in CI does this, and no real graphics card has been tried. `test/priv.sh` has the case of a
