@@ -1037,7 +1037,7 @@ New 2026-12-26 from finding F83. Detail: `plan/design/10-quality.md` (D10.3), `.
 
 ### T10.19 CI pages v3: sections, thumbnails, charts and readability [M2]
 The CI pages with a division into sections, thumbnails, charts and better readability. Requested by the owner 2027-01-02. Detail: `site/`, `site/pages/`.
-- Status: [~] with Claude since 2027-01-02 (GUI-245), in review as pull request 178 at fa8ccdf, run 53189987064. The pages are made by a Rust program, `site/pages`, in the place of `site/build.py`. Here: site/test.py 212 ok; the 50 published runs pass site/check.py; the site grows by 8.7 %. Not seen yet: the publish job on a runner.
+- Status: [~] Merged 2027-01-02 as 02238f0 (GUI-245, [pull request 178](https://github.com/gdassori/rangos/pull/178)). Run 53206680439 on da6d2b8 green at its second attempt: the first was red in `test/update.sh` alone, by F166. Codex reviewed the whole change, no blockers. The pages are made by a Rust program, `site/pages`, in the place of `site/build.py`. Measured on the 50 runs published then: the site grows by 8.7 %. Left: the published pages are opened after run 53215867857 of main.
 - Depends: T10.17, T10.18
 - Done-check: the site made from the runs that are published passes `site/check.py`, and a broken one fails; unit tests in Rust for the summary, the order of the tests, the charts, missing fields and escaping; the size of the whole site before and after is measured, and the thumbnails have a bound; the pages are looked at in a browser, at desktop and phone width, light and dark; after the merge the published pages are opened.
 - Out of scope: what the tests measure, the release pages, the product website and the documentation.
