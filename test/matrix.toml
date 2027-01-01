@@ -7,13 +7,16 @@
 #   variant  one of VARIANTS in recipe.conf
 #   target   "qemu" | "laptop" (the reference laptop, D10.7) | "community" (hardware reports)
 #   medium   "efi" | "iso" | "installed"; "any" for the community reports
-#   tier     when the cell runs: "pr" (every pull request) | "nightly" | "weekly" |
-#            "release" (each release candidate) | "report" (per hardware report)
+#   tier     when the cell is meant to run: "pr" (every pull request) | "nightly" | "weekly" |
+#            "release" (each release candidate) | "report" (per hardware report). Today CI
+#            runs the tier "pr" and no other (test/matrix-test.sh): no workflow has a
+#            schedule, so a cell of another tier runs only when somebody types
+#            `test/matrix run --nightly`, or --cell <name>.
 #   run      the cell's command, run by `sh -c` from the repository root. Exit 0 is a pass,
 #            77 means it cannot run here (no KVM, no image: it then prints a line
 #            "cannot run: <why>"), anything else is a failure.
-#   pending  instead of run: the cell is not implemented yet; the text names the task that
-#            owns what is missing. `test/matrix run` never runs such a cell.
+#   pending  instead of run: the cell is not implemented yet; the text says what is missing,
+#            and the task that owns it if there is one. `test/matrix run` never runs such a cell.
 #   timeout  optional, whole seconds from 1 to 86400 (default 900): a cell still running
 #            after that is killed and fails.
 # The name of a cell is <variant>-<target>-<medium>. A combination with no cell here is
@@ -44,7 +47,7 @@ variant = "core-vm"
 target = "qemu"
 medium = "installed"
 tier = "nightly"
-pending = "T09.12 (the installed system has no rang, ao or vw until the project's apk repository exists), T02.14 (Secure Boot on the installed system); the diskboot mode of test/qemu.py has no NIC. Install -> reboot and the ownership audit already run as test/installer.sh and test/ownership.sh"
+pending = "no smoke suite for an installed disk: test/smoke.sh boots a live medium only. Of what D10.2 asks of the cell, CI runs on every push: install -> reboot (test/installer.sh), `ao` across a restart (test/ao.sh), the ownership audit (test/ownership.sh)"
 
 # --- core-hw ---
 
@@ -67,21 +70,21 @@ variant = "core-hw"
 target = "qemu"
 medium = "installed"
 tier = "nightly"
-pending = "T09.12, T02.14: as core-vm-qemu-installed"
+pending = "as core-vm-qemu-installed"
 
 [[cell]]
 variant = "core-hw"
 target = "laptop"
 medium = "iso"
 tier = "release"
-pending = "T02.3 (hardware module and firmware set of the live medium); run by hand on the reference laptop with test/hw/run.sh (D10.7), which does not exist yet"
+pending = "run by hand on the reference laptop (D10.7); the script for it, test/hw/run.sh, does not exist yet"
 
 [[cell]]
 variant = "core-hw"
 target = "laptop"
 medium = "installed"
 tier = "release"
-pending = "T02.3, T09.12; run by hand on the reference laptop with test/hw/run.sh (D10.7), which does not exist yet"
+pending = "run by hand on the reference laptop (D10.7); the script for it, test/hw/run.sh, does not exist yet"
 
 [[cell]]
 variant = "core-hw"
@@ -97,7 +100,7 @@ variant = "desktop"
 target = "qemu"
 medium = "efi"
 tier = "nightly"
-pending = "T08.3 (the desktop variant boots to sway): the cell is the smoke suite plus 'sway up'"
+pending = "the cell is the smoke suite plus 'sway up', and the suite has no sway in it. test/desktop.sh boots this image to sway in CI on every push"
 
 [[cell]]
 variant = "desktop"
@@ -111,21 +114,21 @@ variant = "desktop"
 target = "qemu"
 medium = "installed"
 tier = "weekly"
-pending = "T09.12, T02.14, T08.3: as core-vm-qemu-installed, with the desktop session"
+pending = "as core-vm-qemu-installed. The desktop session on an installed disk runs in CI on every push (test/desktop-installed.sh, test/smoke-desktop.sh)"
 
 [[cell]]
 variant = "desktop"
 target = "laptop"
 medium = "iso"
 tier = "release"
-pending = "T08.3; run by hand on the reference laptop with test/hw/run.sh (D10.7), which does not exist yet"
+pending = "run by hand on the reference laptop (D10.7); the script for it, test/hw/run.sh, does not exist yet"
 
 [[cell]]
 variant = "desktop"
 target = "laptop"
 medium = "installed"
 tier = "release"
-pending = "T08.3, T09.12; run by hand on the reference laptop with test/hw/run.sh (D10.7), which does not exist yet"
+pending = "run by hand on the reference laptop (D10.7); the script for it, test/hw/run.sh, does not exist yet"
 
 [[cell]]
 variant = "desktop"

@@ -14,8 +14,10 @@ a line starting with `ok` followed by a blank is one passed check, a line starti
 What Python's unittest says at its end counts too: `Ran 7 tests in 0.1s` are seven passed
 checks once its own `OK` has followed, less those that `OK (skipped=2)` names; with `FAILED`
 in its place none passed, and at least one check failed. Lines of others may stand between.
-A command passes if it ends with exit status 0 and at least one check passed: one that ends
-with 0 and says of no check that it passed tested nothing, as far as anybody can see (F121).
+A command passes if it ends with exit status 0, at least one check passed and none failed: one
+that ends with 0 and says of no check that it passed tested nothing, as far as anybody can see
+(F121), and one that says FAIL and ends with 0 has lost its exit status on the way (F157). A test
+that makes something fail on purpose prints what came of it in a line of its own.
 
 Drop-ins: the directory next to <list> named after it with `.d` in place of `.list`
 (test/ci.d for test/ci.list) holds more lists in the same format, one file per task, so
@@ -55,6 +57,7 @@ FAIL_RE = re.compile(rb"^FAIL\b")
 UNITTEST_RE = re.compile(rb"^Ran (\d+) tests? in ")
 VERDICT_RE = re.compile(rb"^(OK|FAILED|NO TESTS RAN)(?: \((?:.*\bskipped=(\d+))?.*\))?\s*$")
 SILENT = "failed: it ended with exit status 0 and printed no line `ok   - <check>`, nor did a test of unittest pass: did it test anything?"
+LOST = "failed: it ended with exit status 0, but a check of it failed (a line `FAIL`, or unittest's `FAILED`)"
 # Seconds a command may take: four times the slowest one under KVM (test/ci-seconds), and
 # half of what the job has (timeout-minutes of `part` in vm.yml). Longer without KVM.
 LIMIT = float(os.environ.get("CI_LIST_LIMIT", "1200"))
@@ -258,11 +261,12 @@ def run_one(cmd):
         raise
     rc = proc.returncode or int(hung)
     seconds = round(time.monotonic() - start)
-    if rc == 0 and ok <= 0:
-        out.write(f"ci-list: {SILENT}\n".encode())
+    passed = rc == 0 and ok > 0 and not fail
+    if rc == 0 and not passed:
+        out.write(f"ci-list: {LOST if fail else SILENT}\n".encode())
     out.write(b"::endgroup::\n")
     out.flush()
-    return {"cmd": cmd, "result": "pass" if rc == 0 and ok > 0 else "fail", "seconds": seconds, "ok": ok, "fail": fail}
+    return {"cmd": cmd, "result": "pass" if passed else "fail", "seconds": seconds, "ok": ok, "fail": fail}
 
 
 def table(results):

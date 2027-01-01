@@ -1,11 +1,12 @@
 #!/bin/sh
 # T09.11 / F4: check the explicit build flag and the exact serial-autologin
 # token on the host. Then test the actual baked-in UEFI command lines and boot
-# both the CI test image and a release ISO made from a deliberately stale test UKI.
+# both the CI test image and a release ISO made from a deliberately stale test UKI, and
+# try to log in at the release's prompt (F152, test/release_login.py).
 # --host runs the host-side checks without Docker, images or KVM.
 set -eu
-cd "$(dirname "$0")/.."
-ROOT=$PWD
+. "$(dirname "$0")/common.sh"
+cd "$ROOT"
 unset VARIANT BUILD_VERIFY BUILD_EPOCH
 . ./recipe.conf
 case "${1:-}" in
@@ -153,3 +154,11 @@ for release in "$uki" "$iso"; do
     bad "release ${release##*.}: expected login prompt and refused shell (rc=$rc)"
   fi
 done
+
+# A prompt is not yet a refusal (F152): somebody types at it. The password is the control's.
+(umask 077; od -An -N12 -tx1 /dev/urandom | tr -d ' \n' > "$work/pass")
+if (LOGIN_PASS_FILE="$work/pass"; qemu_py "$uki" drive /work/test/release_login.py); then
+  ok "the serial line of a release lets nobody in (test/release_login.py)"
+else
+  bad "the serial line of a release lets nobody in (test/release_login.py)"
+fi

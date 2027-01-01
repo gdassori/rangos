@@ -30,7 +30,8 @@ test/boot.sh out/rangos.efi
 ./vm                  # interactive boot, exit with Ctrl-A X
 ```
 
-By default images have a normal serial login prompt, not a passwordless root shell.
+By default the serial line of an image shows a login prompt that lets nobody in: every
+account of the medium is locked, and the installer and a root shell are on the screen.
 For development tests only, explicitly build with `TEST_IMAGE=1 ./build.sh all` (and use
 the same flag for `verify` and any other rebuild). CI uses this mode. Never distribute
 the test artifacts; run the default release build again from a clean checkout for release.
@@ -309,7 +310,9 @@ stays empty fails the test, and `site/check.py` refuses a site that shows an emp
 of the timings and sizes across runs.
 
 The test matrix is `test/matrix.toml`: one cell per variant, target and medium, each with
-the tier it runs in (every pull request, nightly, weekly, each release candidate).
+the tier it is meant for (every pull request, nightly, weekly, each release candidate). CI runs
+the pull-request tier on every push; nothing starts the other tiers by itself, and a cell that
+is not written yet says so (`pending`).
 `test/matrix list` shows the cells, `test/matrix run --pr` runs those of the pull-request
 tier (the smoke suite, `test/smoke.sh`, on the images already built in `out/`) and prints a
 table; a failing cell, or one that cannot run on the machine, makes it exit 1.

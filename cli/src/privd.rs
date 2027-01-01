@@ -46,7 +46,8 @@ const TIMEOUT: u64 = 120;
 /// A rule of the list that lets something through is gone when it was not used for so many days.
 const UNUSED: u64 = 180;
 /// The verbs of D06.8 that are not built, and the task that brings each, where there is one.
-const NOT_BUILT: &[(&str, &str)] = &[("pkg-upgrade", "T11.6"), ("rollback", "T05.12"), ("net", ""), ("mount", ""), ("repo-trust", ""), ("key-use", "T11.14")];
+/// `pkg-upgrade`: an update is for the person to start (`rang update apply`; T11.17).
+const NOT_BUILT: &[(&str, &str)] = &[("pkg-upgrade", ""), ("rollback", "T05.12"), ("net", ""), ("mount", ""), ("repo-trust", ""), ("key-use", "T11.14")];
 /// The groups whose members may type into any console or draw over it.
 const NOT_IN: &[&str] = &["input", "tty", "video"];
 

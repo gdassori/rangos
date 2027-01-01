@@ -14,9 +14,9 @@
 # the text shows the view with its rows (test/smoke-views.py).
 # F80: the disk stays in out/ with the passphrase and the password of its user (files next to
 # it): test/film-record.sh boots it once more, after this test, to film the system in use.
-# --no-net: boots the VM with no guest NIC at all (negative control); the browser can
-# then never reach github.com, so the "page" step is expected to fail and this script
-# exits 1 with a clear message, not a bare failure.
+# --no-net: the negative control, by hand (no test starts it): boots the VM with no guest NIC
+# at all. The browser can then never reach github.com, so the "page" step has to fail: exit
+# status 0 if it did, 1 if the page was called good all the same.
 # --rebuild: rebuilds out/smoke-desktop.img even if it already exists.
 set -eu
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
@@ -110,7 +110,7 @@ if [ "$net" = 0 ]; then
 	page_step=$(python3 -c "import json; print(json.load(open('$ROOT/out/report/run.json'))['steps'].get('page', ''))")
 	if [ "$page_step" = fail ]; then
 		echo "smoke-desktop: --no-net negative control: the github step failed as expected (no network)" >&2
-		exit 1
+		exit 0
 	fi
 	echo "smoke-desktop: --no-net but the github step did NOT fail - negative control did not trigger" >&2
 	exit 1
