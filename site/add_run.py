@@ -137,6 +137,8 @@ def main():
     taken += copy_showcase(os.path.join(report_dir, "showcase"), os.path.join(dest, "showcase"))
     taken += film.copy_film(run, report_dir, dest)
 
+    # Python reads and writes NaN and Infinity, which are no JSON: what has none is null.
+    run = json.loads(json.dumps(run), parse_constant=lambda _name: None)
     with open(os.path.join(dest, "run.json"), "w", encoding="utf-8") as f:
         json.dump(run, f, indent=2, sort_keys=True)
         f.write("\n")

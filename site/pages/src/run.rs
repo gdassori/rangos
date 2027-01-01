@@ -49,12 +49,19 @@ pub struct Shot<'a> {
     pub is_view: bool,
 }
 
-/// A number a page can show: finite, and not a truth value or a string.
+/// A number a page can show: of a size that means something (so that sums of them stay
+/// finite), and not a truth value or a string.
 pub fn number(v: &Value) -> Option<f64> {
     match v {
-        Value::Num(s) => s.parse().ok().filter(|n: &f64| n.is_finite()),
+        Value::Num(s) => s.parse().ok().filter(|n: &f64| n.abs() < 1e15),
         _ => None,
     }
+}
+
+/// PNG_NAME_RE of site/add_run.py.
+fn picture_name(name: &str) -> bool {
+    let plain = |c: char| c.is_ascii_digit() || c.is_ascii_lowercase();
+    name.strip_suffix(".png").is_some_and(|n| n.starts_with(plain) && n.chars().all(|c| plain(c) || c == '-'))
 }
 
 /// The value as words, whatever it is; "" for null, lists and objects.
@@ -149,7 +156,8 @@ impl Run {
         out
     }
 
-    /// The screenshots that were taken, by name.
+    /// The screenshots that were taken, by name. A name that site/add_run.py would not copy is
+    /// no file of the run and would be a link to anywhere: it is left out.
     pub fn shots(&self) -> Vec<Shot<'_>> {
         let taken = |v: &Value| match v {
             Value::Null | Value::Bool(false) => false,
@@ -161,7 +169,7 @@ impl Run {
         let mut out: Vec<_> = self
             .members(&["images"])
             .iter()
-            .filter(|(_, v)| taken(v))
+            .filter(|(name, v)| taken(v) && picture_name(name))
             .map(|(name, v)| Shot {
                 name,
                 caption: v.get("caption").and_then(Value::as_str).unwrap_or(""),

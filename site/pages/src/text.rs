@@ -54,17 +54,25 @@ impl Unit {
     /// The change from `before` to `now` in words. Both are taken as they are shown: a change
     /// that cannot be seen in the numbers is none.
     pub fn change(self, now: f64, before: f64) -> String {
-        let step = match self {
-            Unit::Seconds => 0.1,
-            Unit::Duration | Unit::Count => 1.0,
-            Unit::Bytes => MIB / 100.0,
+        // In the smallest steps show() tells apart, rounded by the same formatting.
+        let digits = |s: String| s.parse::<f64>().unwrap_or(0.0);
+        let steps = |v: f64| match self {
+            Unit::Seconds => (digits(format!("{v:.1}")) * 10.0).round(),
+            Unit::Duration => v.round().max(0.0),
+            Unit::Count => digits(format!("{v:.0}")),
+            Unit::Bytes => (digits(format!("{:.2}", v / MIB)) * 100.0).round(),
         };
-        let steps = (now / step).round() - (before / step).round();
-        if steps == 0.0 {
+        let more = steps(now) - steps(before);
+        if more == 0.0 {
             return "no change".into();
         }
-        let by = steps.abs() * step;
-        let up = steps > 0.0;
+        let by = more.abs()
+            * match self {
+                Unit::Seconds => 0.1,
+                Unit::Duration | Unit::Count => 1.0,
+                Unit::Bytes => MIB / 100.0,
+            };
+        let up = more > 0.0;
         let word = match self {
             Unit::Seconds => ["faster", "slower"],
             Unit::Duration => ["shorter", "longer"],

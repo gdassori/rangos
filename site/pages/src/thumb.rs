@@ -241,9 +241,17 @@ fn thumbnail(dir: &Path, picture: &str) -> Result<Option<(Size, bool)>, String> 
     let data = fs::read(dir.join(picture)).map_err(|e| e.to_string())?;
     let source = source_of(&data);
     let path = dir.join("thumb").join(picture);
-    if let Some(size) = valid(&path, &source) {
-        return Ok(Some((size, false)));
+    let folder = path.parent().unwrap_or(dir);
+    if [&dir.join("thumb"), folder].iter().any(|p| p.is_symlink()) {
+        return Err("thumb/ is a link to another place".into());
     }
+    if !path.is_symlink() {
+        if let Some(size) = valid(&path, &source) {
+            return Ok(Some((size, false)));
+        }
+    }
+    // One of an older form of the picture, or a link: neither stays, whatever comes next.
+    let _ = fs::remove_file(&path);
     let small = shrink(&data)?;
     let mut made = encode(&small, COLOURS, &source).map_err(|e| e.to_string())?;
     if made.len() > MAX_BYTES {
@@ -255,7 +263,7 @@ fn thumbnail(dir: &Path, picture: &str) -> Result<Option<(Size, bool)>, String> 
     if made.len() >= data.len() {
         return Ok(None);
     }
-    fs::create_dir_all(path.parent().unwrap_or(dir)).map_err(|e| e.to_string())?;
+    fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     fs::write(&path, made).map_err(|e| e.to_string())?;
     Ok(Some(((small.width, small.height), true)))
 }

@@ -330,3 +330,52 @@ fn a_second_build_changes_nothing() {
     site.build();
     assert_eq!(pages, ["index.html", "history.html", "runs/1/index.html", "runs/2/index.html"].map(|p| site.page(p)));
 }
+
+#[test]
+fn only_numbers_of_a_sensible_size_and_changes_as_they_are_shown() {
+    assert_eq!(one(r#"{"a": 1.5e308}"#).num(&["a"]), None);
+    assert_eq!(one(r#"{"a": -3.5}"#).num(&["a"]), Some(-3.5));
+    assert_eq!(Unit::Seconds.show(2.25), Unit::Seconds.show(2.2));
+    assert_eq!(Unit::Seconds.change(2.25, 2.2), "no change");
+    assert_eq!(Unit::Seconds.change(8.25, 0.0), "&#9650; 8.2&nbsp;s slower");
+}
+
+#[test]
+fn a_run_without_a_date_keeps_the_strip_of_results_whole() {
+    let page = with_runs(&[("7", "{}")], history::page);
+    assert!(page.contains(r#"title="run 7, no date: failed""#), "{page}");
+}
+
+#[test]
+fn a_picture_with_a_name_that_is_no_file_of_the_run_is_left_out() {
+    let names = ["javascript:alert(1)", "//evil.example/x.png", "../a.png", "A.png", ".png", "-a.png", "01-desktop.png"];
+    let images = names.map(|n| format!(r#""{n}": {{"caption": "c"}}"#)).join(",");
+    let run = one(&format!(r#"{{"images": {{{images}}}}}"#));
+    assert_eq!(run.shots().iter().map(|s| s.name).collect::<Vec<_>>(), ["01-desktop.png"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_thumbnail_is_never_written_through_a_link_and_an_old_one_goes() {
+    use std::os::unix::fs::symlink;
+    let site = TestSite::new();
+    let dir = site.run("7", r#"{"images": {"a.png": {"caption": "c"}}}"#);
+    fs::write(dir.join("a.png"), png(900, 600, screen)).unwrap();
+    let outside = site.root.join("outside");
+    fs::write(&outside, "mine").unwrap();
+    fs::create_dir(dir.join("thumb")).unwrap();
+    symlink(&outside, dir.join("thumb/a.png")).unwrap();
+    assert_eq!(thumbs(&site, "7").made, 1);
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "mine");
+    assert!(!dir.join("thumb/a.png").is_symlink());
+    // The picture breaks: what was made of it goes.
+    fs::write(dir.join("a.png"), "no picture").unwrap();
+    assert!(thumbs(&site, "7").sizes.is_empty() && !dir.join("thumb/a.png").exists());
+    // The whole directory is a link.
+    fs::write(dir.join("a.png"), png(900, 600, screen)).unwrap();
+    fs::remove_dir(dir.join("thumb")).unwrap();
+    fs::create_dir(site.root.join("elsewhere")).unwrap();
+    symlink(site.root.join("elsewhere"), dir.join("thumb")).unwrap();
+    assert!(thumbs(&site, "7").sizes.is_empty());
+    assert_eq!(fs::read_dir(site.root.join("elsewhere")).unwrap().count(), 0);
+}

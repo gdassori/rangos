@@ -22,9 +22,10 @@ const TRENDS: [(&str, &str, usize, Read); 9] = [
 ];
 
 /// The columns of the table that are numbers: header, unit, path in run.json.
-const COLUMNS: [(&str, Unit, &[&str]); 6] = [
+const COLUMNS: [(&str, Unit, &[&str]); 7] = [
     ("whole run", Unit::Duration, &["ci", "job_seconds"]),
     ("boot", Unit::Seconds, &["ci", "boot_s"]),
+    ("root ready", Unit::Seconds, &["timings_s", "root_ready"]),
     ("desktop", Unit::Seconds, &["guest_uptime_s", "sway"]),
     ("page", Unit::Seconds, &["guest_uptime_s", "page"]),
     ("UKI", Unit::Bytes, &["ci", "sizes", "uki"]),
@@ -103,7 +104,7 @@ fn strip(runs: &[Run]) -> String {
             r#"<li><a class="{}" href="runs/{1}/index.html" tabindex="-1" title="run {1}, {2}: {word}"><span class="sr">run {1} {word}</span></a></li>"#,
             if passed { "pass" } else { "fail" },
             esc(&r.id),
-            date(r.text(&["date"])),
+            r.text(&["date"]).map_or_else(|| "no date".into(), |d| date(Some(d))),
         )
     };
     format!(
@@ -219,7 +220,7 @@ pub fn page(site: &Site) -> String {
 {}
 <section aria-labelledby="results"><h2 id="results">Results over time</h2><p>One mark per run, oldest first. A low mark is a run that passed, a tall one a run that failed.</p>{}</section>
 <section aria-labelledby="trends"><h2 id="trends">Trends across runs</h2><p>One point per run, oldest on the left; a cross in a ring is a run that failed. Each point leads to its run. The numbers of most of them are in the table below.</p><div class="charts">{}</div></section>
-<section aria-labelledby="all-runs"><h2 id="all-runs">All runs</h2><p>Newest first. boot: live image until it is ready. desktop, page: the installed disk in the desktop smoke test, since its kernel started.</p>{filters}<div class="scroll"><table id="runs" role="table"><thead role="rowgroup"><tr role="row">{headers}</tr></thead><tbody role="rowgroup">{}</tbody></table></div></section>"##,
+<section aria-labelledby="all-runs"><h2 id="all-runs">All runs</h2><p>Newest first. boot: live image until it is ready. root ready: the installed disk, since it was unlocked. desktop, page: the same disk in the desktop smoke test, since its kernel started.</p>{filters}<div class="scroll"><table id="runs" role="table"><thead role="rowgroup"><tr role="row">{headers}</tr></thead><tbody role="rowgroup">{}</tbody></table></div></section>"##,
         count(runs.len(), "published run", "published runs"),
         totals(runs),
         strip(runs),

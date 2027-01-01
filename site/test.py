@@ -123,7 +123,9 @@ def make_job(tmp, name, passed):
         with open(os.path.join(report, "01-desktop.png"), "wb") as f:
             f.write(PNG)
         run = {"commit": "0" * 40, "date": "2026-12-25T10:00:00Z", "pass": True,
-               "steps": {"desktop": "ok"}, "images": {"01-desktop.png": {"bytes": len(PNG)}}}
+               "steps": {"desktop": "ok"}, "images": {"01-desktop.png": {"bytes": len(PNG)}},
+               # Written as NaN, which is no JSON: it must not cost the run its page.
+               "guest_uptime_s": {"page": float("nan")}}
         with open(os.path.join(report, "run.json"), "w", encoding="utf-8") as f:
             json.dump(run, f)
     else:
@@ -188,6 +190,9 @@ def test_allow_list(tmp):
         check(f"{name} run: runs/{run_id}/ holds exactly the allowed files", got == sorted(want), f"got {got}")
         with open(os.path.join(site, "index.html"), encoding="utf-8") as f:
             check(f"{name} run: the picture of the showcase is on the first page", f'<img src="runs/{run_id}/showcase/launcher.png"' in f.read())
+        with open(os.path.join(site, "index.html"), encoding="utf-8") as f:
+            word = "passed" if passed else "failed"
+            check(f"{name} run: the first page says that it {word}", f"run {run_id} {word}</h1>" in f.read())
         hits = marker_hits(site)
         check(f"{name} run: neither marker string is anywhere in the site", not hits, ", ".join(hits))
 
