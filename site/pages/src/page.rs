@@ -2,7 +2,7 @@
 
 use crate::run::{Capture, Run, Shot};
 use crate::text::{count, date, esc, mark, result, Unit, DASH};
-use crate::{ansi, charts, film, product_name, tests_section, timings, Site, MAX_RUNS};
+use crate::{ansi, charts, film, product_name, tests_section, thumb, timings, Site, MAX_RUNS};
 
 const CSS: &str = include_str!("style.css");
 /// The runs index.html shows as cards, besides the latest.
@@ -55,8 +55,8 @@ pub fn commit_link(run: &Run, repo: &str) -> String {
 /// path in the run's directory, `rel` the path from the page to that.
 fn picture(site: &Site, run: &Run, picture: &str, rel: &str, alt: &str) -> String {
     let full = esc(&format!("{rel}{picture}"));
-    let (src, w, h) = match site.thumbs.get(&run.id).and_then(|t| t.sizes.get(picture)) {
-        Some((w, h)) => (esc(&format!("{rel}thumb/{picture}")), *w, *h),
+    let (src, w, h) = match site.thumbs.get(&run.id).and_then(|t| t.within_bounds(picture)) {
+        Some((path, (w, h))) => (esc(&format!("{rel}{path}")), w, h),
         None => (full.clone(), 1280, 720),
     };
     format!(
@@ -65,21 +65,19 @@ fn picture(site: &Site, run: &Run, picture: &str, rel: &str, alt: &str) -> Strin
     )
 }
 
-/// The thumbnail that stands for a run on a card: the last picture of the desktop in the smoke
-/// test (the browser with a page), else a view, else a picture of the showcase. `root` is the
-/// path from the page to the root.
+/// The picture that stands for a run on a card: the first of thumb::pictures that has a
+/// thumbnail or is as small itself. A run that lists none has "no picture"; one whose pictures
+/// are all missing, broken or too big says that. `root` is the path from the page to the root.
 pub fn cover(site: &Site, run: &Run, root: &str) -> String {
-    let shots = run.shots();
-    let (views, desktop): (Vec<&Shot>, Vec<&Shot>) = shots.iter().partition(|s| s.is_view);
-    let mut names: Vec<String> = desktop.iter().rev().chain(&views).map(|s| s.name.to_string()).collect();
-    names.extend(run.showcase().0.iter().map(|c| format!("showcase/{}", c.file)));
-    let sizes = site.thumbs.get(&run.id).map(|t| &t.sizes);
-    match names.iter().find_map(|n| Some((n, sizes?.get(n)?))) {
-        Some((name, (w, h))) => format!(
-            r#"<img src="{root}runs/{}/thumb/{}" alt="" width="{w}" height="{h}" loading="lazy">"#,
+    let pictures = thumb::pictures(run);
+    let thumbs = site.thumbs.get(&run.id);
+    match pictures.iter().find_map(|p| thumbs?.within_bounds(p)) {
+        Some((path, (w, h))) => format!(
+            r#"<img src="{root}runs/{}/{}" alt="" width="{w}" height="{h}" loading="lazy">"#,
             esc(&run.id),
-            esc(name)
+            esc(&path)
         ),
+        None if !pictures.is_empty() => r#"<span class="nopic unusable">picture not usable</span>"#.into(),
         None => r#"<span class="nopic">no picture</span>"#.into(),
     }
 }

@@ -54,7 +54,7 @@ pub fn one(json: &str) -> Run {
 }
 
 /// A PNG of w x h in three colours; `colour` gives each pixel.
-pub fn png(w: u32, h: u32, colour: impl Fn(u32, u32) -> [u8; 3]) -> Vec<u8> {
+pub fn png(w: u32, h: u32, mut colour: impl FnMut(u32, u32) -> [u8; 3]) -> Vec<u8> {
     let data: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).flat_map(|(x, y)| colour(x, y)).collect();
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, w, h);

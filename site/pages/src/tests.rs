@@ -119,6 +119,61 @@ fn a_trend_shows_one_point_gaps_and_equal_values() {
     assert!(!chart(&[Some(28.4), Some(28.5)], false).contains("not at zero"));
 }
 
+/// The headline of a chart, and what it says to those who do not see it.
+fn said(chart: &str) -> (&str, &str) {
+    let label = between(chart, r#"aria-label=""#, r#"">"#);
+    (between(chart, r#"<p class="latest"#, "</p>"), label)
+}
+
+#[test]
+fn only_the_value_of_the_newest_run_is_called_the_latest() {
+    // The newest run has none: that, and the last one recorded with its run. Its column is empty.
+    let trailing = chart(&[Some(1.0), Some(2.0), Some(2.5), None], false);
+    let (headline, label) = said(&trailing);
+    assert!(headline.contains("<strong>No value in the latest run</strong>"), "{headline}");
+    assert!(headline.contains("last recorded 2.5&nbsp;s in run 2; 1.0&nbsp;s to 2.5&nbsp;s over 3 runs"), "{headline}");
+    assert!(label.contains("no value in the latest run, last recorded 2.5&nbsp;s in run 2; 1.0&nbsp;s to"), "{label}");
+    assert!(!trailing.contains("latest 2.5") && !trailing.contains("> latest;") && !trailing.contains("pt last"), "{trailing}");
+    let full = chart(&[Some(1.0), Some(2.0), Some(2.5), Some(2.5)], false);
+    let place = |chart: &str| between(chart, "<title>run 2:", "</a>").to_string();
+    assert!(full.contains("pt last") && place(&trailing) == place(&full), "the line ends before the gap");
+    assert!(!trailing.contains("runs/3/"));
+    // One missing in the middle changes nothing of that; the line has a gap.
+    let middle = chart(&[Some(1.0), None, Some(2.5)], false);
+    let (headline, label) = said(&middle);
+    assert!(headline.contains(r#"<strong>2.5&nbsp;s</strong> <span class="muted">latest; 1.0"#), "{headline}");
+    assert!(label.contains("latest 2.5&nbsp;s, 1.0") && !middle.contains("No value") && middle.contains("pt last"), "{label}");
+    assert_eq!(between(&middle, r#"<path class="ln" d=""#, r#""/>"#).matches(['M', 'L']).collect::<String>(), "MM");
+    // None at all, and a single value, of the newest run or of an older one.
+    for none in [chart(&[None, None, None], false), chart(&[], false)] {
+        assert!(none.contains("No run has recorded this yet") && !none.contains("the latest run"), "{none}");
+    }
+    let single = chart(&[Some(3.0)], false);
+    assert!(said(&single).0.contains("<strong>3.0&nbsp;s</strong>") && said(&single).1.contains("latest 3.0&nbsp;s, the same in 1 run"));
+    let old = chart(&[None, Some(3.0), None], false);
+    assert!(said(&old).0.contains("last recorded 3.0&nbsp;s in run 1; the same in 1 run") && !old.contains("NaN"), "{old}");
+}
+
+#[test]
+fn the_history_names_the_run_of_a_value_the_latest_lacks() {
+    let listed = r#"{"pass": true, "date": "2026-12-25T10:00:00Z", "ci": {"boot_s": 2.5, "tests": [{"cmd": "a", "result": "pass"}]}}"#;
+    let undated = r#"{"ci": {"boot_s": 3.5, "tests": [{"cmd": "a"}, {"cmd": "b"}]}}"#;
+    let none = r#"{"date": "2026-12-26T10:00:00Z"}"#;
+    let tile = |runs: &[(&str, &str)]| between(&with_runs(runs, history::page), "<dt>Tests in the list</dt>", "</div>").to_string();
+    let page = with_runs(&[("7", none), ("6", listed), ("5", undated)], history::page);
+    let boot = between(&page, "<figcaption>Boot to ready, live image", "</figure>");
+    assert!(boot.contains("No value in the latest run") && boot.contains("last recorded 2.5&nbsp;s in run 6, 2026-12-25; 2.5"), "{boot}");
+    assert!(page.contains("<title>run 5: 3.5&nbsp;s (failed)</title>"), "a run without a date");
+    let lacks = tile(&[("7", none), ("6", listed), ("5", undated)]);
+    assert!(lacks.contains("&ndash;") && lacks.contains("none in the latest run; last recorded 1 in run 6, 2026-12-25<"), "{lacks}");
+    let has = tile(&[("7", listed), ("6", none), ("5", undated)]);
+    assert!(has.contains("<dd>1</dd>") && has.contains("2 in the oldest run kept"), "{has}");
+    let oldest = tile(&[("7", listed), ("6", undated), ("5", none)]);
+    assert!(oldest.contains("<dd>1</dd>") && oldest.contains("2 in run 6, the oldest with a list"), "{oldest}");
+    let never = tile(&[("7", none), ("6", none)]);
+    assert!(never.contains("&ndash;") && never.contains(r#"<dd class="change"></dd>"#), "{never}");
+}
+
 #[test]
 fn nothing_a_run_lacks_or_has_wrong_stops_its_page() {
     let wrong = r#"{"pass": "yes", "commit": 5, "date": ["x"], "reason": {"a": 1}, "images": ["a.png"], "steps": 3,
@@ -299,6 +354,83 @@ fn a_picture_that_cannot_be_read_is_shown_itself() {
         assert!(page.contains(&format!(r#"href="{name}" title="Open the full picture"><img src="{name}""#)), "{name}");
     }
     assert!(!dir.join("thumb").exists());
+}
+
+/// The card of a run on a page: on index.html, or its row in history.html.
+fn card(page: &str, id: &str) -> String {
+    let links = [r#"<a class="card" href="#, r#"<td role="cell" class="pic"><a href="#].map(|a| format!(r#"{a}"runs/{id}/index.html""#));
+    let at = links.iter().find(|l| page.contains(l.as_str())).unwrap_or_else(|| panic!("no card of run {id}"));
+    between(page, at, "</a>").to_string()
+}
+
+#[test]
+fn a_small_picture_stands_for_its_run_itself() {
+    let site = TestSite::new();
+    let listed = r#"{"images": {"01-a.png": {"caption": "c"}}}"#;
+    let small = png(40, 30, |_, _| [9, 120, 250]);
+    fs::write(site.run("5", listed).join("01-a.png"), &small).unwrap();
+    // Few bytes, and too wide: that one gets a thumbnail, whatever its length.
+    let wide = png(481, 1, |_, _| [0; 3]);
+    fs::write(site.run("4", listed).join("01-a.png"), &wide).unwrap();
+    // The newest picture of the desktop is broken: the one before it stands for the run.
+    let two = site.run("3", r#"{"images": {"01-a.png": {"caption": "c"}, "02-b.png": {"caption": "c"}}}"#);
+    fs::write(two.join("01-a.png"), &small).unwrap();
+    fs::write(two.join("02-b.png"), &small[..small.len() - 1]).unwrap();
+    site.run("6", "{}");
+    site.build();
+    assert!(!site.root.join("runs/5/thumb").exists(), "its thumbnail would be no smaller");
+    let of_run = thumbs(&site, "5");
+    assert_eq!((of_run.sizes.len(), of_run.small.get("01-a.png")), (0, Some(&(40, 30))));
+    let page = site.page("runs/5/index.html");
+    assert!(page.contains(r#"href="01-a.png" title="Open the full picture"><img src="01-a.png" alt="c" width="40" height="30""#), "{page}");
+    assert!(fs::read(site.root.join("runs/4/thumb/01-a.png")).unwrap().len() >= wide.len());
+    for page in ["index.html", "history.html"] {
+        let page = site.page(page);
+        for (id, picture, size) in [("5", "01-a.png", (40, 30)), ("4", "thumb/01-a.png", (480, 1)), ("3", "01-a.png", (40, 30))] {
+            let img = format!(r#"<img src="runs/{id}/{picture}" alt="" width="{}" height="{}""#, size.0, size.1);
+            assert!(card(&page, id).contains(&img), "{id}: {}", card(&page, id));
+        }
+    }
+    assert!(card(&site.page("history.html"), "6").contains(">no picture<"));
+}
+
+#[test]
+fn no_picture_is_not_a_picture_that_cannot_be_used() {
+    let site = TestSite::new();
+    let listed = r#"{"images": {"01-a.png": {"caption": "c"}}}"#;
+    let mut seed = 1u32;
+    let noise = png(480, 480, |_, _| {
+        [0; 3].map(|_: u8| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as u8
+        })
+    });
+    let small = png(40, 30, |_, _| [0; 3]);
+    for (id, picture) in [
+        ("9", None),
+        ("8", Some(Vec::new())),
+        ("7", Some(small[..small.len() - 1].to_vec())),
+        ("6", Some(hollow(40, 30))),
+        ("5", Some(noise)),
+    ] {
+        let dir = site.run(id, listed);
+        if let Some(picture) = picture {
+            fs::write(dir.join("01-a.png"), picture).unwrap();
+        }
+    }
+    // A text is no picture, and neither is a name that is no file of the run.
+    fs::write(site.run("4", "{}").join("showcase/index.json"), r#"{"captures": [{"id": "a", "kind": "text", "file": "a.txt"},
+        {"id": "b", "kind": "picture", "file": ".b.png"}, {"id": "c", "kind": "picture"}]}"#).unwrap();
+    site.build();
+    for page in ["index.html", "history.html"] {
+        let page = site.page(page);
+        for id in ["8", "7", "6", "5"] {
+            let card = card(&page, id);
+            assert!(card.contains(r#"<span class="nopic unusable">picture not usable</span>"#) && !card.contains("<img"), "{id}: {card}");
+        }
+        assert!(card(&page, "4").contains(r#"<span class="nopic">no picture</span>"#));
+    }
+    assert!(card(&site.page("history.html"), "9").contains("picture not usable"));
 }
 
 #[test]

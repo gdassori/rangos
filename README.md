@@ -331,7 +331,9 @@ generator is the small Rust program in [`site/pages/`](site/pages/) (`cargo run 
 --locked --manifest-path site/pages/Cargo.toml -- <site>`). It keeps at most the latest 50 runs,
 and writes pages that load nothing from any other site. It makes the thumbnails
 (`runs/<id>/thumb/`, at most 480 pixels a side, 64 KiB and 64 colours), once: later runs keep them. A
-picture it cannot read is shown as it is and named in the log; it never stops a publish. Of a
+picture that is as small itself needs none. One it cannot read is shown as it is on the page of its
+run and named in the log; it never stops a publish. The card of a run tells apart a run that took no
+picture and one whose pictures cannot be used. Of a
 run's report only `run.json`, the screenshots it lists, the showcase captures and the film of
 the run are published; console logs and anything else in the report are not (`site/test.py`
 checks this without a VM).

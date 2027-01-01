@@ -169,6 +169,87 @@ fn a_broken_thumbnail_image_or_link_is_refused() {
     assert_eq!(check(&site, None).0, 0, "whole again");
 }
 
+/// A small picture stands for its run itself; a card with a big one, one of another run or none
+/// that is there is refused, and so is one that hides a picture or a fault of it.
+#[test]
+fn a_card_shows_a_small_picture_of_its_run_or_says_why_not() {
+    let (site, _) = site("cards");
+    const RUN: &str = r#"{"pass": true, "images": {"01-desktop.png": {"caption": "small"}}}"#;
+    let small = png(40, 30, true, |_| 7);
+    for id in ["696", "697"] {
+        site.write(&format!("runs/{id}/run.json"), RUN);
+        site.write(&format!("runs/{id}/01-desktop.png"), &small);
+    }
+    // Listed, and not there; site/check.py is who refuses that, for the page of the run.
+    site.write("runs/695/run.json", RUN);
+    build(&site);
+    assert!(!site.0.join("runs/697/thumb").exists());
+    let good = check(&site, None);
+    assert!(good.0 == 0 && good.1.contains(" 8 of them thumbnails"), "{good:?}");
+    let noise = {
+        let mut seed = 1u32;
+        png(400, 300, false, move |_| {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            (seed >> 16) as u8
+        })
+    };
+    const NONE: &str = r#"<span class="nopic">no picture</span>"#;
+    const UNUSABLE: &str = r#"<span class="nopic unusable">picture not usable</span>"#;
+    const PICTURE: &str = "runs/697/01-desktop.png";
+    let img = format!(r#"<img src="{PICTURE}" alt="" width="40" height="30" loading="lazy">"#);
+    let big = r#"src="runs/699/thumb/01-desktop.png" alt="" "#;
+    for page in ["index.html", "history.html"] {
+        let text = site.page(page);
+        let card = |id: &str, from: &str, to: &str| {
+            let at = text.find(&format!(r#"runs/{id}/index.html" tabindex="-1" aria-hidden"#));
+            let at = at.or_else(|| text.find(&format!(r#"class="card" href="runs/{id}/index.html""#))).unwrap();
+            assert!(text[at..].split("</a>").next().unwrap().contains(from), "{page}: no {from} on the card of {id}");
+            format!("{}{}", &text[..at], text[at..].replacen(from, to, 1))
+        };
+        for (what, words, changed) in [
+            ("a big original", "01-desktop.png stands for a run and is not a whole PNG of at most 480 pixels a side and 65536 bytes",
+             card("699", big, r#"src="runs/699/01-desktop.png" alt="" "#)),
+            ("one of another run", "runs/696/01-desktop.png stands for a run and is none of that run",
+             card("697", PICTURE, "runs/696/01-desktop.png")),
+            ("one that is not there", "runs/697/02-none.png is not there", card("697", PICTURE, "runs/697/02-none.png")),
+            ("no picture, and has a small one", "run 697 is shown without a picture and has one that can be used: 01-desktop.png",
+             card("697", &img, NONE)),
+            ("an unusable one that is not", "run 697 is shown without a picture and has one", card("697", &img, UNUSABLE)),
+            ("no picture, and lists one", "run 695 is said to have no picture and lists one that cannot be used",
+             card("695", UNUSABLE, NONE)),
+            ("an unusable one, and lists none", "run 698 is said to have a picture that cannot be used and lists none",
+             card("698", NONE, UNUSABLE)),
+        ] {
+            site.write(page, changed);
+            let (code, _, err) = check(&site, None);
+            assert!(code == 1 && err.contains("1 problem(s)") && err.contains(words) && err.contains(page), "{page}, {what}: {code} {err}");
+            site.write(page, &text);
+        }
+        // No picture, and has a big one a thumbnail can be made of.
+        let start = text.find(r#"<img src="runs/699/thumb/01-desktop.png" alt="""#).unwrap();
+        let end = start + text[start..].find('>').unwrap() + 1;
+        site.write(page, format!("{}{NONE}{}", &text[..start], &text[end..]));
+        let (code, _, err) = check(&site, None);
+        assert!(code == 1 && err.contains("run 699 is shown without a picture and has one that can be used"), "{page}: {err}");
+        site.write(page, &text);
+    }
+    for (what, words, data) in [
+        ("gone", "01-desktop.png is not there", None),
+        ("cut short", "is not a whole PNG", Some(small[..small.len() - 5].to_vec())),
+        ("481 wide", "65536 bytes: it is 481x2", Some(png(481, 2, true, |_| 0))),
+        ("of too many bytes", "65536 bytes: it has 36", Some(noise)),
+    ] {
+        match data {
+            Some(data) => site.write(PICTURE, data),
+            None => fs::remove_file(site.0.join(PICTURE)).unwrap(),
+        }
+        let (code, _, err) = check(&site, None);
+        assert!(code == 1 && err.contains("2 problem(s)") && err.matches(words).count() == 2, "{what}: {err}");
+        site.write(PICTURE, &small);
+    }
+    assert_eq!(check(&site, None), good);
+}
+
 /// F101, as site/check.py: a branch answers for its own run and for the two shared pages.
 #[test]
 fn on_a_branch_only_its_own_run_and_the_shared_pages_decide() {

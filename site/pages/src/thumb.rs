@@ -33,8 +33,19 @@ type Size = (u32, u32);
 #[derive(Default)]
 pub struct Thumbs {
     pub sizes: HashMap<String, Size>,
+    /// The pictures without a thumbnail that are within its bounds themselves (`whole`).
+    pub small: HashMap<String, Size>,
     pub made: usize,
     pub kept: usize,
+}
+
+impl Thumbs {
+    /// What stands for a picture where a big one may not: its thumbnail, or itself when it is
+    /// small. The path in the run's directory, and the size.
+    pub fn within_bounds(&self, picture: &str) -> Option<(String, Size)> {
+        let thumb = self.sizes.get(picture).map(|size| (format!("thumb/{picture}"), *size));
+        thumb.or_else(|| self.small.get(picture).map(|size| (picture.to_string(), *size)))
+    }
 }
 
 /// A picture in three colours, averaged down.
@@ -221,7 +232,8 @@ fn source_of(data: &[u8]) -> String {
 const END: &[u8] = b"\0\0\0\0IEND\xaeB`\x82";
 
 /// The size of a thumbnail and what it says it was made of, or why it is none: it must be a
-/// whole PNG within the bounds, every checksum right and nothing after its end.
+/// whole PNG within the bounds, every checksum right and nothing after its end. A picture that
+/// is all that can stand for its thumbnail.
 pub fn whole(data: &[u8]) -> Result<(Size, String), String> {
     if data.len() > MAX_BYTES {
         return Err(format!("it has {} bytes", data.len()));
@@ -254,8 +266,27 @@ fn valid(path: &Path, source: &str) -> Option<Size> {
     (made_of == source).then_some(size)
 }
 
+/// The thumbnail of a picture, its file and its size.
+fn make(data: &[u8]) -> Result<(Vec<u8>, Size), String> {
+    let source = source_of(data);
+    let small = shrink(data)?;
+    let mut made = encode(&small, COLOURS, &source).map_err(|e| e.to_string())?;
+    if made.len() > MAX_BYTES {
+        made = encode(&small, COLOURS / 4, &source).map_err(|e| e.to_string())?;
+    }
+    if made.len() > MAX_BYTES {
+        return Err(format!("its thumbnail has {} bytes, more than {MAX_BYTES}", made.len()));
+    }
+    Ok((made, (small.width, small.height)))
+}
+
+/// Whether a picture can stand for its run on a card, by itself or as its thumbnail.
+pub fn usable(path: &Path) -> bool {
+    fs::read(path).is_ok_and(|data| whole(&data).is_ok() || make(&data).is_ok())
+}
+
 /// The thumbnail of `picture` (a path in the run's directory): its size, and whether it was
-/// made now. None for a picture that is as small itself.
+/// made now. None for a picture that is as small itself: no more bytes, and within the bounds.
 fn thumbnail(dir: &Path, picture: &str) -> Result<Option<(Size, bool)>, String> {
     let data = fs::read(dir.join(picture)).map_err(|e| e.to_string())?;
     let source = source_of(&data);
@@ -271,20 +302,23 @@ fn thumbnail(dir: &Path, picture: &str) -> Result<Option<(Size, bool)>, String> 
     }
     // One of an older form of the picture, or a link: neither stays, whatever comes next.
     let _ = fs::remove_file(&path);
-    let small = shrink(&data)?;
-    let mut made = encode(&small, COLOURS, &source).map_err(|e| e.to_string())?;
-    if made.len() > MAX_BYTES {
-        made = encode(&small, COLOURS / 4, &source).map_err(|e| e.to_string())?;
-    }
-    if made.len() > MAX_BYTES {
-        return Err(format!("its thumbnail has {} bytes, more than {MAX_BYTES}", made.len()));
-    }
-    if made.len() >= data.len() {
+    let (made, size) = make(&data)?;
+    if made.len() >= data.len() && whole(&data).is_ok() {
         return Ok(None);
     }
     fs::create_dir_all(folder).map_err(|e| e.to_string())?;
     fs::write(&path, made).map_err(|e| e.to_string())?;
-    Ok(Some(((small.width, small.height), true)))
+    Ok(Some((size, true)))
+}
+
+/// The pictures a run lists, as paths in its directory, the one that says most of it first: the
+/// last of the desktop in the smoke test (the browser with a page), the others of it, the
+/// views, those of the showcase. As in Run::shots, a name that is no file of the run is left out.
+pub fn pictures(run: &Run) -> Vec<String> {
+    let (views, desktop): (Vec<_>, Vec<_>) = run.shots().into_iter().partition(|s| s.is_view);
+    let shots = desktop.iter().rev().chain(&views).map(|s| s.name.to_string());
+    let (captures, _) = run.showcase();
+    shots.chain(captures.iter().filter(|c| c.kind == "picture" && plain(&c.file)).map(|c| format!("showcase/{}", c.file))).collect()
 }
 
 /// A name that is a file of the run's directory and nothing else.
@@ -295,20 +329,19 @@ fn plain(name: &str) -> bool {
 /// Makes what is missing of the thumbnails of a run. A picture that gives none is named on
 /// stderr and has no entry: the pages show the picture itself.
 pub fn of_run(run: &Run) -> Thumbs {
-    let mut pictures: Vec<String> = run.shots().iter().filter(|s| plain(s.name)).map(|s| s.name.into()).collect();
-    let (captures, _) = run.showcase();
-    pictures.extend(
-        captures.iter().filter(|c| c.kind == "picture" && plain(&c.file)).map(|c| format!("showcase/{}", c.file)),
-    );
     let mut out = Thumbs::default();
-    for picture in pictures {
+    for picture in pictures(run) {
         match thumbnail(&run.dir, &picture) {
             Ok(Some((size, new))) => {
                 out.sizes.insert(picture, size);
                 *(if new { &mut out.made } else { &mut out.kept }) += 1;
+                continue;
             }
             Ok(None) => {}
             Err(why) => eprintln!("ci-pages: no thumbnail of {picture} of run {}, the page shows it in full: {why}", run.id),
+        }
+        if let Some((size, _)) = fs::read(run.dir.join(&picture)).ok().and_then(|data| whole(&data).ok()) {
+            out.small.insert(picture, size);
         }
     }
     out

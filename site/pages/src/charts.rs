@@ -144,11 +144,12 @@ const BOTTOM: f64 = 24.0;
 const RIGHT: f64 = 10.0;
 
 /// One line chart. A run without a value leaves a gap; one that failed is a cross in a ring. The
-/// whole column of a run is a link to its page with the value in its <title>.
+/// whole column of a run is a link to its page with the value in its <title>. Only the value of
+/// the newest run is called the latest: where it has none, the last one is given with its run.
 pub fn trend(t: &Trend) -> String {
     let values: Vec<f64> = t.points.iter().filter_map(|p| p.value).collect();
     let head = format!(r#"<figure class="chart"><figcaption>{}</figcaption>"#, esc(t.title));
-    let Some(last) = values.last() else {
+    let Some((at, last)) = t.points.iter().enumerate().rev().find_map(|(i, p)| Some((i, p.value?))) else {
         return format!(r#"{head}<p class="latest muted">No run has recorded this yet.</p></figure>"#);
     };
     let show = |v: f64| format!("{v:.*}{}{}", t.digits, if t.unit.is_empty() { "" } else { "&nbsp;" }, esc(t.unit));
@@ -167,11 +168,17 @@ pub fn trend(t: &Trend) -> String {
     } else {
         format!("{} to {} over {}", show(min), show(max), count(values.len(), "run", "runs"))
     };
+    let newest = at + 1 == t.points.len();
+    let (strong, rest, said) = if newest {
+        (show(last), "latest".into(), format!("latest {}, ", show(last)))
+    } else {
+        let recorded = format!("last recorded {} in {}", show(last), esc(&t.points[at].label));
+        let none = "No value in the latest run";
+        (none.into(), recorded.clone(), format!("{}, {recorded}; ", none.to_lowercase()))
+    };
     let mut out = format!(
-        r#"{head}<p class="latest"><strong>{}</strong> <span class="muted">latest; {range}</span></p><svg viewBox="0 0 {WIDTH} {HEIGHT}" role="group" aria-label="{}: latest {}, {range}">"#,
-        show(*last),
+        r#"{head}<p class="latest"><strong>{strong}</strong> <span class="muted">{rest}; {range}</span></p><svg viewBox="0 0 {WIDTH} {HEIGHT}" role="group" aria-label="{}: {said}{range}">"#,
         esc(t.title),
-        show(*last),
     );
     for v in &ticks {
         out += &format!(
@@ -199,12 +206,11 @@ pub fn trend(t: &Trend) -> String {
         pen_down = p.value.is_some();
     }
     out += &format!(r#"<path class="ln" d="{line}"/>"#);
-    let newest = t.points.iter().rposition(|p| p.value.is_some());
     for (i, p) in t.points.iter().enumerate() {
         let Some(v) = p.value else { continue };
         let (cx, cy) = (x(i), y(v));
         let dot = if p.passed {
-            let (class, r) = if newest == Some(i) { ("pt last", 4.0) } else { ("pt", 2.0) };
+            let (class, r) = if newest && i == at { ("pt last", 4.0) } else { ("pt", 2.0) };
             format!(r#"<circle class="{class}" cx="{cx:.1}" cy="{cy:.1}" r="{r}"/>"#)
         } else {
             format!(

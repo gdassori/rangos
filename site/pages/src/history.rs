@@ -47,6 +47,14 @@ fn day(run: &Run) -> String {
     run.text(&["date"]).unwrap_or("").chars().take(10).collect()
 }
 
+/// A run by its number and, where it has one, its day.
+fn label(run: &Run) -> String {
+    match day(run) {
+        day if day.is_empty() => format!("run {}", run.id),
+        day => format!("run {}, {day}", run.id),
+    }
+}
+
 /// The branches of the runs, main first; the last is "" when a run did not record its own.
 fn branches(runs: &[Run]) -> Vec<&str> {
     let mut all: Vec<&str> = runs.iter().map(|r| r.branch().unwrap_or("")).collect();
@@ -75,8 +83,16 @@ fn totals(runs: &[Run]) -> String {
     let (duration, duration_note) = spread(Unit::Duration, &["ci", "job_seconds"]);
     let (boot, boot_note) = spread(Unit::Seconds, &["ci", "boot_s"]);
     let (desktop, desktop_note) = spread(Unit::Seconds, &["guest_uptime_s", "sway"]);
-    let listed: Vec<usize> = runs.iter().filter_map(|r| r.test_counts()).map(|(_, all)| all).collect();
-    let (now, then) = (listed.first(), listed.last());
+    let listed = |r: &Run| r.test_counts().map(|(_, all)| all);
+    let recorded: Vec<(&Run, usize)> = runs.iter().filter_map(|r| Some((r, listed(r)?))).collect();
+    let now = runs.first().and_then(listed);
+    // The newest and the oldest run that recorded it may be neither of the runs at the ends.
+    let tests_note = match (now, recorded.first(), recorded.last()) {
+        (None, Some((run, n)), _) => format!("none in the latest run; last recorded {n} in {}", label(run)),
+        (Some(_), _, Some((run, n))) if runs.last().is_some_and(|r| r.id == run.id) => format!("{n} in the oldest run kept"),
+        (Some(_), _, Some((run, n))) => format!("{n} in {}, the oldest with a list", label(run)),
+        _ => String::new(),
+    };
     format!(
         r#"<dl class="facts">{}</dl>"#,
         [
@@ -85,11 +101,7 @@ fn totals(runs: &[Run]) -> String {
             tile("Median of the whole run", duration, duration_note),
             tile("Median boot, live image", boot, boot_note),
             tile("Median until the desktop is up", desktop, desktop_note),
-            tile(
-                "Tests in the list",
-                now.map_or(DASH.into(), |n| n.to_string()),
-                then.map_or(String::new(), |n| format!("{n} in the oldest run kept"))
-            ),
+            tile("Tests in the list", now.map_or(DASH.into(), |n| n.to_string()), esc(&tests_note)),
         ]
         .concat()
     )
@@ -127,7 +139,7 @@ fn trends(runs: &[Run]) -> String {
                     value: read(r).filter(|v| *v >= 0.0),
                     passed: r.passed(),
                     href: format!("runs/{}/index.html", esc(&r.id)),
-                    label: format!("run {}, {}", r.id, day(r)),
+                    label: label(r),
                 })
                 .collect();
             trend(&Trend { title, unit, digits: *digits, close: *unit == "MiB", points: &points, from: &from, to: &to })

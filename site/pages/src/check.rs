@@ -4,7 +4,10 @@
 //! - Every picture a page loads from a thumb/ directory is there, is a whole PNG of at most
 //!   MAX_SIDE pixels a side and MAX_BYTES bytes (src/thumb.rs), and stands in a link to the
 //!   picture it was made of or, where it stands for a run, to the page of that run. A page may
-//!   show a picture itself instead.
+//!   show a picture itself instead; where it stands for a run it is one of that run and keeps
+//!   the same bounds.
+//! - A card says "no picture" only of a run that lists none, and that a picture is not usable
+//!   only of a run that lists some, none of which can be shown there.
 //! - Every image says with alt what it is, or that it says nothing (alt="").
 //! - A link to a place of its own page (a section, the row of a failed test) finds it.
 //!
@@ -12,6 +15,7 @@
 //! index.html and history.html, which the branch made whatever run they show. What is wrong
 //! with any other page is a note: main published it, and a branch may be older than its form.
 
+use crate::run::Run;
 use crate::text::unesc;
 use crate::thumb::{self, MAX_BYTES, MAX_SIDE};
 use std::collections::HashSet;
@@ -129,6 +133,45 @@ fn thumbnail(root: &Path, dir: &[&str], src: &str, link: Option<&str>) -> Vec<St
     problems
 }
 
+/// The directory of the run, as the parts of its path, to whose page `link` leads.
+fn run_of(dir: &[&str], link: Option<&str>) -> Option<Vec<String>> {
+    let mut path = place(dir, link?)?;
+    let page = path.pop()?;
+    (page == "index.html" && path.len() >= 2 && path[path.len() - 2] == "runs").then_some(path)
+}
+
+/// What is wrong with the picture `src`, no thumbnail, which stands for the run in `run`.
+fn cover(root: &Path, dir: &[&str], src: &str, run: &[String]) -> Option<String> {
+    let Some(path) = place(dir, src).filter(|p| p.starts_with(run)) else {
+        return Some(format!("the picture {src} stands for a run and is none of that run"));
+    };
+    match fs::read(root.join(path.join("/"))) {
+        Ok(data) => thumb::whole(&data).err().map(|why| {
+            format!(
+                "the picture {src} stands for a run and is not a whole PNG of at most {MAX_SIDE} pixels a side and {MAX_BYTES} bytes: {why}"
+            )
+        }),
+        Err(why) => Some(format!("the picture {src} is not there: {why}")),
+    }
+}
+
+/// What is wrong with a card of the run in `run` that shows no picture; `unusable`: it says that
+/// there is one. A run whose run.json cannot be read is for site/check.py.
+fn no_cover(root: &Path, run: &[String], unusable: bool) -> Option<String> {
+    let dir = root.join(run.join("/"));
+    let id = run.last()?;
+    let text = fs::read(dir.join("run.json")).ok()?;
+    let pictures = thumb::pictures(&Run::new(id, dir.clone(), &String::from_utf8_lossy(&text)));
+    if let Some(picture) = pictures.iter().find(|p| thumb::usable(&dir.join(p))) {
+        return Some(format!("run {id} is shown without a picture and has one that can be used: {picture}"));
+    }
+    match (unusable, pictures.first()) {
+        (false, Some(picture)) => Some(format!("run {id} is said to have no picture and lists one that cannot be used: {picture}")),
+        (true, None) => Some(format!("run {id} is said to have a picture that cannot be used and lists none")),
+        _ => None,
+    }
+}
+
 /// What was looked at.
 #[derive(Default)]
 struct Seen {
@@ -166,6 +209,15 @@ fn page_problems(root: &Path, rel: &str, page: &str, seen: &mut Seen) -> Vec<Str
                 if src.split('/').any(|p| p == "thumb") {
                     seen.thumbs += 1;
                     problems.extend(thumbnail(root, dir, &src, link.as_deref()));
+                } else if let Some(run) = run_of(dir, link.as_deref()) {
+                    problems.extend(cover(root, dir, &src, &run));
+                }
+            }
+            "span" => {
+                let class = tag.attr("class").unwrap_or_default();
+                let has = |name| class.split_ascii_whitespace().any(|c| c == name);
+                if let Some(run) = run_of(dir, link.as_deref()).filter(|_| has("nopic")) {
+                    problems.extend(no_cover(root, &run, has("unusable")));
                 }
             }
             _ => {}
