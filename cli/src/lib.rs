@@ -428,7 +428,8 @@ downloaded again until a rollback needs it.
 It refuses, with exit status 1 and nothing changed: when \fBrang diff\fR would report
 something (older secrets in the history do not count; of an update that was cut off,
 \fBrang update apply\fR records what it did), while a package is being tried, when
-the generation has no lock file or lacks a package the system cannot do without, and when
+the generation has no lock file or lacks a package the system cannot do without, when it lacks
+/etc/passwd, group, inittab, fstab or kernel/cmdline and the last commit has it, and when
 nobody could log in and administer the system after it.
 .PP
 Left as they are on the disk, whatever the generation holds: password hashes, keys and the

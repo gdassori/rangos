@@ -225,7 +225,12 @@ design (9, 6); views (7).
 - It runs under the lock of `ao` and `rang apply`. Before anything is changed it refuses: on
   what `rang diff` reports (secrets in older commits aside) or could not look at; while a
   package is being tried; for a generation without a lock file, or lacking a protected package;
+  for one without `passwd`, `group`, `inittab`, `fstab` or `kernel/cmdline` that the last commit has;
   when nobody could log in as root or as a member of wheel afterwards; when a package is missing.
+- A generation without `passwd` (a commit by hand can be one) is refused, not taken with the file
+  of the disk in its place: the result would not be what the generation says, and its own commit
+  would leave the file out, so that the system differs from its record at once. `shadow` and
+  `gshadow` are in no generation and are never deleted. Other files of `/etc` may come and go.
 - Packages: each is checked by signature and checksum first, then hard-linked into
   `/var/lib/PRODUCT_ID/rollback`. What is not kept is asked of the repositories; what is still
   missing is named. apk then runs once, without a repository, each package asked for by checksum.

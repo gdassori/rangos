@@ -587,6 +587,18 @@ fn rolled(path: &[u8], entry: Option<&Entry>, secret: &[Vec<u8>]) -> bool {
     !special && kind && !secret.iter().any(|s| s == path)
 }
 
+/// The files of `/etc` that every installed system has and that nothing makes again: without them
+/// nobody can log in (`passwd`, `group`), or the machine does not start as it should, now or with
+/// its next boot image. (The password hashes are in no generation, and are never taken away.)
+const VITAL: [&str; 5] = ["passwd", "group", "inittab", "fstab", "kernel/cmdline"];
+
+/// Those of `VITAL` that going to `theirs` would delete: one of `here` has it, the last commit or
+/// a generation an interrupted rollback is between, and `theirs` does not.
+fn would_lose(here: &[&Tree], theirs: &Tree) -> Vec<String> {
+    let has = |tree: &Tree, path: &str| tree.contains_key(path.as_bytes());
+    VITAL.iter().filter(|p| !has(theirs, p) && here.iter().any(|t| has(t, p))).map(|p| format!("{ETC}/{p}")).collect()
+}
+
 /// Account names of a passwd-like file, in its order.
 fn account_names(file: &str) -> Vec<&str> {
     file.lines().filter_map(|l| l.split_once(':')).map(|(n, _)| n).filter(|n| !n.is_empty()).collect()
@@ -901,6 +913,10 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
     if halted.is_none() && needed.is_empty() && again.is_empty() && gone.is_empty() && wanted.is_empty() && b.head == world {
         io.say(&format!("rang rollback: nothing to do: the system is what {} says", to.named()));
         return Ok(Done { to: to.id.clone(), ..Done::default() });
+    }
+    let vital = would_lose(&begun.iter().chain([&ours]).collect::<Vec<_>>(), &theirs);
+    if !vital.is_empty() {
+        return Err(unchanged(format!("{} does not have {}, without which nobody could log in or the system would not start", to.named(), vital.join(", "))));
     }
     let or_here = |path: &str| content_of(&theirs, path).map(|c| c.unwrap_or_else(|| read(etc_file(path.as_bytes()))));
     let (passwd, group) = (or_here("passwd").map_err(unchanged)?, or_here("group").map_err(unchanged)?);
@@ -1543,6 +1559,23 @@ mod tests {
         assert!(!somebody_logs_in(passwd, "wheel:x:10:kim\n", "root:!:1::::::\nkim:!:1::::::\n"));
         assert!(!somebody_logs_in(&passwd.replace("kim:/bin/sh", "kim:/sbin/nologin"), "wheel:x:10:kim\n", shadow));
         assert!(somebody_logs_in(passwd, "", "root:$6$x$y:1::::::\n"));
+    }
+
+    #[test]
+    fn a_generation_without_what_login_and_start_need_is_found() {
+        let tree = |paths: &[&str]| -> Tree { paths.iter().map(|p| (p.as_bytes().to_vec(), ("100644".to_string(), "0".to_string()))).collect() };
+        let all = tree(&[&VITAL[..], &["motd"]].concat());
+        assert!(would_lose(&[&all], &all).is_empty());
+        for gone in VITAL {
+            let mut theirs = all.clone();
+            theirs.remove(gone.as_bytes());
+            assert_eq!(would_lose(&[&all], &theirs), [format!("/etc/{gone}")]);
+            // between two generations it is enough that one of them has it
+            assert_eq!(would_lose(&[&theirs, &all], &theirs), [format!("/etc/{gone}")]);
+            // what no commit has stays on the disk, whatever the generation says
+            assert!(would_lose(&[&theirs], &theirs).is_empty());
+        }
+        assert!(would_lose(&[&all], &tree(&VITAL)).is_empty());
     }
 
     #[test]
