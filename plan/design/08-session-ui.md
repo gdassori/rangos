@@ -302,6 +302,21 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     is `XDG_CONFIG_HOME` if that is absolute, else `~/.config`, for `rang theme`, sway, swaynag and foot alike. foot's
     own file cannot name a variable: when the directory is another one, the session gives foot a file with the path in it,
     in `$XDG_RUNTIME_DIR/PRODUCT_ID/xdg`, first in `XDG_CONFIG_DIRS`.
+  - **The first keys after a change of console (F149, 2026-12-28).** They were lost, after each question on console 12 too.
+    The cause is in wlroots (0.20.2, the libinput backend): when the session is active again it calls `libinput_resume`,
+    which opens the devices and queues that they are there, and nobody reads that queue until libinput's descriptor has
+    something new. So sway had no keyboard until the next key, however long that took; that key reached no window, nor did
+    those behind it until the window had taken the new keyboard (up to 0.3 s under emulation). They went nowhere: the
+    keyboard of sway's console is off (`K_OFF`), and none of them was in the queue of that console. Decision: `os-privd`,
+    which runs as root and has to do with consoles already, watches `/dev/input` (inotify) and sends a `change` uevent of
+    an input device after each opening of one; libinput has bound its udev socket before it opens the first, so the uevent
+    is there to be read when it is done. It changes nothing else, needs no clock and works for every change of console,
+    not only for a question. To be taken out when wlroots reads the queue itself.
+    What is typed before sway has its devices again (0.5 s under emulation) still goes nowhere.
+    When the watch cannot be had or ends (the kernel removes `/dev/input` with the last input device), the daemon says so
+    in the system log, once for each cause, and tries again after 1 s, then at longer and longer intervals up to 60 s, for
+    as long as it runs; that it works again is logged too. Until then the first keys may be lost as before, and requests
+    and questions are not affected.
   - `rang theme` writes the colours of sway, foot and swaynag anew before each session, and names the wallpaper of the
     theme, which `swaybg` draws. `swaybg` and `font-dejavu` are packages of the desktop now: without a font foot
     opens no window.
