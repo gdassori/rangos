@@ -81,6 +81,10 @@ fresh; FAIL='mount -t squashfs' run; judge "the pack does not mount" $? "$V$L$M"
 fresh; rm $P; PATH_AFTER=; run; judge "no firmware path to read" $? "$F$V$L$M" "no firmware path"
 fresh; ln -s /nowhere/x $RUN/ready
 unset PATH_AFTER; run; judge "ready cannot be made, the firmware path is set back" $? "$F$V$L$M" "cannot make $RUN/ready"
+# The kernel takes a write of no byte as no write: an empty path goes back as one zero byte.
+fresh; : > $P; ln -s /nowhere/x $RUN/ready; run; rc=$?
+if [ "$rc" -ne 0 ] && [ "$(od -An -tx1 $P | tr -d ' ')" = 00 ]; then ok "the firmware path was empty: it is set back with a zero byte"
+else bad "the firmware path was empty: exit $rc, in it now: $(od -An -c $P)"; fi
 fresh; FAIL='mount -t squashfs
 veritysetup close' run; judge "a release fails" $? "$V$L$M" "cannot close net-pack"
 
@@ -96,7 +100,7 @@ fresh; mkdir $RUN/lock; run; nothing "the lock file cannot be opened" $? "" "can
 fresh; FAIL=flock run; nothing "the lock cannot be taken" $? "flock 9" "cannot take the lock $RUN/lock: nothing done"
 
 fresh; run; rc=$?
-if [ "$rc" -eq 0 ] && [ -z "$(released)" ] && [ -f $RUN/ready ] && [ "$(cat $P)" = $RUN/fs/firmware ] \
+if [ "$rc" -eq 0 ] && [ -z "$(released)" ] && [ -f $RUN/ready ] && [ "$(od -An -c $P)" = "$(printf %s $RUN/fs/firmware | od -An -c)" ] \
 	&& [ "$(cat /t/sys/bus/pci/devices/bare/uevent)" = add ] && [ ! -s /t/sys/bus/pci/devices/driven/uevent ]; then
 	ok "the good way: released: nothing; the device without a driver is announced, the other is not"
 else

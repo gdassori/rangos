@@ -42,9 +42,11 @@ flock 9 || { echo "$dev: cannot take the lock $RUN/lock: nothing done"; exit 1; 
 # whatever is there without having been acquired here belongs to somebody else.
 medium='' loop='' mapper='' fs='' path=''
 FW_PATH=/sys/module/firmware_class/parameters/path
+# The firmware path is empty as a rule, and a write of nothing would change nothing: a zero byte.
+set_back() { if [ -n "$old_path" ]; then printf %s "$old_path"; else printf '\0'; fi > "$FW_PATH"; }
 give_up() {
 	echo "$dev: $1"
-	[ -z "$path" ] || printf %s "$old_path" > "$FW_PATH" || echo "$dev: cannot set the firmware path back"
+	[ -z "$path" ] || set_back || echo "$dev: cannot set the firmware path back"
 	[ -z "$fs" ] || umount "$RUN/fs" || echo "$dev: cannot unmount $RUN/fs"
 	[ -z "$mapper" ] || veritysetup close net-pack || echo "$dev: cannot close net-pack"
 	[ -z "$loop" ] || losetup -d "$loop" || echo "$dev: cannot free $loop"
