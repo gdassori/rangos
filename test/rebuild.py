@@ -56,7 +56,7 @@ new kinds; git update-index --add --cacheinfo "160000,$(git rev-parse main),mod"
 new secret; echo 'root:x:1::::::' | put 100644 shadow; made; git read-tree main~1; made
 new key; echo other | put 100644 apk/keys/other.rsa.pub; made
 new gone; git show main:apk/world.lock | sed 's/^jq=[^ ]*/jq=0.1-r0/' > /tmp/lock; put 100644 apk/world.lock < /tmp/lock; made
-new nozones; for f in world world.lock; do git show main:apk/$f | grep -v '^tzdata' > /tmp/lock; put 100644 apk/$f < /tmp/lock; done; made
+new nozones; for f in world world.lock; do git show main:apk/$f | sed '/^tzdata/d; /^# world:/s/ tzdata\( \|$\)/\1/' > /tmp/lock; put 100644 apk/$f < /tmp/lock; done; made
 """, GIT=GIT)
 
 

@@ -1835,7 +1835,7 @@ cmd_run() {
 		hostname_val=$(toml_get hostname "$answers")
 		user_val=$(toml_get user "$answers")
 		userpassfile=$(toml_get user_password_file "$answers")
-		timezone_val=$(toml_get timezone "$answers")
+		[ -n "$timezone_val" ] || timezone_val=$(toml_get timezone "$answers")
 		extra_pkgs=$(toml_get packages_extra "$answers")
 		[ -n "$serial_console" ] || serial_console=$(toml_get serial_console "$answers")
 		[ -n "$keyboard" ] || keyboard=$(toml_get keyboard "$answers")
