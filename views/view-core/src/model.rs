@@ -548,7 +548,7 @@ impl Model {
     /// Take what the workers posted, then start the sources that are due. Call it often.
     pub fn tick(&mut self, now: Instant) {
         self.pump(now);
-        self.dispatch(now);
+        self.dispatch(now, false);
     }
 
     fn pump(&mut self, now: Instant) {
@@ -676,7 +676,7 @@ impl Model {
         }
     }
 
-    fn dispatch(&mut self, now: Instant) {
+    fn dispatch(&mut self, now: Instant, once: bool) {
         if !self.started || self.stopping {
             return;
         }
@@ -691,7 +691,9 @@ impl Model {
             let (Some(src), Some(source)) = (&self.w[i].src, &self.view.widgets[i].source) else {
                 continue;
             };
-            if src.running {
+            // Snapshot mode may retry unresolved arguments, but never enqueue a source
+            // again after its first successful dispatch.
+            if src.running || (once && !src.rerun && src.last_key.as_ref().is_some_and(|key| key.is_ok())) {
                 continue;
             }
             let timer = src.rerun || src.next_due.is_some_and(|t| now >= t);
@@ -1096,7 +1098,8 @@ impl Model {
         self.start(t0);
         loop {
             let now = Instant::now();
-            self.tick(now);
+            self.pump(now);
+            self.dispatch(now, true);
             let logs_done = self
                 .w
                 .iter()

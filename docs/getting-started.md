@@ -128,7 +128,7 @@ The seven steps are:
 | User | Choose the account name, password and hostname. |
 | Agent | Continue: configure an agent after installation. |
 | Local model | Continue: local-model setup is not offered by this wizard. |
-| Install | Read the exact plan and authorize it only if the target is correct. |
+| Install | Choose whether the installed system has the desktop, read the exact plan and authorize it only if the target is correct. |
 
 The installer refuses a mismatch between the selected disk and the typed
 name. It does not modify the target disk before the final confirmation.
@@ -161,9 +161,20 @@ controller; do not use an example path as proof of which disk is safe.
 Boot the installed system, unlock the encrypted disk using the installation
 passphrase. If the disk was opened using only the passphrase and the installed system permits automatic login, the first session starts without another password prompt: anyone who knows the disk passphrase can enter that account. Otherwise log in with your account password. The root account of the installed system is locked.
 
-In the console variants, the launcher is the first surface after login.
+On a system without the desktop, the launcher on the console is the first surface after login.
 Use Alt+Enter to open a shell; exit the shell to return to the launcher.
-On the desktop live image, the Wayland launcher is available through Mod+Space or Mod+d. An installed system with desktop support has the desktop session; an installed system without it starts at the console launcher. Use the system's key reference:
+With the desktop, the first login opens the graphical session, with the launcher in a window; Mod+Space or Mod+d opens it again. When it cannot start, for example without a graphics card that can show it, the login ends in the text session, with a line that says so.
+
+The desktop is a choice of the installer, whichever image you started from. On a system that is
+online, `ao add <product id>-desktop` adds it later; the product id is `PRODUCT_ID` in `recipe.conf`.
+The next login is then the graphical session.
+
+`ao rm <product id>-desktop` takes it away. It refuses while the desktop runs: log out first, and
+type it on a text console (Ctrl+Alt+F2). Read its plan before you answer: it removes every package of
+the desktop, also one that you had installed by its own name before. To keep one, name the others
+instead.
+
+In both kinds of session, this prints the keys:
 
 ```sh
 rang keys
