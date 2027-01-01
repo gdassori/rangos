@@ -1,6 +1,8 @@
 [workspace]
 resolver = "2"
-members = ["view-core", "tui-kit", "vw", "launcher"]
+members = ["view-core", "tui-kit", "vw", "launcher", "vw-gui"]
+# vw-gui is only in the desktop variant: a command that names no package leaves it out.
+default-members = ["view-core", "tui-kit", "vw", "launcher"]
 
 [profile.release]
 opt-level = "s"

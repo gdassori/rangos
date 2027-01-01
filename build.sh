@@ -588,12 +588,16 @@ first_programs() {
 }
 
 # views: run the unit tests, then build the static musl vw and os-launcher (the helper
-# `rang launcher` starts, D08.10) into out/bin/. The output of the unit tests is kept in
+# `rang launcher` starts, D08.10) into out/bin/, and for the desktop vw-gui (D07.4): the other
+# variants neither build nor fetch what only that needs. The output of the unit tests is kept in
 # out/views-test.log: the end-to-end test of a task reads its crate's result there
 # (test/launcher.sh) instead of running the tests a second time.
 # PRODUCT_ID goes to the compiler: `vw catalog` names its directories after it (T07.4).
 views() {
-  if first_programs vw os-launcher; then return 0; fi
+  views_gui=
+  if [ "$VARIANT" = desktop ]; then views_gui=vw-gui; fi
+  # shellcheck disable=SC2086 # one word or none
+  if first_programs vw os-launcher $views_gui; then return 0; fi
   install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   # The target is named even though it is the host's: RUSTFLAGS then apply to vw only.
@@ -604,13 +608,18 @@ views() {
   # Checked by hand, as is every step here: called as `views || ...`, errexit is off.
   mkdir -p "$OUT/bin" || return 1
   views_log=$PWD/$OUT/views-test.log
-  (cd views && cargo test --release --target "$views_target" > "$views_log" 2>&1) \
+  (cd views && cargo test --release --target "$views_target" ${views_gui:+--workspace} > "$views_log" 2>&1) \
     || { cat "$views_log"; return 1; }
   cat "$views_log"
   (cd views && cargo build --release -p vw -p launcher --target "$views_target") || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw" || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/os-launcher" "$OUT/bin/os-launcher" || return 1
-  echo "built $OUT/bin/vw $OUT/bin/os-launcher"
+  # By itself, so that vw and os-launcher are built from the same features everywhere.
+  if [ -n "$views_gui" ]; then
+    (cd views && cargo build --release -p vw-gui --target "$views_target") || return 1
+    install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw-gui" "$OUT/bin/vw-gui" || return 1
+  fi
+  echo "built $OUT/bin/vw $OUT/bin/os-launcher${views_gui:+ $OUT/bin/vw-gui}"
 }
 
 # cli: run the unit tests, then build the static musl rang/ao binaries into out/bin/.
@@ -956,6 +965,9 @@ rootfs() {
     templates/apps-sysroot.conf.in > "$OUT/rootfs/etc/os/apps-sysroot.conf"
   views || { echo "build.sh: views build failed" >&2; return 1; }
   install -m 755 "$OUT/bin/vw" "$OUT/rootfs/usr/bin/vw" || return 1
+  if [ "$VARIANT" = desktop ]; then
+    install -m 755 "$OUT/bin/vw-gui" "$OUT/rootfs/usr/bin/vw-gui" || return 1
+  fi
   # os-launcher (T08.13, D08.10): what `rang launcher` starts.
   install -m 755 "$OUT/bin/os-launcher" "$OUT/rootfs/usr/libexec/os/os-launcher" || return 1
   # The login on the first console of the installed system and the status line of
