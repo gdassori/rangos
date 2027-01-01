@@ -11,6 +11,12 @@
       <a class="rang-button" href="architecture.html">Explore the architecture</a>
     </div>
   </div>
+  <figure class="rang-shot rang-shot--hero">
+    <a href="assets/screenshots/launcher-dark.png" aria-label="Open full-size dark desktop launcher screenshot">
+      <img src="assets/screenshots/launcher-dark.png" alt="Rang OS desktop launcher with diff selected, program and package results, and agent:off in the status line" width="1280" height="800">
+    </a>
+    <figcaption>The desktop launcher after typing <code>di</code>. Search local commands, packages and system actions; the agent is off in this capture. <a href="theme.html#the-launcher-in-both-themes">See both themes</a>.</figcaption>
+  </figure>
 </section>
 
 ## Find your way
@@ -41,6 +47,19 @@
     <p>Build this book, verify your changes and request independent review.</p>
   </article>
 </div>
+
+## From command output to a view
+
+<figure class="rang-shot">
+  <a href="assets/screenshots/views-processes.png" aria-label="Open full-size processes view screenshot">
+    <img src="assets/screenshots/views-processes.png" alt="Processes view with kernel and load text, a memory availability chart, and a table of process IDs and commands" width="1280" height="720" loading="lazy">
+  </a>
+  <figcaption>A process dashboard built with <code>vw</code>: system text, a live chart and a selectable table in one terminal. This is a graphical smoke-test capture, not a separate desktop application.</figcaption>
+</figure>
+
+Read [Writing views](views.md) to build a task-oriented interface from native
+commands. The screenshots in this book are unmodified VM captures from a
+successful development build; see [capture provenance](building-documentation.md#screenshot-provenance).
 
 ## Choose your environment
 

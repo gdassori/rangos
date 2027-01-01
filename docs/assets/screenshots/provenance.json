@@ -1,0 +1,48 @@
+{
+  "source_commit": "468bb527d80a9d9bc787a324ab856d4dff846465",
+  "workflow_run_id": 52422695881,
+  "artifact_id": 18105851235,
+  "artifact_name": "report",
+  "captures": [
+    {
+      "file": "launcher-dark.png",
+      "artifact_path": "showcase/launcher-desktop-dark.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 173777,
+      "sha256": "ba2abab7c5d7d650bda142d1defa7e70def2c39257ff46a47b005bf1d9974506"
+    },
+    {
+      "file": "launcher-light.png",
+      "artifact_path": "showcase/launcher-desktop-light.png",
+      "width": 1280,
+      "height": 800,
+      "bytes": 170908,
+      "sha256": "1df96bd60bb449cbb4def87aa3475c743a833e29474a6cc9189db24306232375"
+    },
+    {
+      "file": "views-services.png",
+      "artifact_path": "04-vw-services.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 71626,
+      "sha256": "a3be20f7b5da69dfa06887e250507d4beb94bd9c1018dedd394a660487349094"
+    },
+    {
+      "file": "views-processes.png",
+      "artifact_path": "05-vw-processes.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 68144,
+      "sha256": "61b9b390e4435bd613b94aec48258aa59bdb6182a19b8a7026fcebd519e59ab4"
+    },
+    {
+      "file": "views-confirm.png",
+      "artifact_path": "06-vw-confirm.png",
+      "width": 1280,
+      "height": 720,
+      "bytes": 73756,
+      "sha256": "11e13e8d2e42faf767c7e598d875fd64c7127f07a1fe3ab04eafbdfd2dd67fdd"
+    }
+  ]
+}

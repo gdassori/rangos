@@ -63,6 +63,13 @@ Inside a view, Tab moves focus, Up and Down move through table rows, and
 `/` filters a table. Press `?` for the current key help, or Ctrl+C to
 leave the view.
 
+<figure class="rang-shot">
+  <a href="assets/screenshots/views-services.png" aria-label="Open full-size services view screenshot">
+    <img src="assets/screenshots/views-services.png" alt="OpenRC services table with started and stopped states, devfs selected, and Start, Stop and Restart controls" width="1280" height="720" loading="lazy">
+  </a>
+  <figcaption>The tested services example shows a selected row, state data and the available actions. The red title bar belongs to the graphical test harness.</figcaption>
+</figure>
+
 ## 3. Connect widgets to commands
 
 The repository's package showcase is an example of selecting a row and
@@ -97,6 +104,13 @@ The checker and version-specific examples are the authority for valid
 statements and supported modifiers. Not every widget or planned renderer
 feature necessarily works in every build.
 
+<figure class="rang-shot">
+  <a href="assets/screenshots/views-processes.png" aria-label="Open full-size processes view screenshot">
+    <img src="assets/screenshots/views-processes.png" alt="A terminal view combining kernel and load text, a memory chart and selectable process rows" width="1280" height="720" loading="lazy">
+  </a>
+  <figcaption>The smoke-test process view combines text, a chart, a table and actions. All displayed values are from the test VM.</figcaption>
+</figure>
+
 ### Source stages
 
 | Stage | Behavior |
@@ -129,6 +143,13 @@ merely to avoid an ordinary permission check. A genuine broker approval
 shows the machine's three words on console 12 (Ctrl+Alt+F12); if the words
 are missing or wrong, type no password. A confirmation, parser check, or
 lack of warnings is not a sandbox and does not make an untrusted command safe.
+
+<figure class="rang-shot">
+  <a href="assets/screenshots/views-confirm.png" aria-label="Open full-size confirmation screenshot">
+    <img src="assets/screenshots/views-confirm.png" alt="Disk view confirmation shows the exact proposed unmount command, with No selected" width="1280" height="720" loading="lazy">
+  </a>
+  <figcaption>A privileged action pauses at the view's confirmation dialog, with No in focus. The test leaves the prompt unanswered; no unmount is performed. This is not the separate broker approval.</figcaption>
+</figure>
 
 Do not put secrets in a view. Do not run an imported view until you have
 read its sources as well as every action and understood their effects.
