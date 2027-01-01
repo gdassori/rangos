@@ -330,10 +330,10 @@ impl Repository {
         if out.status.success() { Ok(String::from_utf8_lossy(&out.stdout).into_owned()) } else { Err(format!("git {args:?}: {}", String::from_utf8_lossy(&out.stderr))) }
     }
 
-    /// A file, or where a link leads, at that path.
+    /// A file, or where a link leads, at that path; what is in the way of it goes.
     fn put(&self, mode: &str, path: &str, content: &str) -> Result<(), String> {
         let object = self.git(&["hash-object", "-w", "--stdin"], Some(content))?;
-        self.git(&["update-index", "--add", "--cacheinfo", &format!("{mode},{},{path}", object.trim())], None).map(drop)
+        self.git(&["update-index", "--add", "--replace", "--cacheinfo", &format!("{mode},{},{path}", object.trim())], None).map(drop)
     }
 
     fn commit(&self) -> Result<(), String> {
@@ -379,7 +379,6 @@ pub fn repositories(report: &mut Report, more: &[&str]) -> Result<(), String> {
     key.commit()?;
     // One in which git would take away what the installer has written, when the disk is erased already.
     let places = Repository::copy(all, "places")?;
-    places.git(&["update-index", "--force-remove", "fstab", "iwd/main.conf"], None)?;
     places.put("100644", "fstab/x", "x\n")?;
     places.put("100644", "iwd", "x\n")?;
     places.commit()?;
