@@ -31,8 +31,8 @@ vt() { doas cat /sys/class/tty/tty0/active; }
 
 
 class Machine(power.Machine):
-    def __init__(self, q, disk):
-        super().__init__(q, disk, ["-nic", "user,model=virtio-net-pci"])
+    def __init__(self, q, disk, extra=()):
+        super().__init__(q, disk, ["-nic", "user,model=virtio-net-pci", *extra])
 
     def type(self, text):
         for c in text:
@@ -185,6 +185,7 @@ echo "DIFF: $(doas /usr/libexec/os/ao-priv diff 2>&1 | grep -c 'priv[./]')"
     m.type("y\nz\n")
     out = m.run("answer bad")
     check("three wrong passwords are a no", m.rc("bad", out) == "3" and "three wrong passwords" in out and "uid=0" not in out, out)
+    m.type("\x1b")  # console 12 stays until then (F161)
     m.rested()
 
 
@@ -338,7 +339,7 @@ doas sh -c "cat /root/log > $f; rm /root/log; chattr +a $f"; try RESTORED
 
 
 def main(q, image):
-    m = Machine(q, image)
+    m = Machine(q, image, q.GUEST_CHECK)
     try:
         if m.start("the installed disk") and m.login():
             words = files(m)
@@ -348,6 +349,8 @@ def main(q, image):
             commits(m)
             shown(m)
             gone(m)
+            check("test/guest-check priv ran to its end with every check passing (F161)",
+                  q.guest_check(m.vm, "priv", m.user, 900, m.password))
             log(m)
             m.vm.send("rang power off\n")
             m.ends("the machine is turned off", "guest-shutdown")

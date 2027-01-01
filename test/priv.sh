@@ -28,6 +28,7 @@ cleanup() { rm -f "$img" "$passf" "$userpassf" "$wordsf" "$log"; }
 cleanup
 trap cleanup EXIT INT TERM
 
+if guest_check; then ok "test/guest-check is built, and its unit tests pass"; else bad "test/guest-check is built, and its unit tests pass"; exit 1; fi
 if USERPASS_OUT="$userpassf" SIZE_MIB=1536 "$TESTDIR/mkinstalled.sh" "$img" "$passf" > "$log" 2>&1; then
 	ok "a disk is installed through the installer"
 else
