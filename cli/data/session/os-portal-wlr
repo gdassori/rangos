@@ -1,0 +1,12 @@
+#!/bin/sh
+# os-portal-wlr (T08.4): xdg-desktop-portal-wlr as the session bus starts it. The bus of the
+# session starts before sway chooses its Wayland socket, so a service the bus starts inherits
+# no WAYLAND_DISPLAY, and the wlroots backend would find no compositor. Set it from the
+# session's own socket, then run the real backend.
+if [ -z "${WAYLAND_DISPLAY:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+	for sock in "$XDG_RUNTIME_DIR"/wayland-[0-9]*; do
+		[ -S "$sock" ] && WAYLAND_DISPLAY=${sock##*/}
+	done
+	[ -n "${WAYLAND_DISPLAY:-}" ] && export WAYLAND_DISPLAY
+fi
+exec /usr/libexec/xdg-desktop-portal-wlr

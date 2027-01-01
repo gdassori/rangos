@@ -1,0 +1,8 @@
+# The wlroots portal backend, started by the session bus through our wrapper (T08.4):
+# the package's own service file names the backend binary directly, and it would inherit
+# the bus's environment, which has no WAYLAND_DISPLAY (the bus starts before sway).
+# session-sway puts the product's directory first in XDG_DATA_DIRS, before the bus starts,
+# so this file is the one the bus finds for the name.
+[D-BUS Service]
+Name=org.freedesktop.impl.portal.desktop.wlr
+Exec=/usr/libexec/os/os-portal-wlr

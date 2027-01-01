@@ -981,7 +981,8 @@ rootfs() {
   # wallpaper of each theme (T08.21) is not on core-vm, for its size; `rang theme` names the one
   # that is there.
   share=usr/share/$PRODUCT_ID
-  install -d -m 755 "$OUT/rootfs/$share/sway" "$OUT/rootfs/$share/xdg/foot" || return 1
+  install -d -m 755 "$OUT/rootfs/$share/sway" "$OUT/rootfs/$share/xdg/foot" \
+    "$OUT/rootfs/$share/xdg/xdg-desktop-portal" "$OUT/rootfs/$share/dbus-1/services" || return 1
   if [ "$VARIANT" != core-vm ]; then
     install -d -m 755 "$OUT/rootfs/$share/wallpaper" &&
       install -m 644 assets/wallpaper/*.png "$OUT/rootfs/$share/wallpaper/" || return 1
@@ -991,6 +992,10 @@ rootfs() {
     sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/launcher.ini > "$OUT/rootfs/$share/xdg/foot/launcher.ini" &&
     sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/session-sway > "$OUT/rootfs/usr/libexec/os/session-sway" &&
     chmod 755 "$OUT/rootfs/usr/libexec/os/session-sway" &&
+    install -m 644 cli/data/session/portals.conf "$OUT/rootfs/$share/xdg/xdg-desktop-portal/portals.conf" &&
+    ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-session-audio" &&
+    install -m 755 cli/data/session/os-portal-wlr "$OUT/rootfs/usr/libexec/os/os-portal-wlr" &&
+    install -m 644 cli/data/session/wlr-portal.service "$OUT/rootfs/$share/dbus-1/services/org.freedesktop.impl.portal.desktop.wlr.service" &&
     desktop_packages > "$OUT/rootfs/$share/desktop.packages" || return 1
   # `rang priv` on the installed system (T06.2, D06.8), which the installer copies: its daemon
   # and the question on console 12, two more names of rang, the service, the rules as shipped,
