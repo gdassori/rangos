@@ -153,6 +153,7 @@ def main(q, image):
 
     def click(window, x, y):
         """The left button of the mouse, at a place of the picture of a window."""
+        window = next((w for w in d.windows() if w["id"] == window["id"]), window)
         r, i = window["rect"], window["window_rect"]
         at = {"x": (r["x"] + i["x"] + x, 1280), "y": (r["y"] + i["y"] + y, 800)}  # of the screen
         d.qmp("input-send-event", events=[{"type": "abs", "data": {"axis": k, "value": n * 32767 // of}} for k, (n, of) in at.items()])
