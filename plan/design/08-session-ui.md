@@ -1215,3 +1215,8 @@ of the documentation (`docs/assets/raft-dark.svg`, `raft-light.svg`), which the 
 Depends: T08.23, T08.19, T07.7. What the owner chose from five themes: rounded bodies that touch, pill rows, no lines.
 We draw the launcher and the views, so these can be round; mako takes a radius; the terminal and the borders of sway stay
 square. Done-check: in `plan/tasks.md`. Out of scope: rounded terminals; blur; a bar.
+
+### T08.25 The lock screen of the desktop, and idleness (D08.3)
+Depends: T08.3, T08.22, T03.4. `swaylock` with the password of the account, by `Mod+Ctrl+l`, by the row `lock` of the
+launcher, after ten minutes without input and before every sleep; the screens go dark after fifteen. `rang lock` is the
+one way that all of them take. Done-check: in `plan/tasks.md`. Out of scope: a lock of the text console.
