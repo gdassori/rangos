@@ -463,7 +463,7 @@ else
 	bad "Done-check 2a: an uncommitted /etc edit is reported in its own section (etc), exit 1"
 fi
 if all "$out" "ETC-APPLY-RC=1" "ETCSTAGED-RC=1" "ETCSTAGED-OUT:   new       /etc/diff-test-new (staged)" "ETCSTAGED-APPLY-RC=1" &&
-	rline "$out" 'ETC-APPLY: rang apply: /etc has uncommitted changes \(motd\): .*' && rline "$out" 'ETCSTAGED-APPLY: rang apply: /etc has staged changes .*'; then
+	rline "$out" 'ETC-APPLY: rang apply: /etc has uncommitted changes \(motd\)\. .*' && rline "$out" 'ETCSTAGED-APPLY: rang apply: /etc has staged changes .*'; then
 	ok "the same drift: rang apply refuses for the edit, and for a staged file rang diff marks as staged"
 else
 	bad "the same drift: rang apply refuses for the edit, and for a staged file rang diff marks as staged"
@@ -477,7 +477,7 @@ if all "$out" "APKADD-RC=0" "PKG-VERSION: apk's" "PKG-RC=1" "PKG-SECTIONS: [etc 
 else
 	bad "Done-check 2b: a package added with plain apk add is reported in its own section (packages), exit 1; the edit apk made to /etc/apk/world is in etc"
 fi
-if all "$out" "PKG-APPLY-RC=1" "PKGCOMMIT-APPLY-RC=0" && rline "$out" 'PKG-APPLY: rang apply: /etc has uncommitted changes \(apk/world\): .*' &&
+if all "$out" "PKG-APPLY-RC=1" "PKGCOMMIT-APPLY-RC=0" && rline "$out" 'PKG-APPLY: rang apply: /etc has uncommitted changes \(apk/world\)\. .*' &&
 	rline "$out" 'PKGCOMMIT-APPLY: rang apply: no package installed or removed; recorded in /etc as [0-9a-f]+ apply: \+tree' && clean PKGAFTER; then
 	ok "the same drift: rang apply refuses, rang apply --commit records it, and then rang diff finds nothing"
 else

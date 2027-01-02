@@ -494,6 +494,38 @@ pub fn path_list(paths: &[Vec<u8>]) -> String {
     shown.join(", ")
 }
 
+/// How somebody settles uncommitted paths of /etc (F70): commands that do it when they are typed
+/// as they stand, so each one names its paths. `git restore` gives back only what the last commit
+/// has (`held`); a file that is new is named for itself, because nothing keeps a copy of it.
+/// Paths that are many, or that no line can show as they are, are left to `git status`.
+fn settle(paths: &[Vec<u8>], held: &BTreeSet<Vec<u8>>) -> String {
+    let words = |of: &[&Vec<u8>]| -> Option<String> {
+        let one = |p: &&Vec<u8>| {
+            let p = std::str::from_utf8(p).ok().filter(|p| !p.chars().any(char::is_control))?;
+            let plain = p.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@%+=,./-".contains(&b));
+            Some(if plain { p.to_string() } else { format!("'{}'", p.replace('\'', "'\\''")) })
+        };
+        of.iter().map(one).collect::<Option<Vec<_>>>().map(|w| w.join(" "))
+    };
+    let (old, new): (Vec<_>, Vec<_>) = paths.iter().partition(|p| held.contains(*p));
+    let all: Vec<&Vec<u8>> = paths.iter().collect();
+    let (true, Some(all), Some(old), Some(new)) = (paths.len() <= 8, words(&all), words(&old), words(&new)) else {
+        return format!(
+            "doas git -C {ETC} status lists them. To record one: doas git -C {ETC} add -- and its path, and at the end doas git -C {ETC} commit. To take back one that was changed or deleted: doas git -C {ETC} restore -- and its path. One that is untracked there is new: no commit has a copy of it"
+        );
+    };
+    // In a path, git takes * and ? and a colon at the start for more than that character.
+    let git = if all.contains(['*', '?', '[', ':', '\\']) { format!("doas git --literal-pathspecs -C {ETC}") } else { format!("doas git -C {ETC}") };
+    let mut said = format!("To record them: {git} add -- {all} && doas git -C {ETC} commit");
+    if !old.is_empty() {
+        said += &format!(". To take back what was changed or deleted: {git} restore -- {old}");
+    }
+    if !new.is_empty() {
+        said += &format!(". New, so no commit has a copy: {new}");
+    }
+    said
+}
+
 /// The message of the commit an apply makes: the names the world file gained and lost
 /// against the last commit; when it names the same packages as before, how many packages
 /// were installed, removed and replaced (`delta`); and the lock file when it is all there
@@ -3179,15 +3211,17 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
         }
         if !commit_pending {
             return Err(format!(
-                "rang apply: {ETC} has uncommitted changes ({}): commit them (doas git -C {ETC} add, then doas git -C {ETC} commit) or take them back (doas git -C {ETC} restore; a file that is new is removed), or use --commit when {WORLD_REL} and its lock file are the only ones; {UNCHANGED}",
-                path_list(&pending)
+                "rang apply: {ETC} has uncommitted changes ({}). rang apply --commit records {WORLD_REL} and its lock file, when they are the only ones. {}. Nothing was changed",
+                path_list(&pending),
+                settle(&pending, &head_paths().map_err(unchanged)?)
             ));
         }
         let others: Vec<Vec<u8>> = pending.iter().filter(|p| p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes()).cloned().collect();
         if !others.is_empty() {
             return Err(format!(
-                "rang apply --commit: {ETC} has uncommitted changes besides {WORLD_REL} ({}): --commit records the world file and its lock file only; commit the others first (doas git -C {ETC} add, then doas git -C {ETC} commit) or take them back (doas git -C {ETC} restore; a file that is new is removed); {UNCHANGED}",
-                path_list(&others)
+                "rang apply --commit: {ETC} has uncommitted changes besides {WORLD_REL} ({}), and records that file and its lock file only. {}. Nothing was changed",
+                path_list(&others),
+                settle(&others, &head_paths().map_err(unchanged)?)
             ));
         }
     }
@@ -3566,6 +3600,22 @@ fn watch(pid: &str, start: &str, io: &mut Io) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the commands do is in test/request_cut.rs, with a git.
+    #[test]
+    fn uncommitted_paths_are_settled_by_name() {
+        let list = |l: &[&str]| l.iter().map(|p| p.as_bytes().to_vec()).collect::<Vec<_>>();
+        let held: BTreeSet<Vec<u8>> = list(&["motd", "my file", "it's", "x*"]).into_iter().collect();
+        let of = |l: &[&str]| settle(&list(l), &held);
+        assert_eq!(of(&["motd"]), "To record them: doas git -C /etc add -- motd && doas git -C /etc commit. To take back what was changed or deleted: doas git -C /etc restore -- motd");
+        assert_eq!(of(&["new/one"]), "To record them: doas git -C /etc add -- new/one && doas git -C /etc commit. New, so no commit has a copy: new/one");
+        let both = of(&["it's", "my file", "new"]);
+        assert!(both.contains(r"add -- 'it'\''s' 'my file' new && ") && both.contains(r"restore -- 'it'\''s' 'my file'. New, so no commit has a copy: new"), "{both}");
+        assert!(of(&["x*"]).contains("doas git --literal-pathspecs -C /etc restore -- 'x*'"));
+        for many in [of(&["1", "2", "3", "4", "5", "6", "7", "8", "9"]), of(&["a\nb"]), settle(&[vec![0xff]], &held)] {
+            assert!(many.starts_with("doas git -C /etc status lists them. "), "{many}");
+        }
+    }
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

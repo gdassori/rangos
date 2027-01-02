@@ -278,7 +278,7 @@ for call in open link linkat unlink write fsync fchmod $(echo $moves | tr , ' ')
 			# Killed before the record was ready: the packages are changed, and the world file
 			# or its lock file is written and not committed. rang apply says so, as it does for
 			# an edit by hand, and its --commit records them.
-			[ "$rc" = 1 ] && says "has uncommitted changes .* or use --commit" || wrong="$wrong; $at: not recorded, status $rc"
+			[ "$rc" = 1 ] && says "has uncommitted changes .* rang apply --commit records" || wrong="$wrong; $at: not recorded, status $rc"
 			rang apply --commit >/tmp/log2 2>&1 && settled || wrong="$wrong; $at: rang apply --commit: $(tail -n1 /tmp/log2)"
 			unready=$((unready + 1))
 		fi

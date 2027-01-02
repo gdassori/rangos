@@ -474,6 +474,38 @@ fn checks(start: &str) -> Vec<Check<'_>> {
             same("motd", &fs::read_to_string("/etc/motd").unwrap_or_default(), &"by hand\n".to_string())?;
             recorded(start, &[("add: t-one", &[one])]).and_then(|()| status(" M motd"))
         })),
+        ("rang apply refuses a changed, a deleted and a new file of /etc (F70), and each command it names does what it says, for its own paths only", Box::new(move || {
+            put("/etc/gone t", "committed\n", 0o644)?;
+            git(&["add", "gone t"])?;
+            git(&["commit", "-qm", "a file"])?;
+            let motd = fs::read_to_string("/etc/motd").map_err(|e| e.to_string())?;
+            let dirty = || -> Result<String, String> {
+                put("/etc/motd", "by hand\n", 0o644)?;
+                fs::remove_file("/etc/gone t").map_err(|e| e.to_string())?;
+                put("/etc/new", "new\n", 0o644)?;
+                let ran = run(&["rang", "apply"]);
+                same("the status", &ran.code, &Some(1))?;
+                status(" M motd\n D \"gone t\"\n?? new").or_else(|_| status(" D \"gone t\"\n M motd\n?? new"))?;
+                Ok(ran.text)
+            };
+            // As they stand in the message, by a shell and without doas: this is root.
+            let typed = |text: &str, from: &str, to: &str| -> Result<(), String> {
+                let command = text.split_once(from).and_then(|(_, rest)| rest.split_once(to)).ok_or(text.to_string())?.0.replace("doas ", "");
+                run(&["sh", "-c", &command]).good().map(drop)
+            };
+            let text = dirty()?;
+            typed(&text, "To take back what was changed or deleted: ", ". New, so no commit has a copy: new. Nothing was changed")?;
+            same("motd", &fs::read_to_string("/etc/motd").unwrap_or_default(), &motd)?;
+            same("the deleted one", &fs::read_to_string("/etc/gone t").unwrap_or_default(), &"committed\n".to_string())?;
+            status("?? new")?;
+            let text = dirty()?;
+            std::env::set_var("GIT_EDITOR", "echo by hand >");
+            let recorded = typed(&text, "To record them: ", ". To take back");
+            std::env::remove_var("GIT_EDITOR");
+            recorded.and_then(|()| status(""))?;
+            let held = git(&["ls-tree", "--name-only", "HEAD", "gone t", "new"])?;
+            same("what the commit has of them", &held.trim().to_string(), &"new".to_string())
+        })),
         ("a name taken out of the world file by hand (F58): ao add, rm and try refuse and change nothing, until the edit is recorded or taken back", Box::new(move || {
             run(&["ao", "--yes", one, two]).good()?;
             let from = head()?;
