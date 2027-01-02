@@ -218,6 +218,96 @@ design (9, 6); views (7).
 - Rejected: keeping a separate `/data/recipe` manifest alongside the real `/etc` (two sources
   of truth that can drift).
 
+### D05.12 Generations, `rang rollback` and the packages it needs (T05.12, 2026-12-26)
+
+- A generation is a commit of `/etc` on the first-parent line of its history; it is named by
+  its id only. A rollback makes a new commit, `rollback: to <id> (<subject>)`: history is only
+  added to, so another rollback takes it back, and nothing is asked.
+- It runs under the lock of `ao` and `rang apply`. Before anything is changed it refuses: on
+  what `rang diff` reports (secrets in older commits aside) or could not look at; while a
+  package is being tried; for a generation without a lock file, or lacking a protected package;
+  for one without `passwd`, `group`, `inittab`, `fstab` or `kernel/cmdline` that the last commit has;
+  when nobody could log in as root or as a member of wheel afterwards; when a package is missing.
+- A generation without `passwd` (a commit by hand can be one) is refused, not taken with the file
+  of the disk in its place: the result would not be what the generation says, and its own commit
+  would leave the file out, so that the system differs from its record at once. `shadow` and
+  `gshadow` are in no generation and are never deleted. Other files of `/etc` may come and go.
+- Packages: each is checked by signature and checksum first, then hard-linked into
+  `/var/lib/PRODUCT_ID/rollback`. What is not kept is asked of the repositories; what is still
+  missing is named. apk then runs once, without a repository, each package asked for by checksum.
+- From then until the commit a note stands in that directory: `ao` and `rang apply` refuse, the
+  same `rang rollback` goes on, one to the generation it came from goes back.
+- The note ends only by the rollback's own commit: its id is written there before the branch
+  moves, and looked for in the whole history. Any other commit made meanwhile stands on
+  neither generation, so both ways undo what it changed, like any rollback, on top of it; it
+  is named, and stays in the history. Going "back" to it was rejected: it may hold half a change.
+- Power cut: apk syncs nothing, so its database may name packages whose files are empty. The
+  order of what is synced is in the head of `cli/src/pkg/rollback.rs`. After another start of
+  the machine, and until the packages were synced, all in question are installed again. A
+  file of `/etc` in which the two generations differ is put right even if it holds something
+  else; what it held is kept in git's store and named. git's objects are synced (`core.fsync`).
+- The boot image is made again when any file that feeds it differs between the generations a
+  resumed run is between, not only when this run changed one; `boot-image` syncs the modules first.
+- git's locks on the branch, left by a move that was stopped (`cli/src/pkg/branch.rs`): ours
+  only if the same file as a second name (`.git/*.ao`) we gave it while our git, told to
+  prepare the move, held it; no name is given up before the git that inherited our flock has
+  ended. Then the next run removes it. Anything else stays and is named, with what to type:
+  also ours, if the power went in the instant before it had its name. Rejected: content (an
+  empty lock says nothing), what runs, and the time of the lock against that of the start (the
+  clock may be wrong). The rule is that of the index lock (F94).
+- Shown: `test/rollback-cut.sh` cuts an ext4 off at many points (its shutdown ioctl), and
+  `test/rollback.sh` a VM, once. Not shown: a disk that loses what it reported as written; a cut
+  while musl or busybox is replaced, after which the machine may not start.
+  Known limit: stopped in the instant git's index is locked, root has to remove
+  `/etc/.git/index.lock` first; the message says so.
+- `/etc`: every path of the generation is written, but for the files of X22, `.gitignore` and
+  what somebody else changed meanwhile (named). In `shadow` and `gshadow` whole lines come
+  (locked, and named) or go. git keeps no modes: a file on the disk keeps its own, one that
+  returns gets its package's, one of no package becomes 0600 and is named.
+- Cache: `/var/cache/apk`, apk's own, linked from `/etc/apk/cache`; filled from the install on.
+  After each operation only the packages of the installed system and of the last N=3 package
+  sets stay. N counts sets that differ: a commit that edits a file pushes nothing out. Bound
+  2 GiB (`APK_CACHE_MAX`), a set that does not fit is dropped whole, and that is said. This
+  replaces the pruning by `rang gc` and by a job in D05.1.
+- `rang update apply` (T11.17) downloads into a directory of its own, which it removes. It hands
+  the packages over to that cache before the first change, so that they are there after an
+  update that was cut off too, and tidies it at the end like every other operation. Each
+  file gets its name there only when it is whole and on the disk.
+- After an update that was cut off, `ao`, `rang apply`, `etc-commit` and `rang rollback` refuse
+  as long as something of it is not recorded, and name `rang update apply`: a commit made then
+  would pair the new packages with the old `/etc`, and a rollback to it would put that on the
+  disk. They wait for an apk that is still at work first (`rang rollback` always: an `ao` may
+  have been killed too). When nothing is open they end the note and go on, without a network
+  too. `rang rollback` wants the system to be what its last commit says, as ever. For the
+  others only what the update may have done counts (`update::unrecorded`): not the paths of
+  `/etc` and the packages that differed when it began, which the note has, nor the world file,
+  nor a file of a package it was not about. A path changed in `/etc` after the cut does
+  count: nothing tells whose it is. The question of `rang priv` before `etc-commit` looks
+  only, without waiting.
+- The watcher of a full disk (T04.6) may empty that directory. Nothing refills it unasked:
+  `rang generations` marks what needs the network, `rang rollback` names the packages.
+- Finding F90 (b): apk ends with 0 when the boot image could not be made. `ao`, `rang apply` and
+  `rang rollback` compare the kernel in the image with the installed one afterwards; exit status
+  5 means "done and recorded, but the machine still starts with the image it had". `rang apply`
+  makes the image again. `boot-image` leaves a mark when it fails, so that this holds too when
+  the kernel is the same and only files of `/etc` in the image changed. A mark that is new, or
+  was written again, since the operation began is its own failure: 5, for `rang update apply` too.
+  One that was there before and that nothing touched is said, and the status stays what it is
+  otherwise: that `ao` has made nothing worse. A rollback or an update that goes on after a cut
+  takes what it finds for its own: the rollback makes the image again, the update ends with 5.
+- A partition that was not found in order at this boot (F93, status 3 of `boot-image`): the
+  same. The change is finished and recorded, the image stays, and the last line has the reason
+  and the way out. Rejected: refusing beforehand, which would stop a stopped rollback from
+  ending, and somebody from going back just when the machine is in trouble.
+- Rejected: a boot entry per generation (X22); undoing a half-done rollback automatically (the
+  cause, such as a full disk, would stop that too); refilling an emptied cache in the background.
+- Room for it: `installer run` asks apk for both sizes, and refuses a disk too small for the
+  packages, their files and the boot image (made in `/tmp` of the target) before touching it:
+  some 1270 MiB at least without firmware, some 2 GiB with that of a described machine. How the
+  rest is reckoned stands at `disk_room` in the installer. Rejected: one fixed smallest size,
+  wrong with the next package. A disk that may not be erased at all (the boot medium, one in
+  use) is refused with that reason first: `os-data-init --check` answers that alone.
+
 ### D05.2 Apps sysroot: retired as the big-app route, repurposed as an optional sandbox (X21.6, X21.9 T05.9)
 
 - Superseded by ruling 1.24/X21.6: "the apps sysroot and the `agent` pack are obsolete.

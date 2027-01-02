@@ -20,7 +20,7 @@
 //!   the same file.
 //!
 //! Only text is handled here; the files are read and written by `pkg`.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where apk keeps its database of installed packages; the first that exists is read.
 pub const DB_PATHS: [&str; 2] = ["/lib/apk/db/installed", "/usr/lib/apk/db/installed"];
@@ -253,6 +253,47 @@ pub fn owned_paths(db: &str, names: &BTreeSet<&str>) -> BTreeSet<String> {
         }
     }
     files
+}
+
+/// The packages that hold no file, by apk's database (`db`; the installed size, `I:`): apk
+/// installs one from the index alone and downloads nothing.
+pub fn empty_pkgs(db: &str) -> BTreeSet<String> {
+    let field = |entry: &str, key: &str| entry.lines().find_map(|l| l.strip_prefix(key)).map(str::to_string);
+    db.split("\n\n").filter(|e| field(e, "I:").is_none_or(|size| size == "0")).filter_map(|e| field(e, "P:")).collect()
+}
+
+/// The packages apk could not install whole, by its database (`db`): marked there (`f:`)
+/// with files (`f`) or their attributes (`x`) that could not be written. A script that
+/// failed (`s`) is not among them: the package is there.
+pub fn broken_pkgs(db: &str) -> BTreeSet<String> {
+    let field = |entry: &str, key: &str| entry.lines().find_map(|l| l.strip_prefix(key)).map(str::to_string);
+    db.split("\n\n").filter(|e| field(e, "f:").is_some_and(|marks| marks.contains(['f', 'x']))).filter_map(|e| field(e, "P:")).collect()
+}
+
+/// Mode, owner and group of the files packages own under `/etc`, by apk's database (`db`:
+/// the `a:` line after a file's, or root's own and 0644), as the repository names them.
+pub fn etc_modes(db: &str) -> BTreeMap<String, (u32, u32, u32)> {
+    let mut modes = BTreeMap::new();
+    for entry in db.split("\n\n") {
+        let mut dir: Option<&str> = None;
+        let mut last = String::new();
+        for line in entry.lines() {
+            if let Some(d) = line.strip_prefix("F:") {
+                dir = if d == "etc" { Some("") } else { d.strip_prefix("etc/") };
+            } else if let (Some(file), Some(d)) = (line.strip_prefix("R:"), dir) {
+                last = if d.is_empty() { file.to_string() } else { format!("{d}/{file}") };
+                modes.insert(last.clone(), (0o644, 0, 0));
+            } else if let (Some(acl), Some(_)) = (line.strip_prefix("a:"), dir) {
+                let mut parts = acl.split(':');
+                let (uid, gid, mode) = (parts.next(), parts.next(), parts.next());
+                let mode = mode.and_then(|m| u32::from_str_radix(m, 8).ok());
+                if let (Some(Ok(uid)), Some(Ok(gid)), Some(mode)) = (uid.map(str::parse), gid.map(str::parse), mode) {
+                    modes.insert(last.clone(), (mode & 0o7777, uid, gid));
+                }
+            }
+        }
+    }
+    modes
 }
 
 /// The package, as `name-version`, of an entry of apk's store of package scripts
@@ -520,5 +561,15 @@ mod tests {
         bad.extend(vec![b'z'; 512]);
         assert_eq!(tar_entries(&bad).len(), 1);
         assert!(tar_entries(b"").is_empty() && tar_entries(&[0u8; 100]).is_empty());
+    }
+
+    #[test]
+    fn what_the_database_says_of_a_package_and_its_files() {
+        let db = "C:Q1a=\nP:alpine-base\nV:1\nI:0\n\nC:Q1b=\nP:doas\nV:1\nI:90112\nF:etc\nM:0:0:755\nR:doas.conf\na:0:42:640\nZ:Q1x=\nR:motd\nZ:Q1y=\nF:usr/bin\nR:doas\na:0:0:4755\nf:f\n\nC:Q1c=\nP:s\nV:1\nI:4\nF:etc/s\nR:s.sh\na:0:0:755\nf:s\n\n";
+        assert_eq!(empty_pkgs(db), BTreeSet::from(["alpine-base".to_string()]));
+        assert_eq!(broken_pkgs(db), BTreeSet::from(["doas".to_string()]));
+        let modes = etc_modes(db);
+        let got: Vec<(&str, u32, u32, u32)> = modes.iter().map(|(p, m)| (p.as_str(), m.0, m.1, m.2)).collect();
+        assert_eq!(got, [("doas.conf", 0o640, 0, 42), ("motd", 0o644, 0, 0), ("s/s.sh", 0o755, 0, 0)]);
     }
 }

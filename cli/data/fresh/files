@@ -4,6 +4,7 @@ NetworkManager/conf.d/10-os.conf
 acpi/PWRF/00000080
 alpine-release
 apk/arch
+apk/cache -> /var/cache/apk
 apk/repositories
 apk/world
 apk/world.lock

@@ -200,8 +200,9 @@ rang update status    # the last update, and whether one was cut off or a restar
 `apply` downloads and verifies every package before it replaces the first one,
 and records what changed as one commit of the `/etc` repository. If it was
 interrupted, `rang update apply` again finishes it. This is not an ISO slot
-upgrade: there is no automatic rollback to an older package set, so have a
-backup. Nothing updates the system by itself. The ISO and
+upgrade: nothing goes back to the older package set by itself. `rang rollback`
+does it on request, for as long as the older packages are kept on the disk
+(`rang generations` shows that). It is no replacement for a backup. Nothing updates the system by itself. The ISO and
 repository signing flows are distinct; see
 [Releasing the ISO](release.md) and [Signed package repository](apk-repository.md).
 

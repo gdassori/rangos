@@ -718,6 +718,8 @@ BASE_PACKAGES="alpine-base linux-lts linux-firmware-none mkinitfs cryptsetup e2f
 
 # The boot image on the installed system: the path /usr/libexec/os/boot-image writes.
 BOOT_IMAGE=/boot/efi/Alpine/linux-lts.efi
+# Where the installed system keeps the packages of its last generations: apk's own cache.
+APK_CACHE=/var/cache/apk
 
 # The network, the time and the log (T11.21, D03.1, D03.5, D03.6; install_network below): what
 # recipe.conf gives the hardware variants for them (PACKAGES_core_hw).
@@ -733,6 +735,67 @@ INSTALLED_FILES=/usr/share/os/installed
 # which it talks over); bash, the shell of the account (ruling 1.26, D03.4); tmux, for
 # `rang session` (T08.10).
 LOGIN_PACKAGES="greetd greetd-tuigreet elogind dbus bash tmux"
+
+# mib: the size apk names on stdin ("205.0 MiB") in whole MiB, rounded up.
+mib() {
+	awk '{ n = split("B KiB MiB GiB TiB", u, " "); for (i = 1; i <= n; i++) if (u[i] == $2) { m = $1 * 1024 ^ (i - 3); print int(m) + (m > int(m)); exit } }'
+}
+
+# target_apk <root> <arguments...>, target_words: apk with the package sources and the keys of the
+# new system, and the packages it is installed with: those of this medium, or with --from those of
+# the repository.
+target_apk() {
+	if [ -n "${from_repo:-}" ]; then
+		from_apk "$@"
+	else
+		ta_in=$1
+		shift
+		apk --root "$ta_in" --keys-dir /etc/apk/keys -X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" "$@"
+	fi
+}
+target_words() {
+	if [ -n "${from_repo:-}" ]; then echo "$from_list"; else package_set; fi
+}
+
+# disk_room (T05.12): refuses, before the first write, a disk on which the install would end
+# halfway for want of room. apk says what the packages take, installed and as files: both are
+# on the disk, because the files are kept for `rang rollback`. The rest, in MiB:
+#   WORK_ROOM: what is written besides (some 30) and what boot-image needs in /tmp, here a
+#     directory of the target: 139 measured without firmware. The files of a graphics card and
+#     the microcode are in the initramfs, of which there are four copies at the worst moment:
+#     257 and 287 measured for the described machines of test/fixtures/machines, 634 reckoned
+#     for linux-firmware-nvidia, 802 for all of linux-firmware (FIRMWARE_WORK_ROOM).
+#   LAYOUT_ROOM: the ESP, the LUKS header, the alignment. ext4 keeps 6 % for itself.
+# If apk does not answer, the install goes on, as it would without this question.
+LAYOUT_ROOM=530
+WORK_ROOM=200
+FIRMWARE_WORK_ROOM=850
+disk_room() {
+	dr_have=$(($(blockdev --getsize64 "$disk" 2>/dev/null || echo 0) / 1048576))
+	dr_unknown="NOTE: whether $disk is large enough could not be found out beforehand"
+	[ "$dr_have" -gt 0 ] || { log "$dr_unknown"; return 0; }
+	dr_root=$(mktemp -d) || die "run: no temporary directory; refusing before touching the disk"
+	dr_try=1 dr_kept='' dr_installed=''
+	while :; do
+		# shellcheck disable=SC2046  # one word per package, as in the install itself
+		dr_out=$(apk --root "$dr_root" --initdb add 2>&1 &&
+			target_apk "$dr_root" --no-cache add --simulate --interactive -- $(target_words) 2>&1 < /dev/null) || dr_out=
+		dr_kept=$(printf '%s\n' "$dr_out" | sed -n 's/^Need to download \(.*\) of packages\.$/\1/p' | mib)
+		dr_installed=$(printf '%s\n' "$dr_out" | sed -n 's/^After this operation, \(.*\) of additional disk space will be used\.$/\1/p' | mib)
+		if [ -n "$dr_kept" ] && [ -n "$dr_installed" ] || [ "$dr_try" -ge 3 ]; then break; fi
+		dr_try=$((dr_try + 1))
+		sleep 2
+	done
+	rm -rf "$dr_root"
+	if [ -z "$dr_kept" ] || [ -z "$dr_installed" ]; then log "$dr_unknown"; return 0; fi
+	case " $(target_words | tr '\n' ' ' | sed 's/ linux-firmware-none[^ ]*//g') " in
+		*" linux-firmware"* | *-ucode*) dr_work=$FIRMWARE_WORK_ROOM ;;
+		*) dr_work=$WORK_ROOM ;;
+	esac
+	dr_need=$((LAYOUT_ROOM + (dr_installed + dr_kept + dr_work) * 106 / 100))
+	[ "$dr_have" -ge "$dr_need" ] ||
+		die "run: $disk has $dr_have MiB, and this system needs a disk of $dr_need MiB at least (its packages take $dr_installed MiB, their files, kept for rang rollback, $dr_kept MiB); refusing before touching the disk"
+}
 
 # --- from the /etc repository of another machine (T11.19, D11.10) ---
 # What reads the repository and writes /etc is `rang rebuild`; here is what goes around it.
@@ -786,7 +849,7 @@ from_look() {
 from_apk() {
 	fa_in=$1
 	shift
-	apk --root "$fa_in" --keys-dir "$from_root/out/keys" --repositories-file "$from_root/out/repositories" --no-cache "$@"
+	apk --root "$fa_in" --keys-dir "$from_root/out/keys" --repositories-file "$from_root/out/repositories" "$@"
 }
 
 # from_needs: what there is to say before the question. $from_base: what the installer itself needs.
@@ -819,7 +882,7 @@ from_pick() {
 	apk --root "$from_root/try" --initdb add >/dev/null
 	fp=1
 	while :; do
-		from_apk "$from_root/try" list --available > "$o/there" 2> "$o/said" || :
+		from_apk "$from_root/try" --no-cache list --available > "$o/there" 2> "$o/said" || :
 		gone=
 		[ "$from_packages" = newest ] || gone=$(awk 'NR == FNR { have[$1]; next } !($2 in have) { print $2 }' "$o/there" "$o/locked")
 		if ! grep -q WARNING "$o/said" || [ "$fp" -ge 3 ]; then break; fi
@@ -835,7 +898,7 @@ from_pick() {
 	[ "$from_packages" != newest ] || from_list=$(cat "$o/world")
 	from_list="$from_list $from_base $from_more"
 	# shellcheck disable=SC2086
-	fp_out=$(from_apk "$from_root/try" add --simulate -- $from_list 2>&1) || {
+	fp_out=$(from_apk "$from_root/try" --no-cache add --simulate -- $from_list 2>&1) || {
 		printf '%s\n' "$fp_out" >&2
 		die "run: the packages of the repository cannot be installed; refusing before touching the disk"
 	}
@@ -980,6 +1043,28 @@ write_etc_gitignore() {
 # added here by hand; "rang diff" reports it until then.
 /cryptsetup-keys.d/
 GITIGNORE
+}
+
+# keep_empty_packages (T05.12): a package that holds no file is installed from the index
+# alone, and apk downloads nothing: these few are fetched for the cache by themselves, under
+# the names apk gives its files there. Then the link that makes apk keep what it downloads on
+# the installed system, whoever runs it; the indexes of this run are not left behind.
+# Without these packages the system is whole, and `rang generations` says what is missing:
+# no reason to end an install.
+keep_empty_packages() {
+	db=$target/lib/apk/db/installed
+	[ -f "$db" ] || db=$target/usr/lib/apk/db/installed
+	empty=$(awk -F: '
+		/^P:/ { name = $2 } /^V:/ { version = $2 } /^I:/ { size = $2 }
+		/^$/ { if (name != "" && size + 0 == 0) print name "=" version; name = ""; size = 0 }' "$db")
+	if [ -n "$empty" ]; then
+		# shellcheck disable=SC2016,SC2086  # the specification is apk's; one word per package
+		target_apk "$target" --quiet --cache-dir "$target$APK_CACHE" \
+			fetch --pkgname-spec '${name}-${version}.${hash:8}.apk' --output "$target$APK_CACHE" $empty ||
+			log "WARNING: not kept for a later rang rollback without a network:" $empty
+	fi
+	rm -f "$target$APK_CACHE"/APKINDEX.*
+	ln -sfn "$APK_CACHE" "$target/etc/apk/cache"
 }
 
 # seed_etc_git: makes the target's /etc a git repository with exactly one commit, whose
@@ -1935,6 +2020,11 @@ cmd_run() {
 		die "run: $target is already a mount point; refusing before touching the disk"
 	fi
 
+	# A disk that may not be erased at all is refused with that reason, before anything else is
+	# said about it, its size above all (disk_room). os-data-init knows; its last line says why.
+	fault=$(/usr/libexec/os/os-data-init --check "$disk" 2>&1) ||
+		die "run: $(printf '%s\n' "$fault" | sed '$!d; s/^os-data-init: //; s/^refusing: //'); refusing before touching the disk"
+
 	mirror_branch
 
 	if [ -n "$background" ]; then
@@ -1990,8 +2080,8 @@ run_end() {
 # well both are this run's from then on; if it fails it has released them itself (its header
 # says so), and there is nothing to record here. A signal that comes meanwhile is acted on
 # after the record is made.
-# os-data-init does its own refusals (in use, boot medium): that is this run's "targeting
-# the boot medium refuses" behaviour, not duplicated here.
+# os-data-init does its own refusals (in use, boot medium) here once more; cmd_run has asked
+# for them before (--check). They are not duplicated in this file.
 lay_out() {
 	lo_sig=
 	trap 'lo_sig=130' INT
@@ -2307,6 +2397,7 @@ run_install() {
 		if [ -n "$desktop_packages" ]; then log "with the desktop"; else log "without the desktop: a text session"; fi
 		picks_available
 	fi
+	disk_room
 
 	# Keep only the old ESP's identity, before lay_out erases it. No NVRAM
 	# change is made until the new disk is installed and verified.
@@ -2323,17 +2414,19 @@ run_install() {
 	log "installing packages into $target (apk --root)"
 	i=0
 	# Deliberately unquoted: one word (package name) per apk argument, never a single glob-able
-	# path. The same words picks_available has asked for.
-	# shellcheck disable=SC2046,SC2086
-	until if [ -n "$from_repo" ]; then from_apk "$target" --initdb add -- $from_list; else apk --root "$target" --initdb --keys-dir /etc/apk/keys --no-cache \
-		-X "$MIRROR/$BRANCH/main" -X "$MIRROR/$BRANCH/community" \
-		add $(package_set); fi
+	# path. The same words picks_available or from_pick, and disk_room, have asked for.
+	# The packages stay in the new system's cache: they are what `rang rollback` goes back to
+	# without a network (T05.12).
+	mkdir -p "$target$APK_CACHE"
+	# shellcheck disable=SC2046
+	until target_apk "$target" --initdb --cache-packages --cache-dir "$target$APK_CACHE" add -- $(target_words)
 	do
 		i=$((i + 1))
 		[ "$i" -ge 3 ] && die "apk add into $target failed after $i tries"
 		log "apk add into $target failed, retrying (F13: transient mirror DNS)"
 		sleep 2
 	done
+	keep_empty_packages
 
 	rootuuid=$(uuid_of "/dev/mapper/$INSTALL_MAP")
 	espuuid=$(uuid_of "$esp")

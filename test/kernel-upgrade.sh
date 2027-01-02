@@ -244,9 +244,8 @@ since() { cut -d' ' -f22 "/proc/$(pidof "$1" | awk '{ print $NF }')/stat"; }
 if [ "$(since os-netstate)" -le "$(since greetd)" ]; then echo "FIRST-ORDER: os-netstate, greetd"; else echo "FIRST-ORDER: greetd, os-netstate"; fi
 echo "FIRST-OLD-INITRAMFS: $(ls /boot/initramfs* 2>/dev/null | wc -l)"
 
-# The other version: its repository, and the world file asks for it. Packages are kept, so
-# that each kernel is downloaded once. Recorded by hand; what follows is not.
-mkdir -p /var/cache/apk && ln -s /var/cache/apk /etc/apk/cache
+# The other version: its repository, and the world file asks for it. Recorded by hand; what
+# follows is not.
 echo "$older_repo" >> /etc/apk/repositories
 apk update >/dev/null 2>&1; echo "UPDATE-RC: $?"
 here=$(apk list -I linux-lts 2>/dev/null | cut -d' ' -f1)

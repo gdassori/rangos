@@ -175,6 +175,24 @@ try_ STATUS rang update status; try_ AGAIN alone rang update check
     check("then check says up to date (0)", rc(out, "AGAIN") == "0" and "up to date" in said(out, "AGAIN"), out)
 
 
+def rollback_check(m, command, what):
+    """test/rollback-check, in the guest, does the work and the checks; here only: did it end well."""
+    out = m.run(f"wget -q -O /tmp/check http://{HOST}/tools/rollback-check && chmod 755 /tmp/check && {command}; echo \"CHECK-RC: $?\"; rm -f /tmp/check", 900)
+    print(out, flush=True)
+    check(f"test/rollback-check ran to its end in the guest, {what}, with every check passing",
+          rc(out, "CHECK") == "0" and "rollback-check: the end, every check passed" in out.split("\n"))
+
+
+def rollback(m):
+    serve("nothing-there", "nothing-there")
+    rollback_check(m, "/tmp/check", "after an update")
+
+
+def survivor(m):
+    serve("main6", "stable4")
+    rollback_check(m, "doas /tmp/check cut", "with an update of which only rang is killed")
+
+
 # All that a package of the test has or changes, and what apk has written down.
 WHOLE = """
 whole() { { state; doas sha256sum /lib/apk/db/installed; find /usr/share/t /etc/t-* -type f | sort | xargs sha256sum; } | sha256sum; }
@@ -296,7 +314,7 @@ def main(q, image):
     m = Machine(q, image)
     try:
         if m.start("the installed disk") and m.login() and setup(m):
-            for part in (looks, tampered, applies, middle, cut, notes, kernel):
+            for part in (looks, tampered, applies, rollback, middle, survivor, cut, notes, kernel):
                 part(m)
             m.vm.send("rang power off\n")
             m.ends("it is turned off", "guest-shutdown")

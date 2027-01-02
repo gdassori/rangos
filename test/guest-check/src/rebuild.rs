@@ -547,6 +547,13 @@ fn names_in(dir: &str, which: impl Fn(&str) -> bool) -> Result<Vec<String>, Stri
     Ok(all.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| which(n)).collect())
 }
 
+/// The packages of a lock whose file is not among those of apk's cache. Such a file has the name and
+/// the version of the package, then a part of its checksum.
+fn not_kept(lock: &str, files: &[String]) -> Vec<String> {
+    let packages = lock.lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split(' ').next()).map(|p| p.replacen('=', "-", 1));
+    packages.filter(|p| !files.iter().any(|f| f.strip_prefix(p.as_str()).is_some_and(|rest| rest.starts_with('.') && rest.ends_with(".apk")))).collect()
+}
+
 /// The opened new machine against the old one; `more`: what it has besides.
 fn the_same(report: &mut Report, said: &str, more: &[&str]) -> Result<(), String> {
     let (old, new) = (entries(Path::new(OLD_ETC))?, entries(Path::new(&format!("{ROOT}/etc")))?);
@@ -560,6 +567,9 @@ fn the_same(report: &mut Report, said: &str, more: &[&str]) -> Result<(), String
     }
     let want = Differ { changed, added: set(more), removed: BTreeSet::new() };
     report.check("Done-check: the same /etc, file by file with modes and owners, but for what is this machine's own", found == want, &format!("{found:?}\nexpected: {want:?}"));
+    let (text, kept) = (read(format!("{ROOT}/etc/{lock}"))?, names_in(&format!("{ROOT}/var/cache/apk"), |_| true)?);
+    let missing = not_kept(&text, &kept);
+    report.check("T05.12: the file of every package is kept for a rang rollback without a network", text.lines().count() > 100 && missing.is_empty(), &missing.join("\n"));
     Ok(())
 }
 
@@ -789,6 +799,12 @@ mod tests {
     fn the_uuids_of_fstab_and_of_blkid() {
         assert_eq!(uuids("UUID=aa / ext4 rw 0 1\nUUID=B-1 /boot/efi vfat\ntmpfs /tmp tmpfs\n"), ["aa", "B-1"]);
         assert_eq!(found_uuids("/dev/vda1: LABEL=\"x\" UUID=\"B-1\" TYPE=\"vfat\" PARTUUID=\"no\"\n/dev/x: UUID=\"aa\"\n"), set(&["B-1", "aa"]));
+    }
+
+    #[test]
+    fn a_package_is_kept_by_its_name_and_version() {
+        let files = ["git-2.55.0-r0.0a1b2c3d.apk", "git-daemon-2.55.0-r0.0a1b2c3d.apk", "jq-1.8.1-r0.apk.part"].map(String::from);
+        assert_eq!(not_kept("# world: git jq\ngit=2.55.0-r0 Q1x=\njq=1.8.1-r0 Q1y=\ngit-daemon=2.55.0-r1 Q1z=\n", &files), ["jq-1.8.1-r0", "git-daemon-2.55.0-r1"]);
     }
 
     #[test]
