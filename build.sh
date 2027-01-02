@@ -698,6 +698,32 @@ cli_tests() {
   echo "built out/test/cli-tests"
 }
 
+# crate_licences: write $OUT/crate-licences.txt, the licence texts of the crates linked into the
+# programs of this variant (F183, D01.7), from the sources that cli and views have just been built
+# from: the same packages and features, so the same crates.
+crate_licences() {
+  if [ "${BUILD_VERIFY:-}" = root ]; then
+    cp "${OUT%/.verify}/crate-licences.txt" "$OUT/crate-licences.txt" || die "the first build has no crate-licences.txt"
+    return 0
+  fi
+  rm -f "$OUT/crate-licences.txt"
+  licences_target=$(rustc -vV | sed -n 's/^host: //p')
+  # tree <workspace> <arguments>...: the crates of crates.io that end up in a program.
+  tree() {
+    (cd "$1" && shift && cargo tree --locked --offline --target "$licences_target" --edges normal,no-proc-macro \
+      --prefix none --format '{p}|{l}|{r}' "$@")
+  }
+  tree cli > "$OUT/.crates" || die "cannot list the crates of cli"
+  if [ "$VARIANT" = desktop ]; then
+    tree views -p vw -p launcher --features launcher/surface >> "$OUT/.crates" && tree views -p vw-gui >> "$OUT/.crates"
+  else
+    tree views -p vw -p launcher >> "$OUT/.crates"
+  fi || die "cannot list the crates of views"
+  /tmp/licences crates "${CARGO_HOME:-$HOME/.cargo}/registry/src" "$OUT/crate-licences.txt" < "$OUT/.crates" \
+    || die "cannot write the licences of the crates"
+  rm -f "$OUT/.crates"
+}
+
 # os-verify: run the unit tests, then build the static musl os-verify (T09.1). It is the same
 # binary for every variant, so it always goes to out/bin/os-verify, whatever VARIANT is.
 # os-verify is not in the image: nothing there uses it (the USB writer needs only minisign,
@@ -786,7 +812,7 @@ net_pack() {
   for f in $(lock_files "$NET_PACK_LOCK"); do
     tar -xzf "$f" -C "$fwd" lib/firmware || die "cannot unpack $f"
     tar -xzOf "$f" .PKGINFO > "$fwd/info" || die "$f does not say what it is"
-    awk 'BEGIN { split("pkgname P pkgver V arch A pkgdesc T url U license L origin o", w, " "); for (i = 1; i in w; i += 2) k[w[i]] = w[i + 1] }
+    awk 'BEGIN { split("pkgname P pkgver V arch A pkgdesc T url U license L origin o commit c", w, " "); for (i = 1; i in w; i += 2) k[w[i]] = w[i + 1] }
       $2 == "=" && $1 in k { print k[$1] ":" substr($0, length($1) + 4) } END { print "" }' "$fwd/info" >> "$fwd/installed"
   done
   mv "$fwd/installed" "$OUT/net-pack.installed" || die "the network pack is made from no package"
@@ -927,7 +953,7 @@ rootfs() {
   stub=$PRODUCT_ID-initramfs-stub
   # The initramfs of an earlier build does not outlive the start of this one: if this one
   # stops, `efi` must not find it and take it for the result.
-  rm -f "$OUT/initrd.img" "$OUT/net-pack.img" "$OUT/net-pack.installed"
+  rm -f "$OUT/initrd.img" "$OUT/net-pack.img" "$OUT/net-pack.installed" "$OUT/$PRODUCT_ID.sources.txt"
 
   # The lock decides what is installed (D02.6, D09.9): its .apk files, each with the
   # lock's SHA-256 and a signature of a pinned Alpine key, and nothing else. A version the
@@ -1140,6 +1166,11 @@ rootfs() {
   if [ "$VARIANT" = desktop ]; then
     install -m 755 "$OUT/bin/vw-gui" "$OUT/rootfs/usr/bin/vw-gui" || return 1
   fi
+  # The licences of the crates in these programs (F183): the installer copies them with the programs.
+  rustc --edition 2021 scripts/licences.rs -o /tmp/licences || return 1
+  crate_licences
+  install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/licenses" || return 1
+  install -m 644 "$OUT/crate-licences.txt" "$OUT/rootfs/usr/share/$PRODUCT_ID/licenses/crates.txt" || return 1
   # The views of the product (D07.8): `vw run <name>` and the launcher find them there.
   install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/views" || return 1
   install -m 644 views/examples/*.view "$OUT/rootfs/usr/share/$PRODUCT_ID/views/" || return 1
@@ -1189,6 +1220,11 @@ rootfs() {
   printf '%s\n' "$HOSTNAME" > "$OUT/rootfs/etc/hostname"
   cp "$OUT/os-release" "$OUT/rootfs/etc/os-release"
   login_text "$OUT/rootfs/etc" || return 1
+  # Where the source of the packages is (F183, D01.7), for next to the ISO. It stops the build if
+  # a package has no licence field.
+  if has_net_pack; then set -- "$OUT/net-pack.installed"; else set --; fi
+  /tmp/licences sources "$OUT/rootfs" /lib/apk/db/installed "$OUT/local.lock" "$OUT/$PRODUCT_ID.sources.txt" "$@" \
+    || die "cannot write where the source of the packages is"
   ln -sf /bin/busybox "$OUT/rootfs/sbin/init" 2>/dev/null || true
   chmod 755 "$OUT/rootfs/init"
   # OpenRC: the services of each runlevel come from the recipe (per variant, D03.1).
@@ -1308,7 +1344,7 @@ verify_root() {
 # it is not there; one left by an older tree is rebuilt with `./build.sh all`) and a second
 # one made from scratch in out/.verify/. Prints `UKI identical` and the SHA-256 and exits
 # 0, or names the first section of the UKI that differs, lists what differs in the root
-# filesystems behind it, and exits 1 (scripts/uki-diff). The ISO and the SBOM of the two
+# filesystems behind it, and exits 1 (scripts/uki-diff). The ISO, the SBOM and sources.txt of the two
 # builds are compared as well and reported, but they are not part of the verdict.
 verify() {
   uki=$OUT/$PRODUCT_ID.efi; second=$OUT/.verify
@@ -1327,7 +1363,7 @@ verify() {
     echo "verify: if $uki was built from an older tree, rebuild it (./build.sh all) and verify again"
   fi
   if [ "$rc" -eq 0 ]; then
-    for f in "$PRODUCT_ID.iso" "$PRODUCT_ID.cdx.json"; do
+    for f in "$PRODUCT_ID.iso" "$PRODUCT_ID.cdx.json" "$PRODUCT_ID.sources.txt"; do
       [ -f "$OUT/$f" ] && [ -f "$second/$f" ] || { echo "verify: $f not compared (not in both builds)"; continue; }
       if cmp -s "$OUT/$f" "$second/$f"; then
         echo "verify: $f identical too (sha256 $(sha256sum < "$OUT/$f" | cut -d' ' -f1))"

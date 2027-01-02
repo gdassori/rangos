@@ -20,7 +20,7 @@ const TARGET: &str = "THIRD_PARTY.md";
 
 /// Packages of the build container that leave something of themselves in the images. They are not
 /// in the package database of an image: the check takes their row from the file as it is.
-const BUILT_IN: [(&str, &str); 5] = [
+pub const BUILT_IN: [(&str, &str); 5] = [
     ("systemd-efistub", "the EFI stub at the start of the boot file"),
     ("rust", "the Rust standard library, in each of our programs"),
     ("musl-dev", "the C library, in each of our programs"),

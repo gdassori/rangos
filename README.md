@@ -64,7 +64,9 @@ package with its licence and the SHA-256 of its `.apk`, those the network pack o
 made from, and the crates of `cli/` and `views/`.
 The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when the caller
 sets it.
-It describes the image as built: packages installed on a machine afterwards are not in it.
+The build also writes `out/rangos.sources.txt`: where the source of each Alpine package is. The
+licence texts of the crates are in the image, in `/usr/share/rangos/licenses/crates.txt`.
+The SBOM describes the image as built: packages installed on a machine afterwards are not in it.
 
 `rang audit` on a running system lists the installed packages that are below a version with
 security fixes, according to the Alpine security database of the installed branch: the package,
@@ -85,7 +87,7 @@ lists them in `VARIANTS` and says what each one changes: kernel, packages, servi
 | `desktop` | laptops with a Wayland session: `core-hw` plus the session packages | `linux-lts` |
 
 ```sh
-VARIANT=core-hw ./build.sh all    # out/core-hw/rangos.efi, .iso and .cdx.json (SBOM)
+VARIANT=core-hw ./build.sh all    # out/core-hw/rangos.efi, .iso, .cdx.json (SBOM) and .sources.txt
 VARIANT=core-hw ./build.sh efi    # out/core-hw/rangos.efi
 VARIANT=core-hw ./build.sh lock   # recipe/core-hw.lock
 VARIANT=core-hw ./build.sh sbom   # out/core-hw/rangos.cdx.json

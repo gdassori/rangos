@@ -47,6 +47,7 @@ class RebuildTest(unittest.TestCase):
             path.write_bytes(data)
             self.reference(f"fixture-{variant}-1.2.3.iso", data)
             self.reference(f"fixture-{variant}-1.2.3.cdx.json", b"fixture sbom")
+            self.reference(f"fixture-{variant}-1.2.3.sources.txt", b"fixture sources")
         self.reference("trust.json", b"fixture trust")
         self.reference("trust.json.minisig", b"fixture signature")
         self.reference("usb.sh", b"fixture script")
@@ -186,6 +187,7 @@ class RebuildTest(unittest.TestCase):
         # staging, proof/manifest checks and cleanup execute in this fixture.
         for variant in self.recipe["VARIANTS"]:
             self.output(variant).with_suffix(".cdx.json").write_bytes(b"fixture sbom")
+            self.output(variant).with_suffix(".sources.txt").write_text(f"# fixture 1.2.3 {variant} {self.commit}\n")
         script = self.root / "cli/data/usb.sh"
         script.parent.mkdir(parents=True)
         script.write_text("#!/bin/sh\nROOT_KEY=\n")

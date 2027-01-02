@@ -261,7 +261,7 @@ never asks for root.
   describe *the ISO* (a release's version, its sha256, its `minisig`) if 09/10 want one for the release workflow's own bookkeeping,
   but it is no longer consumed by a per-machine updater.
 - The release of the ISO as built (T11.5, 2026-12-28; `docs/release.md`). The files of 1. are `<id>-<variant>-<version>.iso` and
-  `.cdx.json` (the SBOM) per variant, the trust bundle (`trust.json`, `.minisig`, 09 D09.3), `usb.sh` (D11.2), `SHA256SUMS` and `SHA256SUMS.minisig`.
+  `.cdx.json` (the SBOM) and `.sources.txt` (where the source of the packages is, D01.7) per variant, the trust bundle (`trust.json`, `.minisig`, 09 D09.3), `usb.sh` (D11.2), `SHA256SUMS` and `SHA256SUMS.minisig`.
   - One script, `scripts/release`, makes and checks them; the workflow only says who may do what: `build` (reads), `sign` (reads,
     the environment `release`, the only job with the key), `rebuild` (reads, fresh runner, no key), `publish` (writes, no key).
     `test/release.sh` runs the script in CI. T09.9 rebuilds all ISO variants from the same tag in parallel with `build`,
@@ -283,7 +283,7 @@ never asks for root.
   - Nothing goes to GitHub Pages: the files are on the release, and `gh-pages` belongs to the reports of CI (`vm.yml`).
   - The limit is confirmed: each file under 2 GiB, 1000 files per release, no limit on the total or the traffic (GitHub's
     documentation, "About releases", read on 2026-12-28).
-  - Not there: `sources.txt` and the licence texts (with the owner, T01.1), the separate reproducibility report asset
+  - Not there: the separate reproducibility report asset
     (T09.9 records comparison evidence in the runner's summary), and the `.apk`
     files of the locks (02 D02.6 wants them kept per release: they are needed once the mirror drops a version).
 - Why. `apk`'s own repository format and signature check already solve "serve signed packages, verify them on the client" for the

@@ -1,0 +1,2 @@
+# F183: the licence texts of the crates, sources.txt and the licence field of every package, of each image (no VM; fetches the crates).
+test/licences.sh
