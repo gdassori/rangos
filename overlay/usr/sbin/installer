@@ -1500,6 +1500,27 @@ install_catalog() {
 	chown -R 0:0 "$share/catalog"
 }
 
+# install_licenses (F183, D01.7): the licence texts of the crates in the programs that install_ao
+# copies, from this medium. The same rules.
+install_licenses() {
+	texts=/usr/share/$PRODUCT_ID/licenses/crates.txt
+	[ -s "$texts" ] || die "no $texts on this medium (it is part of the image)"
+	share=$target/usr/share/$PRODUCT_ID
+	if [ ! -d "$share" ]; then
+		mkdir -p "$share" || die "cannot create $share"
+		chown 0:0 "$share"
+		chmod 755 "$share"
+	fi
+	mkdir -p "$share/licenses" || die "cannot create $share/licenses"
+	chown 0:0 "$share/licenses"
+	chmod 755 "$share/licenses"
+	copy=$share/licenses/crates.txt
+	rm -f "$copy"
+	cp "$texts" "$copy" || die "cannot copy $texts to $copy"
+	chown 0:0 "$copy"
+	chmod 644 "$copy"
+}
+
 # install_commands (T05.6, D05.6): what the lookup for a command that is not found
 # (`ao which`) needs on the installed system, copied from this medium: the commands
 # database, /usr/share/<product id>/commands, and the two files that make a shell call the
@@ -1786,6 +1807,7 @@ install_ao() {
 	install_theme
 	install_views
 	install_catalog
+	install_licenses
 
 	printf '%s\n' "$MIRROR/$BRANCH/main" "$MIRROR/$BRANCH/community" > "$target/etc/apk/repositories"
 

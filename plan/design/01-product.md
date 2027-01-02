@@ -163,12 +163,24 @@ Sources read or fetched 2026-12-24. "Take" = what we adopt; "Differ" = what we d
   `/usr/share/licenses/linux-firmware` and in the network pack under `licences/` (D02.4), held by
   `test/firmware-licences.sh`; `commands/ATTRIBUTION` with both its license notices. The SBOM of a
   variant names the license of every package, those of the network pack included.
-- Not there yet, and of no task: the license texts of the other packages and of the crates in the
-  image, planned as `/usr/share/PRODUCT_ID/licenses/` (generated from the apk database at build
-  time), and a build gate that fails if a package has no license field.
-- Source offer (planned, `sources.txt` is not made yet): the image contains GPL software (Linux, busybox). Each release publishes the
-  exact source: recipe, `apk` package versions and a `sources.txt` pointing to Alpine's
-  aports commit; no written offer needed because it is downloadable beside the binary.
+- The crates (F183): `/usr/share/PRODUCT_ID/licenses/crates.txt`, on the medium and, copied by the
+  installer, on the disk, has the license texts of the crates linked into our programs of that
+  variant, with their copyright notices. The build takes them from the sources of the locked
+  versions that it has just compiled (`scripts/licences.rs`), a text that several crates have once.
+  Eleven crates, all of the desktop variant, publish no text: the file names them, with the license
+  they declare and where they are from, under a heading of their own. A new crate without one stops
+  the build until somebody has looked at it. Plain text: the root filesystem is compressed already.
+- `sources.txt` (F183): the image contains GPL software (Linux, busybox). The build writes
+  `PRODUCT_ID.sources.txt` next to the ISO and a release publishes it, one per variant: for each
+  Alpine package of the image and of the network pack, and for those of the build tools that
+  leave a part of themselves in an image, the version, the license field, and Alpine's recipe at the aports commit
+  the package says it was built from. That recipe names the upstream archives. We keep no copy of
+  the source: it is where Alpine and the authors have it.
+- The build stops when a package of an image, of the network pack or of these build tools has no
+  license field (F183). `test/licences.sh` checks all three in CI, in every variant.
+- Not there: the license texts of the Alpine packages other than the firmware, and those of the Rust
+  standard library, musl and libgcc: their packages in the build container have none (`crates.txt`
+  says so).
 - Every source file is to start with an SPDX line (`SPDX-License-Identifier: Apache-2.0`), and a
   CI check (area 10) to fail a file without it; neither is there yet (T01.1). Contributions: DCO (D11.8).
 - Trademark: the name and logo are not covered by Apache-2.0 section 6. A `TRADEMARK.md`

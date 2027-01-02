@@ -114,7 +114,7 @@ git tag -f "$tag" > /dev/null
 # The builds: first as CI left them, test images.
 for v in $VARIANTS; do
 	mkdir -p "$(dir "$v")/kernel"
-	for f in "$PRODUCT_ID.iso" "$PRODUCT_ID.cdx.json" initrd.img kernel/vmlinuz; do cp "$ROOT/$(dir "$v")/$f" "$(dir "$v")/$f"; done
+	for f in "$PRODUCT_ID.iso" "$PRODUCT_ID.cdx.json" "$PRODUCT_ID.sources.txt" initrd.img kernel/vmlinuz; do cp "$ROOT/$(dir "$v")/$f" "$(dir "$v")/$f"; done
 	# The network pack (T02.17) is beside the root filesystem, whose net-pack.conf names it.
 	[ -e "$ROOT/$(dir "$v")/net-pack.img" ] || continue
 	mkdir -p "$(dir "$v")/rootfs/etc/os"
@@ -154,6 +154,8 @@ done
 echo "root filesystems and ISOs of the drill's commit: $(($(date +%s) - start)) s"
 refused "the SBOM of another commit" "cdx.json: it is not of commit $commit" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 for v in $VARIANTS; do sed -i "s/$(built "$v")/$commit/" "$(dir "$v")/$PRODUCT_ID.cdx.json"; done
+refused "the list of sources of another commit" "sources.txt: it is not of commit $commit" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
+for v in $VARIANTS; do sed -i "1s/$(built "$v")/$commit/" "$(dir "$v")/$PRODUCT_ID.sources.txt"; done
 accepted "all independent ISO hashes" rebuild-hashes "$tag" "$tmp/rebuild.proof"
 refused "no independent proof" "independent rebuild proof is missing" sign "$tag" "$key" "$tmp/no" "$tmp/missing.proof"
 sed '$d' "$tmp/rebuild.proof" > "$tmp/incomplete.proof"
@@ -162,9 +164,9 @@ sed '2s/^[0-9a-f]\{64\}/00000000000000000000000000000000000000000000000000000000
 refused "a different independent ISO hash" "independently rebuilt ISO SHA-256 mismatch" sign "$tag" "$key" "$tmp/no" "$tmp/wrong.proof"
 accepted "the release" sign "$tag" "$key" "$tmp/release" "$tmp/rebuild.proof"
 [ -d "$tmp/release" ] || exit 1
-want=$({ for v in $VARIANTS; do for x in iso cdx.json; do echo "$PRODUCT_ID-$v-$PRODUCT_VERSION.$x"; done; done
+want=$({ for v in $VARIANTS; do for x in iso cdx.json sources.txt; do echo "$PRODUCT_ID-$v-$PRODUCT_VERSION.$x"; done; done
 	printf '%s\n' SHA256SUMS SHA256SUMS.minisig trust.json trust.json.minisig usb.sh; } | sort)
-[ "$(ls -A "$tmp/release")" = "$want" ] && ok "it has the ISO and the SBOM of each variant, the trust bundle, usb.sh, the sums and their signature" ||
+[ "$(ls -A "$tmp/release")" = "$want" ] && ok "it has the ISO, the SBOM and the list of sources of each variant, the trust bundle, usb.sh, the sums and their signature" ||
 	{ bad "the files of the release:"; ls -lA "$tmp/release"; }
 (cd "$tmp/release" && sha256sum --quiet -c SHA256SUMS) && [ "$(wc -l < "$tmp/release/SHA256SUMS")" -eq "$(($(printf '%s\n' "$want" | wc -l) - 2))" ] &&
 	ok "sha256sum -c SHA256SUMS: every file but the two of the signature" || bad "sha256sum -c SHA256SUMS"

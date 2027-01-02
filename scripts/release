@@ -14,14 +14,14 @@ check: is this checkout what <tag> names? A clean tree, `v` and the recipe's ver
     the root (D09.3), and minisign.pub, a key that bundle lists, not expired or revoked?
 rebuild-hashes: check, then write the identity and SHA-256 of every rebuilt ISO to a proof
     file. Run on a fresh runner without signing secrets.
-sign: check, then for each variant of the recipe the ISO and the SBOM that `./build.sh all`
-    left in out/. What an ISO boots must be a release image (the recipe's command line and
+sign: check, then for each variant of the recipe the ISO, the SBOM and the list of sources that
+    `./build.sh all` left in out/. What an ISO boots must be a release image (the recipe's command line and
     nothing more, so no os.test=1) of this version, variant, channel and commit: the UKI says
     so, and the root filesystem in it too, for one can be older than the other. Refuses
     a missing, incomplete, wrong-tag or mismatched independent rebuild proof before
     invoking minisign to sign the manifest. Writes
     <new directory>, whole or not at all:
-      <id>-<variant>-<version>.iso, .cdx.json   for each variant
+      <id>-<variant>-<version>.iso, .cdx.json, .sources.txt   for each variant
       trust.json, trust.json.minisig            the trust bundle
       usb.sh                                    what writes an ISO to a USB stick (cli/data/usb.sh,
                                                 T11.7), with the root key in it
@@ -232,6 +232,11 @@ def check_sbom(path, variant, r, commit):
         need({"name": f"{r['PRODUCT_ID']}:{name}", "value": wanted} in about["properties"], f"it is not of {what}")
 
 
+def check_sources(path, variant, r, commit):
+    with open(path, encoding="utf-8") as f:
+        need(f.readline() == f"# {r['PRODUCT_ID']} {r['PRODUCT_VERSION']} {variant} {commit}\n", f"it is not of commit {commit}, {variant}")
+
+
 def verified_manifest(directory, tools):
     for name in (SUMS, SUMS + ".minisig"):
         path = os.path.join(directory, name)
@@ -316,7 +321,7 @@ def compare_isos(r, commit, comment, sums, out):
     """Compare all independently rebuilt ISOs to authenticated manifest metadata."""
     need(comment == release_identity(r, commit), "signed manifest is not of this product, version, channel and commit")
     names = {v: f"{r['PRODUCT_ID']}-{v}-{r['PRODUCT_VERSION']}" for v in r["VARIANTS"]}
-    expected = {f"{name}.{kind}" for name in names.values() for kind in ("iso", "cdx.json")}
+    expected = {f"{name}.{kind}" for name in names.values() for kind in ("iso", "cdx.json", "sources.txt")}
     expected.update(("trust.json", "trust.json.minisig", "usb.sh"))
     need(set(sums) == expected, "signed manifest does not name exactly the release files of all variants")
     match_rebuild(r, rebuilt_iso_hashes(r, out), sums)
@@ -338,7 +343,7 @@ def sign(r, tag, key, directory, proof, tools):
     for variant in r["VARIANTS"]:
         out = os.path.join(ROOT, "out", "" if variant == r["VARIANT"] else variant, r["PRODUCT_ID"])
         name = f"{r['PRODUCT_ID']}-{variant}-{r['PRODUCT_VERSION']}"
-        for kind in ("iso", "cdx.json"):
+        for kind in ("iso", "cdx.json", "sources.txt"):
             files[f"{name}.{kind}"] = f"{out}.{kind}"
 
     stage = tempfile.mkdtemp(dir=os.path.dirname(os.path.realpath(directory)), prefix=".release.")
@@ -358,7 +363,8 @@ def sign(r, tag, key, directory, proof, tools):
         for variant in r["VARIANTS"]:
             name = f"{r['PRODUCT_ID']}-{variant}-{r['PRODUCT_VERSION']}"
             for kind, checked in (("iso", lambda p: check_iso(p, variant, r, epoch, commit, tools)),
-                                  ("cdx.json", lambda p: check_sbom(p, variant, r, commit))):
+                                  ("cdx.json", lambda p: check_sbom(p, variant, r, commit)),
+                                  ("sources.txt", lambda p: check_sources(p, variant, r, commit))):
                 try:
                     checked(os.path.join(stage, f"{name}.{kind}"))
                 except (Refused, LookupError, ValueError, struct.error) as error:

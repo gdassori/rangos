@@ -47,6 +47,8 @@ jobs:
             out/*/*.iso
             out/*.cdx.json
             out/*/*.cdx.json
+            out/*.sources.txt
+            out/*/*.sources.txt
           if-no-files-found: error
           compression-level: 0 # compressed already
 
