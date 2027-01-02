@@ -18,7 +18,8 @@
 #     hangs, the installer says that the time was over;
 #   - the installer's wizard lists the networks and joins the selected one (WPA3), also after a
 #     mistyped passphrase;
-#   - what the installer carries over to the disk is enough to join by itself at a first start;
+#   - what the installer carries over to the disk is enough to join by itself at a first start,
+#     also when iwd is slow to start (F126);
 #   - the passphrase, a random one, is on no command line and in no log.
 # hostapd, dnsmasq and iw (test/wifi.lock) and the modules the image does not have, from the
 # package of its own kernel, come on a second disk; the image is the one that ships. It has no
@@ -93,13 +94,7 @@ if [ "${1:-}" = guest ]; then
 	# kernel may give radio 1 the name wlan0 in the moment between iwd's deleting that of radio 0
 	# and making it anew; iwd then fails and leaves radio 0 without an interface (F122, D03.5).
 	wifi_stop() { rc-service -q networkmanager stop; rc-service -q iwd stop; }
-	# NetworkManager never sees an iwd that is not on the bus yet when it asks (D03.5).
-	wifi_start() {
-		rc-service -q iwd start
-		within 30 eval 'dbus-send --system --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.NameHasOwner string:net.connman.iwd | grep -q true' ||
-			echo "iwd is not on the bus"
-		rc-service -q networkmanager start
-	}
+	wifi_start() { rc-service -q iwd start; rc-service -q networkmanager start; }
 	wifi_stop
 	cp -R modules/* "/lib/modules/$(uname -r)/" && depmod -a && modprobe mac80211_hwsim radios=2
 	mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
@@ -272,8 +267,25 @@ if [ "${1:-}" = guest ]; then
 	rm -f /etc/NetworkManager/system-connections/*.nmconnection /var/lib/iwd/*.psk /var/lib/NetworkManager/timestamps
 	cp -p disk/etc/NetworkManager/system-connections/* /etc/NetworkManager/system-connections/
 	cp -p disk/var/lib/iwd/* /var/lib/iwd/
+	# As at a boot, the driver's interface is there: iwd's own went with iwd, and without one
+	# NetworkManager would not ask for iwd.
+	kit iw phy phy0 interface add wlan0 type managed
+	# iwd is slow: NetworkManager asks for it once, so its service has to wait (F126). It comes 2 s
+	# late, and if NetworkManager runs by then, only after that has asked in vain: a slow machine
+	# would hide it otherwise.
+	mkdir /usr/libexec/late && mv /usr/libexec/iwd /usr/libexec/late/
+	cat > /usr/libexec/iwd <<'LATE'
+#!/bin/sh
+sleep 2
+n=60
+while [ $n -gt 0 ] && pidof NetworkManager >/dev/null && ! logread | grep -q "failed to acquire IWD"; do
+	n=$((n - 1)); sleep 0.5
+done
+exec /usr/libexec/late/iwd "$@"
+LATE
+	chmod 755 /usr/libexec/iwd
 	wifi_start
-	check "with these files alone it joins by itself" within 120 joined "$net3" 2
+	check "with these files alone it joins by itself, though iwd comes 2 s late" within 120 joined "$net3" 2
 
 	echo "== the passphrase"
 	check "the command lines were looked through, and none has it" [ "$(wc -l < looked)" -gt 20 -a ! -e on-argv ]
