@@ -3992,7 +3992,7 @@ mod tests {
             TEST_REPO.with(|r| *r.borrow_mut() = Some(root.clone()));
             let repo = Repo { dir, root, test };
             if git_out(&["init", "-q", "-b", "main"]).is_err() {
-                tell(test, "SKIPPED, no git to make a scratch repository with");
+                crate::skipped(test, "no git to make a scratch repository with");
                 return None;
             }
             git_out(&["config", "user.name", "test"]).unwrap();

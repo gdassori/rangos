@@ -655,9 +655,8 @@ mod tests {
     fn forbidden(e: &io::Error) -> bool {
         e.kind() == io::ErrorKind::PermissionDenied && std::env::var_os("CI").is_none()
     }
-    /// Not with eprintln!, which cargo shows only for a test that fails.
     fn skipped(test: &str, e: &io::Error) {
-        let _ = writeln!(io::stderr(), "SKIPPED {test}: the kernel's interfaces cannot be asked for here: {e}");
+        crate::skipped(test, &format!("the kernel's interfaces cannot be asked for here: {e}"));
     }
     fn text(s: &str) -> Answer {
         Answer::Text(s.into())

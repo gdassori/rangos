@@ -670,6 +670,14 @@ pub fn man_page(table: &Table) -> String {
     s
 }
 
+/// A test that cannot be made where it runs says so, past cargo, which shows only what a failed
+/// test prints. Where every test has to run (`NO_SKIP`, test/cli-tests.sh) it fails (finding F79).
+#[cfg(test)]
+pub(crate) fn skipped(test: &str, why: &str) {
+    assert!(std::env::var_os("NO_SKIP").is_none(), "{test} cannot run here: {why}");
+    let _ = writeln!(std::io::stderr(), "SKIPPED {test}: {why}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

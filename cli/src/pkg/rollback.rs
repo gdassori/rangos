@@ -1426,7 +1426,7 @@ mod tests {
         TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.0.clone()));
         TEST_REPO.with(|r| *r.borrow_mut() = Some(etc.clone()));
         if git_out(&["init", "-q", "-b", "main"]).is_err() {
-            let _ = writeln!(std::io::stderr(), "rollback test: SKIPPED, no git to make a scratch repository with");
+            crate::skipped(name, "no git to make a scratch repository with");
             return None;
         }
         std::fs::write(etc.join("motd"), "x\n").unwrap();
@@ -1602,7 +1602,7 @@ mod tests {
         std::fs::create_dir_all(&etc).unwrap();
         TEST_REPO.with(|r| *r.borrow_mut() = Some(etc.clone()));
         if git_out(&["init", "-q", "-b", "main"]).is_err() {
-            let _ = writeln!(std::io::stderr(), "rollback test: SKIPPED, no git to make a scratch repository with");
+            crate::skipped("only_its_own_commit_ends_a_rollback", "no git to make a scratch repository with");
             return;
         }
         git_out(&["config", "user.name", "test"]).unwrap();
@@ -1725,7 +1725,7 @@ mod tests {
         std::fs::create_dir_all(etc.join("apk")).unwrap();
         TEST_REPO.with(|r| *r.borrow_mut() = Some(etc.clone()));
         if git_out(&["init", "-q", "-b", "main"]).is_err() {
-            let _ = writeln!(std::io::stderr(), "rollback test: SKIPPED, no git to make a scratch repository with");
+            crate::skipped("the_generations_of_a_repository", "no git to make a scratch repository with");
             return;
         }
         git_out(&["config", "user.name", "test"]).unwrap();
