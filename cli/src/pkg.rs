@@ -1145,7 +1145,7 @@ pub(crate) fn git() -> Command {
 #[cfg(test)]
 thread_local! {
     /// A scratch repository that stands in for `/etc` in a unit test of this thread.
-    static TEST_REPO: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    pub(crate) static TEST_REPO: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
@@ -1175,7 +1175,7 @@ fn repo_dir() -> PathBuf {
 }
 
 /// Runs git, feeding `input` to it; its stdout if it succeeded, its stderr as the error.
-fn git_io(args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
+pub(crate) fn git_io(args: &[&str], input: &[u8]) -> Result<Vec<u8>, String> {
     git_index_io(None, args, input)
 }
 

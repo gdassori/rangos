@@ -48,6 +48,7 @@ pub mod power;
 pub mod privd;
 pub mod privcmd;
 pub mod privtty;
+mod rebuild;
 mod remote;
 pub mod repair;
 mod sandbox;
@@ -112,7 +113,7 @@ pub const RANG: Table = Table {
         Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
         Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6", run: None },
         Verb { name: "update", group: "system", summary: "check for signed updates, apply them, say if a restart is due", task: "T11.17", run: Some(pkg::update::run) },
-        Verb { name: "rebuild", group: "system", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13", run: None },
+        Verb { name: "rebuild", group: "system", summary: "install a machine from the /etc repository of another one", task: "T11.19", run: Some(rebuild::run) },
         Verb { name: "apply", group: "software", summary: "make the installed packages match /etc/apk/world", task: "T05.11", run: Some(pkg::run_apply_user) },
         Verb { name: "diff", group: "software", summary: "where the system differs from its record: /etc, packages, files", task: "T05.13", run: Some(diff::run) },
         Verb { name: "generations", group: "software", summary: "the recorded states of the system and their package changes", task: "T05.12", run: Some(|args, out, err| pkg::rollback::run_user("generations", args, out, err)) },
@@ -644,6 +645,7 @@ pub fn man_page(table: &Table) -> String {
         s += netlogin::MAN;
         s += vault::MAN;
         s += remote::MAN;
+        s += rebuild::MAN;
         s += usb::MAN;
     }
     s += ".SH JSON\n";
@@ -934,6 +936,7 @@ mod tests {
                     ("rang", "priv") => privcmd::HELP.to_string(),
                     ("rang", "vault") => vault::HELP.to_string(),
                     ("rang", "remote") => remote::HELP.to_string(),
+                    ("rang", "rebuild") => rebuild::HELP.to_string(),
                     ("rang", "usb") => own_help(usb::run),
                     ("rang", "box") => boxes::USAGE.to_string(),
                     ("ao", "--sandbox") => sandbox::USAGE.to_string(),

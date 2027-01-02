@@ -402,6 +402,88 @@ never asks for root.
 - The legal text (privacy notice) on the site lists: what, why, retention, deletion, the operator,
   a contact alias; reviewed before the first public release.
 
+### D11.10 A machine from the `/etc` repository of another one (T11.19, X22)
+- Decided 2026-12-28. `installer run --from <bundle | directory | https address>`; on the medium `rang rebuild`
+  is the same command, on an installed system it only says where it runs. The installer goes its usual way;
+  what differs is the source of the packages' names, and that at the point where `/etc` becomes a repository
+  the one that came is laid over it instead. Reading the repository and writing `/etc` is in
+  `cli/src/rebuild.rs`, what goes around it in `overlay/usr/sbin/installer` (`from_*`), the options in its header.
+- **Git is not on the medium.** It is installed with `apk --root` into a directory in memory (20 MiB) with
+  `rang`, and `rang rebuild look` runs there in a chroot. Rejected: git in the image (the UKI has its limit, and
+  nothing else needs it), and installing it into the running medium (it would exchange libraries under it).
+  The fetch runs as `nobody`, checks every object, takes `refs/heads/main` (of a bundle without it, `HEAD`: that is
+  what `ao-priv etc-bundle` writes), and only the objects are handed on. No ssh address: there is no ssh and
+  no key on the medium; a bundle on a stick does the same.
+- **How far the repository is trusted: not before the person has said yes, and wholly after.** Whoever can write to it
+  decides who is root on the new machine, by a rule of doas, a service, a script, a key of apk. No check can take
+  that away, so none claims to. In this order, all before the disk is touched:
+  1. What is refused whatever the person says: another kind of entry than a file, a program or a link (submodules; git
+     knows no devices and no setuid), a name with `..`, `.git` or control characters, more than 16 MiB in a file,
+     64 MiB or 20 000 files in all; a link where the installation writes; a directory in place of a file that this
+     machine has of its own, or a file in place of a directory (git would make room for it when the disk is erased already); no `/etc` of this system (its world,
+     lock, accounts, `os-greetd`, `priv.policy`); an account whose password field is not `x`, two accounts with one number; a world that is
+     not the lock's. **A secret in any commit** (the files of X22, a token, a private key: the look of `rang remote
+     push`, D09.17) is refused too, by name: who could read the repository has it already.
+  2. What is shown: address, commit, date, subject; the files changed since the first commit, by the repository's own
+     word; every file, by name, that a fresh installation does not have, and every link that leads elsewhere. Last, where
+     no long list pushes it off the screen: what is new, against a fresh installation, among the accounts that can log
+     in or are root, the members of groups, the rules of doas, the lines of `inittab` and of root's crontab, the numbers
+     containers may use (`subuid`), the services that start, the package sources and keys, and `priv.policy`; and files in
+     directories whose files root runs by themselves (`local.d`, `periodic`, `dispatcher.d` and so on).
+     - Fresh is data: `cli/data/fresh/` has the names of all files of a fresh `/etc` (without the desktop, and without the keys of apk, which are compared by content), its accounts, groups,
+       `inittab` and crontab. `test/rebuild.sh` fails when an installation has more, and says what to add.
+     - Whole lines are compared, and only a line whose first character is `#` is a comment. A group goes by its number, over
+       its line and the own group of each account. What two programs could read in two ways is refused: a name or a number
+       that is there twice, a number with a sign or a leading zero, a link in place of a directory of `/etc` or of a file that
+       the review reads.
+     - What is looked at is what is written: `.git/info/attributes` takes away what a `.gitattributes` says (`ident`, `eol`,
+       filters, `working-tree-encoding`), and `rang rebuild lay` compares each file on the disk with its blob.
+     - **Not compared: what is IN scripts and settings** (`init.d`, `conf.d`, `profile`, `pam.d`, `udev`, `sshd_config` and all
+       others). Before the packages are there nothing says what is usual in them, and each of them can make somebody
+       root. The review says so in the same place, and never that all is as in a fresh installation. After the packages are
+       in, and before the first start, the installer names every file that differs: that list needs nobody's word.
+       Rejected: sums of all fresh files in `rang`, which would be out of date with every update of a package.
+  3. The yes is for that commit: typed at the terminal, or `from_commit` with the whole id. A branch that moved in
+     between is refused. **Before it nothing of the repository is used, only read**: its keys and its sources of packages
+     go to `apk`, which runs as root, after the yes. So a lock that is partly gone from the mirror is named after the
+     yes, and still before the disk is touched.
+- **Packages** are pinned by the checksum in the lock, not only by version, and checked with the keys of the medium
+  and those pinned in `rang` for a vendor. A key only the repository brings is a refusal, with `from_keys = "yes"`
+  as the way on: with it, whoever has its other half can install anything. Alpine's mirror keeps only
+  the newest version of a branch, so a lock is often partly gone after some weeks: then the packages are
+  named and nothing is installed. `from_packages = "newest"` installs the same world in the versions of today,
+  and the output and the commit say that `world.lock` is NOT the same. That is claimed only when the two files are equal,
+  byte by byte. The dated snapshots (T09.14) make the exact install possible for longer once T11.18 publishes them:
+  they are then one more source, and nothing here changes. Firmware this machine needs and the other did not have is
+  added, and said. What the installer itself needs and the other machine had removed is installed and taken out again.
+  Their files stay in apk's cache for `rang rollback`, and a disk without the room for them is refused before it is touched, as in
+  any installation (T05.12). The generations of the other machine are in the history too; those with other packages need the network.
+  Without `efibootmgr` among its packages the firmware gets no entry of its own (T02.7), and the fallback path starts the disk.
+- **This machine's own**: the `local` rules of `cli/data/backup.rules` (one list, for a restore and for this) and the
+  host name, which has to be given. Whether there is a desktop is in its world: the answer `desktop` (T08.22) is refused beside `from`. The serial console is by the answers; keyboard and time zone are the repository's
+  unless given. **The kernel's command line is the one the installer of this medium writes**, whole, as in any installation:
+  nothing of `/etc/kernel/cmdline` in the repository is taken, neither words the other machine had added nor fewer
+  hardening words of an older release (T09.5). The old one stays in the history (`git -C /etc show <commit>:kernel/cmdline`),
+  as do further lines of its `fstab`.
+- **Every other file of `/etc` is as in the repository, also where this medium has a newer one.** An `/etc` from before
+  `sysctl.d/60-hardening.conf` (T09.5) gives a machine without that file; the installer names it under "not in the repository,
+  removed". Rejected: files of the medium on top, which would make it another `/etc` than the one asked for. The same
+  question is open for a machine that is only updated, and has to get one answer for both.
+- **Accounts** keep their numbers: `passwd` and `group` are there before the packages, whose scripts then find them.
+  The repository has no password. The person gives one, for the account the login is for; every other account is
+  locked, root as always. To be typed or brought: that password, the passphrase, Wi-Fi (the medium's is carried over),
+  the vault's key (`rang vault import`), the home (`rang backup`).
+- **git keeps no modes and owners.** A file a package brings keeps those of the package; one that only the
+  repository has is `root`'s with mode 644, and the installer names these, so that the person closes what was closed.
+  A file that the repository's `.gitignore` names is in no commit: it stays as this installation has it, and is named.
+  Rejected: 600 for them all, which breaks what services and programs of the user read, without a word.
+- **The login of a private address** is typed at git's own prompt, or is in a file (`from_login_file`) that a
+  credential helper reads: it is in no argument, environment, log or file of the new disk. It goes to that one server;
+  a redirect is not followed. An address with a login in it is refused and not repeated.
+- The history comes along, with one commit on top for what is this machine's own, so that `rang remote push system`
+  can go on with the same remote.
+- `--background` (the wizard) does not take `--from`: a view for it is not part of T11.19.
+
 ## Interfaces
 - Area 1: telemetry fields and retention (D01.9), channels (D01.8), license files (D01.7). Unaffected.
 - Area 2 (redesigned): media layout (ESP, one UKI, D02.9), no hwpack and no A/B slot write; `installer run` now drives a classic
