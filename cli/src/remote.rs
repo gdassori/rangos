@@ -974,11 +974,13 @@ mod tests {
     use super::*;
     use crate::tokens::tests::made;
 
-    /// The build container has no git: these tests say there that they were skipped, and
-    /// test/remote.sh does the same on an installed disk.
+    /// The build container has no git: these tests say there that they were skipped.
+    /// test/cli-tests.sh runs them, and test/remote.sh does the same on an installed disk.
     fn no_git(test: &str) -> bool {
         let none = Command::new("git").arg("--version").output().is_err();
-        let _ = writeln!(std::io::stderr(), "remote test {test}: {}", if none { "SKIPPED, no git" } else { "ran, with git" });
+        if none {
+            crate::skipped(test, "no git");
+        }
         none
     }
     fn dir(name: &str) -> PathBuf {

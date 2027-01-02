@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper}
+# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|cli-tests|os-verify|guest-check|rollback-check|wallpaper}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
@@ -684,6 +684,20 @@ cli() {
   echo "built $OUT/bin/rang $OUT/bin/ao"
 }
 
+# cli-tests: the unit tests of cli/ as one static musl program, which test/cli-tests.sh runs where
+# git and age are (F79). It goes to out/test, which no image, package or packed artifact is made
+# from, and `all` does not build it. A failed build leaves no earlier program behind.
+cli_tests() {
+  rm -f out/test/cli-tests || return 1
+  install_tools
+  export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
+  (cd cli && cargo test --release --lib --no-run) || return 1
+  mkdir -p out/test || return 1
+  # cargo gives the file a hash in its name; this container has built no other one.
+  install -m 755 "$(find "$CARGO_TARGET_DIR/release" -type f -name 'rangcli-*' -perm -u+x ! -name '*.so')" out/test/cli-tests || return 1
+  echo "built out/test/cli-tests"
+}
+
 # os-verify: run the unit tests, then build the static musl os-verify (T09.1). It is the same
 # binary for every variant, so it always goes to out/bin/os-verify, whatever VARIANT is.
 # os-verify is not in the image: nothing there uses it (the USB writer needs only minisign,
@@ -1325,9 +1339,9 @@ verify() {
   return "$rc"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper}" 2; fi
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|cli-tests|os-verify|guest-check|rollback-check|wallpaper}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper) ;;
+  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|cli-tests|os-verify|guest-check|rollback-check|wallpaper) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
@@ -1381,6 +1395,7 @@ case "$CMD" in
   views) views ;;
   cli) cli ;;
   os-verify) os_verify ;;
+  cli-tests) cli_tests ;;
   guest-check) guest_check ;;
   rollback-check) rollback_check ;;
   wallpaper) wallpaper ;;

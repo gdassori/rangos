@@ -1042,7 +1042,7 @@ mod tests {
         pkg::TEST_REPO.with(|r| *r.borrow_mut() = Some(dir.clone()));
         if pkg::git_out(&["init", "-q", "-b", "main"]).is_err() {
             // The build container has none; test/rebuild.sh makes this check on an installed disk.
-            let _ = writeln!(std::io::stderr(), "rebuild test: SKIPPED, no git to make a scratch repository with");
+            crate::skipped("git_writes_what_was_looked_at", "no git to make a scratch repository with");
             return;
         }
         let git = |args: &[&str]| pkg::git_out(args).unwrap();

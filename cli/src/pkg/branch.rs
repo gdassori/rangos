@@ -239,7 +239,7 @@ mod tests {
             std::fs::create_dir_all(&etc).unwrap();
             TEST_REPO.with(|r| *r.borrow_mut() = Some(etc.clone()));
             if git_out(&["init", "-q", "-b", "main"]).is_err() {
-                let _ = writeln!(std::io::stderr(), "branch test {test}: SKIPPED, no git to make a scratch repository with");
+                crate::skipped(test, "no git to make a scratch repository with");
                 return None;
             }
             let commit = |message: &str| {
