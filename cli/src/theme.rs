@@ -245,9 +245,21 @@ fn fragments(state: &State, colours: &Colours) -> Vec<(&'static str, String)> {
             rgb("card"), rgb("foreground"), rgb("accent"), rgb("accent"), rgb("selected"), rgb("foreground"))),
         ("mako.conf", format!(
             "# Managed by rang theme\nbackground-color={card}\ntext-color={fg}\nborder-color={accent}\nfont=DejaVu Sans {SIZE}\n[urgency=critical]\nborder-color={error}\n")),
-        ("swaylock.conf", format!(
-            "# Managed by rang theme\ncolor={}\ntext-color={}\nring-color={}\nring-ver-color={}\nring-wrong-color={}\n",
-            rgb("background"), rgb("foreground"), rgb("accent"), rgb("warning"), rgb("error"))),
+        // Shown all the time: without the ring a locked screen looks like a desktop without windows.
+        ("swaylock.conf", {
+            let picture = format!("/usr/share/{PRODUCT_ID}/wallpaper/{}.png", state.theme);
+            let image = if Path::new(&picture).is_file() { format!("image={picture}\nscaling=fill\n") } else { String::new() };
+            let mut out = format!("# Managed by rang theme\ncolor={}\n{image}font=DejaVu Sans\nfont-size=20\nindicator-idle-visible\nindicator-radius=72\nindicator-thickness=10\nshow-failed-attempts\n", rgb("background"));
+            // The ring is of the accent while the password is looked at, and red when it was wrong.
+            for (part, usual, looks, wrong) in [("ring", line, accent, error), ("inside", card, card, card), ("line", bg, bg, bg)] {
+                for (state, colour) in [("", usual), ("-clear", usual), ("-caps-lock", usual), ("-ver", looks), ("-wrong", wrong)] {
+                    out += &format!("{part}{state}-color={}\n", colour.trim_start_matches('#'));
+                }
+            }
+            out += &format!("text-color={0}\ntext-clear-color={0}\ntext-caps-lock-color={1}\ntext-ver-color={0}\ntext-wrong-color={2}\n", rgb("foreground"), rgb("warning"), rgb("error"));
+            out += &format!("key-hl-color={0}\nbs-hl-color={1}\ncaps-lock-key-hl-color={0}\ncaps-lock-bs-hl-color={1}\nseparator-color=00000000\n", rgb("accent"), rgb("warning"));
+            out
+        }),
         ("tmux.conf", format!(
             "# Managed by rang theme\nset -g status-style 'fg={fg},bg={bg}'\nset -g window-status-current-style 'fg={fg},bg={selected},bold'\nset -g pane-border-style 'fg={line}'\nset -g pane-active-border-style 'fg={accent}'\nset -g message-style 'fg={fg},bg={card}'\n")),
         ("console.palette", {

@@ -20,6 +20,7 @@
 //! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`,
 //!   and `tiles` for `views-look` and `views-tiles` (T07.10, T08.24);
 //! - `catalog` (F148, test/view-root.sh): the catalogue of the commands on an installed disk; see `catalog`;
+//! - `lock...` (T08.25, test/desktop-installed.sh, test/vw-gui.sh): the lock screen; see `lock`;
 //! - `licences` (F183, test/view-root.sh): the licence texts of the crates on an installed disk; see
 //!   `licences`, which test/licences.rs has for the images;
 //! - `wifi-...` (F116, test/wifi.sh): a Wi-Fi link that is lost, and a refused passphrase; see `wifi`.
@@ -35,6 +36,7 @@ mod image;
 mod lateiwd;
 mod licences;
 mod loader;
+mod lock;
 mod machine;
 mod netpack;
 mod question;
@@ -98,6 +100,9 @@ fn main() -> ExitCode {
     let ran = match *what {
         "priv" => question::on_the_consoles(&mut m, &mut report),
         "desktop" => question::with_a_window(&mut m, &mut report),
+        "lock" => lock::desk(&mut m, &mut report),
+        "lock-none" => lock::none(&mut m, &mut report),
+        "lock-live" => lock::live(&mut m, &mut report),
         "desktop-services" => desktop::services(&m, &mut report, more),
         "rebuild-old" => rebuild::old(&m, &mut report, more),
         "rebuild-repositories" => rebuild::repositories(&mut report, more),

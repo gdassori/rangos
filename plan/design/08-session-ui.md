@@ -333,7 +333,7 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     theme, which `swaybg` draws. `swaybg` and `font-dejavu` are packages of the desktop now: without a font foot
     opens no window.
   - The vendor configuration has the keys of D08.9 whose program exists. Not there yet: `os-display` (the scale is what
-    `rang ui scale` says), `os-session-audio`, idle and lock, notifications.
+    `rang ui scale` says), `os-session-audio`.
   - Where the configuration is (T08.22, 2026-12-28; it was in `/etc/sway` and `/etc/xdg/foot`). Those are files of the
     packages sway and foot: on an installed system `apk` would leave its own beside ours as `.apk-new`, or ours
     would be a change in the git of `/etc` that nobody made. So nothing of the desktop is written to `/etc`:
@@ -355,6 +355,31 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   `xkb_layout` line; one in the user's own configuration wins); `repeat_delay 300`, `repeat_rate 40`.
 - Idle: `swayidle` locks with `swaylock` after 10 min, DPMS off after 15, never suspend automatically on AC
   (the user opts in). Lock uses the account password (PAM).
+- **As built, T08.25 (2027-01-02).** `rang lock` is the one way to lock, for the key (`Mod+Ctrl+l`), the row `lock` of the
+  launcher, idleness, the sleep and a login on another console. It ends when the screen is locked.
+  - Behind it stays a holder that waits for swaylock. A locker that dies is started again: sway keeps the screen
+    covered without one, and then nothing takes a password. While the screen is locked the file `session-sway.locked`
+    in `XDG_RUNTIME_DIR` says so, and the holder has a lock on it, so there is one at a time.
+  - A sway that dies while the screen is locked ends the session: `session-sway` reads that file and ends with 0, as
+    after a logout, and the login screen asks for the password. The text session that follows a crash otherwise (T08.22)
+    would give a shell to whoever made the locked desktop crash. swaylock ends with 0 then too, as after the right
+    password, so the holder asks whether sway is still there before it takes the file back.
+  - The watcher is swayidle, started by `rang lock --watch`: ten minutes to the lock, fifteen to the dark, other times in
+    `lock.conf` (rang(1)).
+  - Before a sleep, whoever asked for it (`rang power suspend`, the lid, the battery, F106), elogind runs `os-lock`, a
+    name of `rang`, as root, and the machine sleeps when that has ended: each desktop is locked then. This has no
+    setting. A desktop that cannot be locked does not stop the sleep; the system log says so. swayidle has a
+    `before-sleep` of its own, which guarantees nothing here: holding a sleep up needs polkit, and there is none (D03.5).
+  - The screens are lit again by `rang lock --light`, which asks sway until they are. On a card without a table of
+    colours (the plain one of QEMU is one) the first `output * power on` after they were dark fails, and sway says so
+    only in its log: wlroots 0.20.2 sends the table with it. Found on an installed disk, 2027-01-02.
+  - The live medium never locks: its account has no password (build.sh), and nothing could open the screen again. What
+    tells it from an installed system is the git repository of `/etc`. The screens do go dark there.
+  - The ring is always there, in the colours of the theme over its wallpaper: without it a locked screen looks like a
+    desktop without windows. What was typed is not shown, the last key is a mark on the ring.
+  - Limits. It is no wall between the programs of one account: each of them can end the locker with a signal. A person
+    who locks the password of the account itself (`passwd -l`) on an installed system locks themself out, as they do
+    at the login; the way back is the live medium.
 - Xwayland: not installed (1.7 MiB, not needed by Chromium Wayland); boxes that need X use their own.
 - Evidence: sizes `apk info -s`: sway 496 KiB, foot 479, grim 38, slurp 38, wl-clipboard 77, mako 112, swaylock 64, swayidle 30.
   The whole graphics set is dominated by LLVM and Mesa (D03.11). Verified by T08.3 (`test/desktop.sh`, `test/session-sway.sh`): a login
@@ -520,7 +545,7 @@ binding table. New implemented bindings must update the docs files and pass the 
 | Fullscreen / floating toggle | `Mod+f` / `Mod+Shift+space` | `C-Space z` (zoom) |
 | Scratchpad show / send | `Mod+minus` / `Mod+Shift+minus` | n/a |
 | Resize mode | `Mod+r` then `h/j/k/l`, `Esc` | `C-Space` + arrows |
-| Lock | `Mod+Ctrl+l` | `C-Space L` (`vlock`-free: `loginctl lock-session`) |
+| Lock | `Mod+Ctrl+l` | none: a text session is left with `log out` (T08.25) |
 | Reload / exit confirm | `Mod+Shift+c` / `Mod+Shift+e` | n/a |
 | Screenshot region to file + clipboard | `Print` / `Mod+Shift+s` (user keys, not the agent) | n/a |
 | Screenshot window / output | `Alt+Print` / `Shift+Print` | n/a |
@@ -953,8 +978,8 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   (the shims of mise). Only `a`, `t` and `Esc` answer the choice; other keys leave it.
 - System rows: `shell`, `session` and `agent` run, and since T03.4 `suspend`, `reboot` and `power off` (`rang power ...`;
   these three ask `y/N` first), `keys`, and since T11.17 `update` (`rang update check`, whose output stays until a key
-  is pressed). A verb that does nothing yet would be listed with `not available yet`, and never run. `lock`, `display`
-  and `network` have no verb named anywhere: they say so. `log out` ends the launcher that a login started ("On the first console").
+  is pressed). A verb that does nothing yet would be listed with `not available yet`, and never run. `display`
+  and `network` have no verb named anywhere: they say so. `lock` runs `rang lock` (T08.25), on the desktop without a window. `log out` ends the launcher that a login started ("On the first console").
   The table is `views/launcher/src/system.rs`; a test in `cli` fails when a verb is built and its row is not changed.
 - The whole name of a system row is that row first (F113), before any program, view or pin of that name: a person who
   typed `reboot` got `/sbin/reboot`, which asks nothing and which only root may run. The program is the next row.

@@ -10,7 +10,7 @@
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
 //! `rang generations` and `rang rollback` (T05.12, `pkg::rollback`),
-//! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
+//! `rang session` (T08.10, `session`), `rang lock` (T08.25, `lock`), `ao which` with `rang cnf`, the same lookup under
 //! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`),
 //! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`),
 //! `rang shot`, `win`, `open` and `clip` (T08.5, `desk`, with root's half `deskd`), `rang net login`
@@ -44,6 +44,7 @@ pub mod installwifi;
 pub mod iwdwait;
 mod keys;
 pub mod launcher;
+pub mod lock;
 pub mod mise;
 mod netlogin;
 pub mod netstate;
@@ -131,6 +132,7 @@ pub const RANG: Table = Table {
         Verb { name: "session", group: "session", summary: "the tmux layout, the agent and a shell: start or go back to it", task: "T08.10", run: Some(session::run) },
         Verb { name: "launcher", group: "session", summary: "the box that starts programs; its rows for a line; its timings", task: "T08.13", run: Some(launcher::run) },
         Verb { name: "keys", group: "session", summary: "the key bindings of the desktop and of the launcher", task: "T08.7", run: Some(keys::run) },
+        Verb { name: "lock", group: "session", summary: "lock the screen of the desktop; the password opens it", task: "T08.25", run: Some(lock::run) },
         Verb { name: "power", group: "hardware", summary: "battery and power profile; suspend, turn off or restart", task: "T03.4", run: Some(power::run_power) },
         Verb { name: "brightness", group: "hardware", summary: "the brightness of the screen and of the keyboard", task: "T03.4", run: Some(power::run_brightness) },
         Verb { name: "net", group: "network", summary: "is there a login page of this network? Opens it", task: "T08.5", run: Some(netlogin::run) },
@@ -625,6 +627,7 @@ pub fn man_page(table: &Table) -> String {
         s += &session::man();
         s += theme::MAN;
         s += keys::MAN;
+        s += lock::MAN;
     }
     if table.bin == "rang" {
         s += ".SH APPLY\n";
@@ -962,6 +965,7 @@ mod tests {
                     ("rang", "theme") => own_help(|args, out, err| theme::run("theme", args, out, err)),
                     ("rang", "ui") => own_help(|args, out, err| theme::run("ui", args, out, err)),
                     ("rang", "keys") => own_help(keys::run),
+                    ("rang", "lock") => own_help(lock::run),
                     ("rang", "net") => own_help(netlogin::run),
                     ("rang", "clip") => own_help(desk::run_clip),
                     ("rang", "win") => own_help(desk::run_win),

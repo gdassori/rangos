@@ -92,8 +92,11 @@ sys keys "$(runs '"/usr/bin/rang","keys"')"
 sys update "$(runs '"/usr/bin/rang","update","check"')"
 [ -z "$sys_bad" ] && ok "query --json: keys runs rang keys, and update runs rang update check" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
-for name in lock display network; do sys "$name" "$none"; done
-[ -z "$sys_bad" ] && ok "query --json: lock, display and network, for which no verb is named, run nothing and say so" || bad "query --json: not as expected:$sys_bad"
+sys lock "$(runs '"/usr/bin/rang","lock"')"
+[ -z "$sys_bad" ] && ok "query --json: lock runs rang lock (T08.25)" || bad "query --json: not as expected:$sys_bad"
+sys_bad=
+for name in display network; do sys "$name" "$none"; done
+[ -z "$sys_bad" ] && ok "query --json: display and network, for which no verb is named, run nothing and say so" || bad "query --json: not as expected:$sys_bad"
 
 # --- the box in a tmux terminal -----------------------------------------------------------------
 # The password of this user, for the prompt of doas in that terminal: qemu.py types it here,
@@ -213,8 +216,8 @@ steps keys:C-u 'type:power off' 'wait:1 │ █ power off .* system +│' 'wait:
 stepped "power off asks first, and Enter is no: the machine is still on"
 steps keys:C-u 'type:reboot' 'wait:1 │ █ reboot .* system +│' keys:Enter 'wait:1 │ run /usr/bin/rang power reboot\? \[y/N\]' keys:Enter 'wait:1 │ Enter  run /usr/bin/rang power reboot +\(asks first\)'
 stepped "reboot is that row too, not the program: it asks first, and Enter is no"
-steps keys:C-u type:lock 'wait:1 │ █ lock .* system +│' 'wait:1 │ Enter  nothing: no command is defined for this row yet ' keys:Enter 'wait:1 │ no command is defined for this row yet '
-stepped "lock, for which no verb is named: the row says so and runs nothing"
+steps keys:C-u type:display 'wait:1 │ █ display .* system +│' 'wait:1 │ Enter  nothing: no command is defined for this row yet ' keys:Enter 'wait:1 │ no command is defined for this row yet '
+stepped "display, for which no verb is named: the row says so and runs nothing"
 # With the interface down: no agent is installed here, so the verb hands over to ao, which
 # would otherwise ask the vendor's own repository.
 if doas ip link set eth0 down; then ok "the interface is down"; else bad "the interface is down"; fi

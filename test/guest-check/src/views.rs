@@ -27,6 +27,11 @@ fn directory() -> Result<PathBuf, String> {
     share.flatten().map(|d| d.path().join("views")).find(|p| p.join("disk.view").is_file()).ok_or("no views below /usr/share".into())
 }
 
+/// The name of the product in the paths.
+pub fn product() -> Result<String, String> {
+    Ok(directory()?.parent().and_then(|p| p.file_name()).ok_or("no name of the product")?.to_string_lossy().into_owned())
+}
+
 /// They are there as they are in the source, root's, and there is no other.
 fn there(report: &mut Report) -> Result<(), String> {
     let dir = directory()?;
@@ -163,7 +168,7 @@ pub fn session(m: &Machine, report: &mut Report) -> Result<(), String> {
     report.check("F65: and so does one whose pane of tmux is killed", there && m.until(10.0, || vws() == 0), &format!("was there: {there}\n{}", processes()));
 
     let env = desktop(m)?;
-    let product = directory()?.parent().and_then(|p| p.file_name()).ok_or("no name of the product")?.to_string_lossy().into_owned();
+    let product = product()?;
     let own = format!("/home/{}/.local/share/{product}/views", m.account);
     user(m, &format!("sh -c 'mkdir -p {own}; echo \"view \\\"My disks\\\"\" > {own}/disk.view'"))?;
     let has = |title: &str| user(m, &format!("{env} swaymsg -r -t get_tree")).is_ok_and(|tree| tree.contains(&format!("\"name\": \"{title}\"")));

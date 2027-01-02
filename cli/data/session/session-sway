@@ -128,7 +128,9 @@ elif [ -f "$XDG_CONFIG_HOME/sway/config" ]; then
 	config='$XDG_CONFIG_HOME/sway/config'
 fi
 started=$XDG_RUNTIME_DIR/session-sway.started
-rm -f "$started"
+# What `rang lock` leaves there while the screen is locked.
+locked=$XDG_RUNTIME_DIR/session-sway.locked
+rm -f "$started" "$locked"
 cat > "$XDG_RUNTIME_DIR/session-sway.config" <<CONFIG || { say "The desktop did not start: cannot write in $XDG_RUNTIME_DIR"; over 1; }
 include '"$config"'
 exec : > "\$XDG_RUNTIME_DIR/session-sway.started"
@@ -139,7 +141,12 @@ sway=$!
 wait "$sway"
 status=$?
 sway=
-if [ "$status" -ne 0 ]; then
+if [ "$status" -ne 0 ] && grep -q . "$locked" 2>/dev/null; then
+	# It went down with the screen locked: the session is over, as after a logout, and the login
+	# screen asks for the password. The text session that follows another end would be open.
+	echo "The desktop ended (status $status) while the screen was locked: the session ends" >&2
+	status=0
+elif [ "$status" -ne 0 ]; then
 	if [ -e "$started" ]; then what=ended; else what="did not start"; fi
 	say "The desktop $what (status $status): $see"
 fi

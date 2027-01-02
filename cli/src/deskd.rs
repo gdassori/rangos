@@ -135,9 +135,14 @@ impl Desk {
         // The first that was started: only one can have the screen (session-sway).
         let sway = sockets(&dir, "sway-ipc.").into_iter().filter_map(|(socket, ipc)| {
             let (of, pid) = peer(&ipc)?;
-            let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-            let since = pkg::stat_field(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?, 22)?.parse().ok()?;
-            (of == uid && exe.to_string_lossy().trim_end_matches(" (deleted)") == SWAY).then_some((since, pid, socket, ipc))
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let is_sway = match std::fs::read_link(format!("/proc/{pid}/exe")) {
+                Ok(exe) => exe.to_string_lossy().trim_end_matches(" (deleted)") == SWAY,
+                // The file of sway has a capability, so only root may ask this: the account itself
+                // (`rang lock`) goes by the name.
+                Err(e) => e.kind() == io::ErrorKind::PermissionDenied && stat.contains("(sway)"),
+            };
+            (of == uid && is_sway).then_some((pkg::stat_field(&stat, 22)?.parse().ok()?, pid, socket, ipc))
         });
         let found = sway.min_by_key(|s| s.0).and_then(|(since, pid, socket, ipc)| {
             let wayland = sockets(&dir, "wayland-").into_iter().find(|(_, s)| peer(s) == Some((uid, pid)))?.0;
@@ -545,6 +550,45 @@ pub fn tell(uid: u32, text: &str) {
     if let Ok(desk) = Desk::find(uid) {
         sub::status(desk.program("/usr/bin/notify-send").args(["--app-name", "rang", "--", text]), TIME);
     }
+}
+
+/// Everybody who is logged in, and so may have a desktop.
+pub fn everybody() -> Vec<u32> {
+    let users = std::fs::read_dir("/run/user").into_iter().flatten().flatten();
+    users.filter_map(|d| d.file_name().to_str()?.parse().ok()).collect()
+}
+
+/// Locks the desktop of this account, for root, and waits until it is locked; whether it is, or
+/// `None` when there is no desktop.
+pub fn lock(uid: u32) -> Option<bool> {
+    let desk = Desk::find(uid).ok()?;
+    Some(sub::status(desk.program("/usr/bin/rang").arg("lock").envs(desk.session()), TIME) == Some(true))
+}
+
+/// Has the screens lit again. The first time after they were dark does nothing on a card that has
+/// no table of colours, and sway says so in its log only (wlroots 0.20.2: it sends the table anew
+/// then, and a card without one refuses all of it). So this asks until they are.
+pub fn light(uid: u32) -> Result<(), String> {
+    let desk = Desk::find(uid).map_err(|e| e.1)?;
+    let end = Instant::now() + TIME;
+    loop {
+        desk.ask(COMMAND, "output * power on").map_err(|e| e.1)?;
+        let outputs = desk.ask(OUTPUTS, "").map_err(|e| e.1)?;
+        if !outputs.as_arr().unwrap_or_default().iter().any(|o| yes(o, "active") && !yes(o, "power")) {
+            return Ok(());
+        }
+        if Instant::now() > end {
+            return Err("the screens stay dark".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
+/// Where a program of this account finds its desktop, for the environment to start it with.
+pub fn environment(uid: u32) -> Result<Vec<(&'static str, String)>, String> {
+    let desk = Desk::find(uid).map_err(|(_, e)| e)?;
+    let bus = format!("unix:path={}/bus", desk.dir);
+    Ok(vec![("XDG_RUNTIME_DIR", desk.dir), ("WAYLAND_DISPLAY", desk.wayland), ("SWAYSOCK", desk.socket), ("DBUS_SESSION_BUS_ADDRESS", bus)])
 }
 
 #[cfg(test)]

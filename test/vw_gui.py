@@ -374,6 +374,7 @@ done""", timeout=120)
         d.root("mv /tmp/DejaVuSans-Bold.ttf /usr/share/fonts/dejavu/")
         d.in_session("swaymsg '[app_id=\"^foot$\"] kill'")
         check("test/guest-check views-session ran to its end with every check passing (F65, F162)", q.guest_check(d.vm, "views-session", d.user, 180))
+        check("test/guest-check lock-live ran to its end with every check passing (T08.25)", q.guest_check(d.vm, "lock-live", d.user, 180))
         check("test/guest-check views-look ran to its end with every check passing (T08.24)", q.guest_check(d.vm, "views-look", d.user, 300))
         check("test/guest-check views-tiles ran to its end with every check passing (T07.10)", q.guest_check(d.vm, "views-tiles", d.user, 420))
 

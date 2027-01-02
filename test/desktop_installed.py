@@ -92,6 +92,8 @@ def a_change_of_console(d):
     check("and every key that is typed then arrives, the first one too", came.endswith("[Ihello"), came)
     check("test/guest-check desktop ran to its end with every check passing (F161)",
           d.q.guest_check(d.vm, "desktop", d.user, 300, d.m.password))
+    check("test/guest-check lock ran to its end with every check passing (T08.25)",
+          d.q.guest_check(d.vm, "lock", d.user, 400, d.m.password))
     d.in_session("swaymsg '[app_id=\"^keys$\"] kill'; rm /tmp/keys")
 
 
@@ -138,6 +140,12 @@ echo "LIST: $(wc -l < /usr/share/{ID}/desktop.packages)"; pgrep tuigreet | sed '
         check("the packages of a desktop that runs are not removed: a refusal that says what to do", "ao rm: the desktop is running" in out and "RC: 0" not in out
               and "SAME" in out and d.windows(), out)
 
+        d.in_session("rang lock")
+        d.root("kill -SEGV $(pgrep -x sway)")
+        good, out = d.m.await_state("login", 30)
+        check("T08.25: sway dies with the screen locked: the login screen, which asks for the password, and no text session", good, out + d.why())
+        d.password()
+        check("and the next login is the desktop, open", d.up() and not d.root("pgrep -x swaylock"), d.why())
         d.in_session("swaymsg exit")
         good, out = d.m.await_state("login", 30)
         check("Done-check: a logout of the desktop shows the login screen, and no text session", good, out + d.why())
@@ -169,6 +177,7 @@ echo "LIST: $(wc -l < /usr/share/{ID}/desktop.packages)"; pgrep tuigreet | sed '
         check("and its plan says that packages once installed by their own name go too", "once installed by its own name" in out, out)
         check("F138: the service of the desktop went with it, recorded in /etc (guest check)",
               d.q.guest_check(d.vm, "desktop-services", d.user, 300, d.m.password, "removed"))
+        check("test/guest-check lock-none ran to its end with every check passing (T08.25)", d.q.guest_check(d.vm, "lock-none", d.user, 300, d.m.password))
         d.type("log out\n")
         d.m.await_state("login", 30)
         d.password()

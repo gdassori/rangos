@@ -94,8 +94,7 @@ fn watch(root: &Path, tell: &mut dyn FnMut(&str), sleep: &mut dyn FnMut() -> Res
 /// In the system log, and on the desktop of everybody who has one.
 fn tell(text: &str) {
     let _ = Command::new("logger").args(["-t", NAME, "-p", "daemon.warning", "--", text]).stdin(Stdio::null()).status();
-    let users = std::fs::read_dir("/run/user").into_iter().flatten().flatten();
-    for uid in users.filter_map(|d| d.file_name().to_str()?.parse().ok()) {
+    for uid in deskd::everybody() {
         deskd::tell(uid, text);
     }
 }
