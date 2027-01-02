@@ -117,6 +117,8 @@ struct State {
     next: (u32, u32),
     scale: u32,
     configured: bool,
+    /// The compositor says that this is the window with the keyboard.
+    active: bool,
     /// The callbacks of the pictures handed over whose presentation is still waited on, each
     /// with the number of its submission and when it was sent. Until they come, the model rests
     /// and no new picture is requested (D07.4): a hidden window gets no callback and no request.
@@ -192,6 +194,11 @@ impl Window {
         (self.state.size.0 as f32, self.state.size.1 as f32)
     }
 
+    /// Whether the keyboard is in it.
+    pub fn active(&self) -> bool {
+        self.state.active
+    }
+
     /// Pixels of a point.
     pub fn scale(&self) -> f32 {
         self.state.scale as f32 / ONE as f32
@@ -261,7 +268,7 @@ impl Window {
                 let [pw, ph] = [size.0, size.1].map(|n| n as i32);
                 let pool = self.shm.create_pool(memory.fd.as_fd(), pw * ph * 4, &qh, ());
                 self.count += 1;
-                let buffer = pool.create_buffer(0, pw, ph, pw * 4, wl_shm::Format::Xrgb8888, &qh, self.count);
+                let buffer = pool.create_buffer(0, pw, ph, pw * 4, wl_shm::Format::Argb8888, &qh, self.count);
                 pool.destroy();
                 self.state.pictures.push(Picture { id: self.count, size, memory, buffer, busy: false });
                 self.state.pictures.len() - 1
@@ -283,6 +290,11 @@ impl Window {
         let _ = self.conn.flush();
         Ok(())
     }
+}
+
+/// Whether a state is among those of a configure: numbers of four bytes, one after the other.
+fn says(states: &[u8], what: xdg_toplevel::State) -> bool {
+    states.chunks_exact(4).any(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]) == what as u32)
 }
 
 /// The key a keysym is for a view. A letter is what the layout makes of the key.
@@ -397,8 +409,9 @@ on! {
     }
     xdg_toplevel::XdgToplevel, (): |state, _on, event, _data, _qh| {
         match event {
-            xdg_toplevel::Event::Configure { width, height, .. } => {
+            xdg_toplevel::Event::Configure { width, height, states } => {
                 state.next = (width.max(0) as u32, height.max(0) as u32);
+                state.active = says(&states, xdg_toplevel::State::Activated);
             }
             xdg_toplevel::Event::Close => state.came.push(In::Close),
             _ => {}
