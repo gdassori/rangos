@@ -3,7 +3,7 @@ name = "launcher"
 version = "0.1.0"
 edition = "2021"
 description = "Launcher: the core (index of the sources, matcher, ranking, row-to-argv resolver), the text skin and the plain mode"
-license = "MIT"
+license = "Apache-2.0"
 build = "build.rs"
 
 [lib]

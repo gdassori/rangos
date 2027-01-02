@@ -14,12 +14,19 @@
 //! - `loader-...` (F147, test/loader-upgrade.sh): the boot loader on the ESP and its package; see `loader`;
 //! - `repeat-...` (T10.15, test/rebuild.sh repeat): a machine made again from its repository, compared
 //!   file by file; see `repeat`;
+//! - `net-pack...` (F167, F169, test/net-medium.sh): the network pack of the medium, when its last step
+//!   fails, when it was changed and on another medium; see `netpack`;
 //! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`.
+//!
+//! Under the name `iwd` it checks nothing: it is an iwd that is slow to start (F126, test/wifi.sh);
+//! see `lateiwd`.
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
+mod lateiwd;
 mod loader;
 mod machine;
+mod netpack;
 mod question;
 mod rebuild;
 mod repeat;
@@ -63,6 +70,9 @@ fn line(what: &str, good: bool, why: &str) -> String {
 }
 
 fn main() -> ExitCode {
+    if std::env::args().next().is_some_and(|name| name.rsplit('/').next() == Some("iwd")) {
+        return lateiwd::run();
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let usage = || {
@@ -91,6 +101,10 @@ fn main() -> ExitCode {
         "repeat-again" => repeat::again(&mut report),
         "repeat-compare" => repeat::compare(&mut report, more),
         "repeat-report" => repeat::report(&mut report, more),
+        "net-pack" => netpack::after_a_failure(&m, &mut report),
+        "net-pack-changed" => netpack::changed(&m, &mut report),
+        "net-pack-copy" => netpack::write_copy(&mut report, more),
+        "net-pack-other" => netpack::other(&mut report),
         "views-image" => views::image(&m, &mut report),
         "views-session" => views::session(&m, &mut report),
         "views-disk" => views::disk(&mut m, &mut report),

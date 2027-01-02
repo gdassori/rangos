@@ -1263,6 +1263,9 @@ install_network() {
 		[ -x "$target/etc/init.d/$s" ] || die "no service $s in $target"
 		ln -sf "/etc/init.d/$s" "$target/etc/runlevels/sysinit/$s"
 	done
+	# What the service networkmanager waits for iwd with (F126): `rang` under another name.
+	mkdir -p "$target/usr/libexec/os"
+	ln -sf /usr/bin/rang "$target/usr/libexec/os/iwd-wait"
 	for s in syslog klogd dbus elogind iwd networkmanager chronyd; do
 		[ -x "$target/etc/init.d/$s" ] || die "no service $s in $target"
 		ln -sf "/etc/init.d/$s" "$target/etc/runlevels/default/$s"

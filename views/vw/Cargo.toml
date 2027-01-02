@@ -3,7 +3,7 @@ name = "vw"
 version = "0.1.0"
 edition = "2021"
 description = "Views CLI: checker and TUI renderer (the rest of the vw subcommands later)"
-license = "MIT"
+license = "Apache-2.0"
 
 [[bin]]
 name = "vw"

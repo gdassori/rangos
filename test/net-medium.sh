@@ -13,7 +13,11 @@
 #   - every firmware file the network modules ask for (`modinfo -F firmware`, in the running
 #     system) is on the medium or in recipe/firmware-net.except, with a reason; that check
 #     fails when a file or an exception is taken away;
+#   - if the last step of mounting it fails, the kernel looks for firmware where it did before
+#     (F167; the checks are test/guest-check/src/netpack.rs);
 #   - a pack with one byte changed is refused, and the wired network is there all the same;
+#   - a byte changed deep in the pack, in a module: that module is not loaded; a medium with
+#     another label is not looked at (F169; the same file);
 #   - every firmware file has its licence next to it;
 #   - desktop has the same drivers, firmware and pack; the recipe's own variant has none.
 # Not tested, for want of the hardware: that a wireless card works.
@@ -163,18 +167,29 @@ WAIT_PACK=
 card UKI "$uki" e1000e 8086:10d3 e1000e e1000e
 wireless UKI 0
 unset WAIT_PACK
-# One byte in the middle of the pack's first block, on a copy of the ISO: where the pack
-# starts is found by its first 96 bytes.
-python3 - "$iso" "$hw/net-pack.img" "$tmp/changed.iso" <<'E1' || bad "cannot make an ISO with a changed pack"
-import sys
-iso, pack = open(sys.argv[1], "rb").read(), open(sys.argv[2], "rb").read(96)
-at = iso.find(pack)
-assert at > 0 and iso.find(pack, at + 1) < 0
-open(sys.argv[3], "wb").write(iso[:at + 200] + bytes([iso[at + 200] ^ 1]) + iso[at + 201:])
-E1
+# changed <first|deep|label>: a copy of the ISO with that changed, in $tmp/changed.iso.
+if guest_check; then ok "test/guest-check is built, and its unit tests pass"; else bad "test/guest-check is built, and its unit tests pass"; fi
+changed() { out/test/guest-check net-pack-copy root 1 "$iso" "$hw/net-pack.img" "$tmp/changed.iso" "$1" || bad "no copy of the ISO with another $1"; }
+# inside <part of test/guest-check> <image>: runs it in that image.
+inside() {
+  EXTRA_DISK=out/test/guest-check IMAGE=$2 test/run.sh "install -m 755 /dev/vda /tmp/guest-check && /tmp/guest-check $1 root 1" </dev/null > "$tmp/out" 2>&1
+  rc=$?
+  if [ "$rc" -eq 0 ] && grep -qx 'guest-check: the end, every check passed' "$tmp/out"; then
+    grep -E '^ok   - ' "$tmp/out"; ok "test/guest-check $1 ran to its end with every check passing"
+  else
+    tail -n 30 "$tmp/out"; bad "test/guest-check $1 ran to its end with every check passing (exit $rc)"
+  fi
+}
+changed first
 card changed "$tmp/changed.iso" e1000e 8086:10d3 e1000e e1000e
 wireless "changed" 0
 if grep -q '^pack: .*not the pack of this image' "$tmp/out"; then ok "changed: the reason is in /run/net-pack/log"; else bad "changed: no reason in /run/net-pack/log"; fi
+rm -f "$tmp/changed.iso"
+
+echo "== the network pack: its last step fails, a byte deep in it is changed, the medium is another one"
+inside net-pack "$iso"
+changed deep; inside net-pack-changed "$tmp/changed.iso"
+changed label; inside net-pack-other "$tmp/changed.iso"
 rm -f "$tmp/changed.iso"
 
 echo "== the firmware the network modules ask for"

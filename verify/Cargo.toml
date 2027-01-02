@@ -3,7 +3,7 @@ name = "os-verify"
 version = "0.1.0"
 edition = "2021"
 description = "Release manifest and trust bundle verifier (T09.1; D09.2, D09.3, D09.6)"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "os_verify"
