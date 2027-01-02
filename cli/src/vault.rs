@@ -1163,24 +1163,6 @@ mod tests {
         std::fs::remove_dir_all(d).unwrap();
     }
 
-    /// The two ends of a new terminal: the keyboard and the screen of the person, and that of the program.
-    fn terminal() -> (File, File) {
-        extern "C" {
-            fn ioctl(fd: i32, request: i32, ...) -> i32;
-        }
-        const TIOCSPTLCK: i32 = 0x4004_5431;
-        const TIOCGPTPEER: i32 = 0x5441;
-        let person = File::options().read(true).write(true).open("/dev/ptmx").unwrap();
-        // SAFETY: the first request reads one int, the second gives a new descriptor, which is ours.
-        let program = unsafe {
-            assert_eq!(ioctl(person.as_raw_fd(), TIOCSPTLCK, &0i32), 0);
-            let fd = ioctl(person.as_raw_fd(), TIOCGPTPEER, 0o402); // O_RDWR | O_NOCTTY
-            assert!(fd >= 0);
-            std::os::fd::FromRawFd::from_raw_fd(fd)
-        };
-        (person, program)
-    }
-
     #[test]
     fn a_key_typed_ahead_does_not_take_the_secret_away_and_the_first_one_after_it_does() {
         /// The screen: the key comes from it, in the very moment that the secret is there.
@@ -1200,7 +1182,7 @@ mod tests {
             }
         }
         for at_once in [true, false] {
-            let (mut person, program) = terminal();
+            let (mut person, program) = crate::privtty::terminal();
             person.write_all(b"ahead\n").unwrap();
             let mut late = person.try_clone().unwrap();
             let mut screen = Screen(&person, at_once, None);

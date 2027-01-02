@@ -54,7 +54,7 @@ impl Canvas {
             *px = 0xff00_0000 | over;
             return;
         }
-        let old = under & 255;
+        let old = (under >> 24) & 255;
         let out = |shift: u32| { (((over >> shift) & 255) * a + ((under >> shift) & 255) * (255 - a) + 127) / 255 << shift };
         let na = a + old * (255 - a) / 255;
         *px = na << 24 | out(16) | out(8) | out(0);

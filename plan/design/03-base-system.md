@@ -328,7 +328,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   is in emulation only, so far, where NM is slow; `test/wifi.sh` prints one round as a line `F116  - `.
   No setting of iwd or NM was found that closes it.
 - **After a refused passphrase** NM keeps a profile with it, and nmcli writes the next one typed
-  behind it at its prompt. The installer (`installer-wifi join`) deletes the profile of its own attempt. It knows it by a random
+  behind it at its prompt (`installer-wifi join` empties that line first). The installer (`installer-wifi join`) deletes the profile of its own attempt. It knows it by a random
   name it gives it (`nmcli ... connect <network> name "<network> <random>"`); when it has joined, the
   profile gets the plain name of the network (NM keeps the name of its file). "New since the attempt" was no proof: another profile of the
   same network, made meanwhile, was deleted. If the network has a profile already, nmcli would not use it
@@ -347,9 +347,15 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   nmcli has its own: with NM hung it ended after 35 s, with iwd hung 90 s after the start, or about as long
   after the passphrase if iwd hung while it was typed. Ctrl-C ends it at any time. A limit of ours could
   not tell a hung nmcli from a person who is typing, and would end the prompt under their hands.
-  Open: nmcli's own 90 s do count the typing (NM gives up at 120 s, so `--wait` would not help much). The
-  prompt stays, and at the next key nmcli ends with `Timeout 90 sec expired`; nothing is joined or left,
-  but the rest of what is typed goes to whatever reads the terminal next, which may show it.
+- **The password of a network (F174, measured the same day).** When nmcli asks (`--ask`), its 90 s count the
+  typing. In 5 of 7 rounds it ended by itself about 90 s after its start, with `Timeout 90 sec expired`; in 2 the
+  prompt still stood later. As it ended it wrote what had been typed so far on the screen in clear, and the rest went to
+  the next program. With the echo off before nmcli starts, its prompt is not seen at all. So
+  `installer-wifi join` asks itself: nmcli runs without `--ask` first, which joins an open or a saved network and
+  otherwise says at once that it needs a password; then the password is read, with no limit of time (Enter alone or Ctrl-C
+  leaves), and a second nmcli gets it on its stdin. The echo is off from the start to the end, and what is typed and not read is dropped.
+  A time-out and a network that is not in reach have words of their own. One that has gone since the last scan
+  is refused by NM in the same words as a wrong password. `nmcli --ask` in a shell is as it was.
 - **Two radios** (open, F122, iwd 3.12): iwd deletes the interface the kernel made for a new radio and makes
   `wlan<number of the radio>` itself. If another radio gets that name in between, or has it, iwd fails
   ("NEW_INTERFACE failed") and that radio has no interface until iwd is started again. Seen with two

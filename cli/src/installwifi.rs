@@ -15,15 +15,19 @@
 //! the signal then does to the install is up to the installer. SIGKILL and a power cut can leave
 //! such a file: it is root's alone, and git ignores it.
 //!
-//! `installer-wifi join <network>` joins a network in the wizard: nmcli asks for the password
-//! itself, on the terminal. Its exit status says what came of it (`JOINED`, `REFUSED`, `LEFT`,
-//! `NAME_NOT_TAKEN`). Here the name of the network is an argument, of this program and of nmcli, which
-//! takes it no other way. The password never is.
+//! `installer-wifi join <network>` joins a network in the wizard, and asks for its password if
+//! nmcli says that it needs one. nmcli gets it on its stdin: when it asks itself, its 90 s count the
+//! typing, and what is typed after them goes to the next program (F174). The exit status says what
+//! came of it (`JOINED`, `REFUSED`, `LEFT`, `NAME_NOT_TAKEN`, `TIME_OVER`, `NOT_FOUND`). Here
+//! the name of the network is an argument, of this program and of nmcli, which takes it no other
+//! way. The password never is.
 use crate::diskwatch::{at, DIRECTORY_ITSELF};
+use crate::privtty::Unseen;
 use crate::{privd, privtty, repair, sub, vaultwifi};
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::AsFd;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{fchown, DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
@@ -46,6 +50,10 @@ const REFUSED: u8 = 1;
 const LEFT: u8 = 2;
 /// Nothing was tried: no network of this name can be joined here (`can_name`).
 const NAME_NOT_TAKEN: u8 = 3;
+/// It is not joined, and no password is to blame: NetworkManager did not come to an end in the time
+/// nmcli gives it; no such network is on the air.
+const TIME_OVER: u8 = 4;
+const NOT_FOUND: u8 = 5;
 
 pub fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     match args {
@@ -435,34 +443,87 @@ fn can_name(network: &str) -> bool {
     option.is_empty() || !["ask", "show-secrets"].iter().any(|o| o.starts_with(option))
 }
 
-/// `join` on this terminal, with `program` as the nmcli that asks. A signal ends that one, and then
-/// its profile is deleted here.
+/// `join` on this terminal, with `program` as the nmcli that joins. A signal ends that one, or the
+/// question, and then its profile is deleted here. From the start to the end nothing typed is shown,
+/// and nothing of it is left for the next program. Without a terminal nmcli asks itself, as it can.
 fn join_here(network: &str, nmcli: Nmcli, program: &OsStr) -> u8 {
     repair::catch_signals_not_ignored();
     let tag = std::fs::read_to_string("/proc/sys/kernel/random/uuid").ok();
-    join(network, tag.as_deref().map(str::trim), nmcli, &mut |args| {
-        repair::wait_for(Command::new(program).args(args), None).is_ok_and(|(status, ..)| status == Some(0))
+    let terminal = io::stdin().as_fd().try_clone_to_owned().ok().and_then(|tty| Unseen::new(tty.into()));
+    join(network, tag.as_deref().map(str::trim), nmcli, &mut |args| match &terminal {
+        Some(terminal) => connect(program, args, terminal),
+        None => repair::wait_for(Command::new(program).arg("--ask").args(args), None).ok()?.0,
     })
+}
+
+/// The exit status of the nmcli that had the last word. The first one gets no password: it joins an
+/// open or a saved network, or says at once that it needs one. There is no limit on the typing.
+fn connect(program: &OsStr, args: &[&str], terminal: &Unseen) -> Option<i32> {
+    eprintln!("Joining the network. This can take a minute or two.");
+    let (mut status, mut said) = heard(program, args, b"").ok()?;
+    if said.contains("cannot ask without '--ask'") {
+        // Ctrl-U first: nmcli puts a saved password, which was refused, before what it reads.
+        let mut password = terminal.line("Password (not shown while you type; Enter alone leaves it): ", repair::stopped)?;
+        let mut input = Vec::with_capacity(password.len() + 2);
+        input.push(0x15);
+        input.append(&mut password);
+        input.push(b'\n');
+        privtty::wipe(&mut password);
+        let args = [&["--ask"], args].concat();
+        // After a refused one NetworkManager tries the saved password once more before it asks.
+        for _ in 0..2 {
+            (status, said) = heard(program, &args, &input).ok()?;
+            if status != Some(4) || said.contains("Password") {
+                break;
+            }
+        }
+        privtty::wipe(&mut input);
+    }
+    for line in said.lines().filter(|l| l.starts_with("Error: ")) {
+        eprintln!("{line}");
+    }
+    status
+}
+
+/// Runs `program` with `input` as its stdin: its exit status, and all that it said. Both are small
+/// enough for a pipe to hold them.
+fn heard(program: &OsStr, args: &[&str], input: &[u8]) -> io::Result<(Option<i32>, String)> {
+    let (stdin, mut to) = io::pipe()?;
+    to.write_all(input)?;
+    drop(to);
+    let (mut from, says) = io::pipe()?;
+    let mut c = Command::new(program);
+    // In English: what it says is read here.
+    c.args(args).env("LC_ALL", "C.UTF-8").stdin(stdin).stdout(says.try_clone()?).stderr(says);
+    let (status, ..) = repair::wait_for(&mut c, None).map_err(io::Error::other)?;
+    drop(c);
+    let mut said = Vec::new();
+    from.read_to_end(&mut said)?;
+    Ok((status, String::from_utf8_lossy(&said).into_owned()))
 }
 
 /// Joins `network`. The profile of a refused attempt keeps what was typed, and at the next one nmcli
 /// would write the new password after the old one: it is deleted. So that it can only be our own, it
 /// gets a name nothing else has, the network's and `tag`, until it has joined. With a name, nmcli
 /// does not use a profile of this network that is there already: then it gets none.
-fn join(network: &str, tag: Option<&str>, nmcli: Nmcli, connect: &mut dyn FnMut(&[&str]) -> bool) -> u8 {
+fn join(network: &str, tag: Option<&str>, nmcli: Nmcli, connect: &mut dyn FnMut(&[&str]) -> Option<i32>) -> u8 {
     let name = tag.filter(|_| is_new(network, nmcli)).map(|tag| format!("{network} {tag}"));
-    let mut args = vec!["--ask", "device", "wifi", "connect", network];
+    let mut args = vec!["device", "wifi", "connect", network];
     args.extend(name.iter().flat_map(|name| ["name", name.as_str()]));
-    let joined = connect(&args);
-    match &name {
-        Some(name) if joined => {
+    let status = connect(&args);
+    if status == Some(0) {
+        if let Some(name) = &name {
             // One that cannot be renamed is joined all the same.
             nmcli(&["connection", "modify", "id", name, "connection.id", network]);
-            JOINED
         }
-        None if joined => JOINED,
-        // 10: there is no such profile.
-        Some(name) if matches!(nmcli(&["connection", "delete", "id", name]), Some((0 | 10, _))) => REFUSED,
+        return JOINED;
+    }
+    // 10: there is no such profile.
+    let gone = name.is_some_and(|name| matches!(nmcli(&["connection", "delete", "id", &name]), Some((0 | 10, _))));
+    match status {
+        Some(3) => TIME_OVER,
+        Some(10) => NOT_FOUND,
+        _ if gone => REFUSED,
         _ => LEFT,
     }
 }
@@ -1064,13 +1125,13 @@ mod tests {
             Some((0, said.into_bytes()))
         };
         let mut connect = |args: &[&str]| {
-            let (["--ask", "device", "wifi", "connect", "Net 1"], rest) = args.split_at(5) else { panic!("{args:?}") };
+            let (["device", "wifi", "connect", "Net 1"], rest) = args.split_at(4) else { panic!("{args:?}") };
             let name = match rest {
                 [] => None,
                 ["name", name] => Some(*name),
                 _ => panic!("{args:?}"),
             };
-            meanwhile(&mut all.borrow_mut(), name)
+            Some(if meanwhile(&mut all.borrow_mut(), name) { 0 } else { 4 })
         };
         let status = join("Net 1", Some("tag"), &mut nmcli, &mut connect);
         let names = all.borrow().iter().skip(2).map(|p| format!("{}={}", p[0], p[3])).collect();
@@ -1112,19 +1173,19 @@ mod tests {
         assert_eq!(attempt(&[], "connection modify", &own), (JOINED, vec!["own=Net 1 tag".into()]), "one that cannot be renamed is a join");
         assert_eq!(attempt(&[], "-g uuid,type", &own), (JOINED, vec!["own=Net 1".into()]));
         // Without anything random no name is its own.
-        assert_eq!(join("Net 1", None, &mut |_| panic!(), &mut |args| args.len() == 5), JOINED);
+        assert_eq!(join("Net 1", None, &mut |_| panic!(), &mut |args| (args.len() == 4).then_some(0)), JOINED);
     }
 
     #[test]
     fn a_name_that_begins_with_a_dash_is_a_name() {
         let mut calls = Vec::new();
-        let mut connect = |args: &[&str]| { calls.push(args.join("|")); true };
+        let mut connect = |args: &[&str]| { calls.push(args.join("|")); Some(0) };
         let mut nmcli = |args: &[&str]| {
             assert!(matches!(args, ["-g", "uuid,type", "connection", "show"] | ["connection", "modify", "id", "-open 1 tag", "connection.id", "-open 1"]), "{args:?}");
             Some((0, vec![]))
         };
         assert_eq!(join("-open 1", Some("tag"), &mut nmcli, &mut connect), JOINED);
-        assert_eq!(calls, ["--ask|device|wifi|connect|-open 1|name|-open 1 tag"]);
+        assert_eq!(calls, ["device|wifi|connect|-open 1|name|-open 1 tag"]);
     }
 
     #[test]
@@ -1178,7 +1239,7 @@ mod tests {
     fn process(first: &str, what: &str, dir: &Path) -> Command {
         let mut c = Command::new("sh");
         c.args(["-c", &format!("{first}\nexec \"$0\" --exact installwifi::tests::process_for_the_signals --nocapture")]);
-        c.arg(std::env::current_exe().unwrap()).env("INSTALLWIFI_TEST", format!("{what} {}", dir.display())).stdout(Stdio::null());
+        c.arg(std::env::current_exe().unwrap()).env("INSTALLWIFI_TEST", format!("{what} {}", dir.display())).stdin(Stdio::null()).stdout(Stdio::null());
         c
     }
 
@@ -1224,6 +1285,155 @@ esac
             let status = child.wait().unwrap();
             assert!(start.elapsed() < Duration::from_secs(50), "{signal}: nmcli was not ended");
             assert_eq!((status.code(), w.at("profile").exists(), w.at("deleted").exists()), (Some(REFUSED.into()), false, true), "{signal}");
+        }
+    }
+
+    /// An nmcli as the real one is with the network `New Net`, whose password is `right one`: it has
+    /// its profile from the first attempt, asks only with --ask, and each answer is a line of `got`.
+    /// `before`: what it does first when it is given one.
+    fn nmcli_that_needs_a_password(w: &World, before: &str) {
+        w.write("nmcli", &format!(r#"#!/bin/sh
+cd "${{0%/*}}" || exit 9
+case "$*" in
+"-g uuid,type connection show") ;;
+"connection modify id "*) echo > renamed ;;
+"connection delete id "*) rm profile ;;
+"device wifi connect New Net name New Net "*)
+	echo "$6" > profile; echo "Passwords or encryption keys are required"
+	echo "Warning: password for 'psk' not given in 'passwd-file' and nmcli cannot ask without '--ask' option." >&2; exit 4 ;;
+"--ask device wifi connect New Net name New Net "*)
+	{before}
+	read -r key; printf '%s\n' "$key" >> got; echo "Password (psk): ****"
+	[ "$key" = "$(printf '\025right one')" ] || {{ echo "Error: Connection activation failed." >&2; exit 4; }} ;;
+*) exit 9 ;;
+esac
+"#));
+        std::fs::set_permissions(w.at("nmcli"), Permissions::from_mode(0o755)).unwrap();
+        for f in ["got", "renamed", "asked"] {
+            let _ = std::fs::remove_file(w.at(f));
+        }
+    }
+
+    /// A person at a terminal where `join` runs.
+    struct Person {
+        keyboard: File,
+        terminal: File,
+        was: Vec<u8>,
+        child: std::process::Child,
+        /// All that the terminal has shown.
+        seen: String,
+    }
+
+    impl Person {
+        fn new(w: &World) -> Person {
+            let (keyboard, terminal) = privtty::terminal();
+            let mut c = process("", "join", &w.dir);
+            let end = || Stdio::from(terminal.try_clone().unwrap());
+            c.stdin(end()).stdout(end()).stderr(end());
+            let was = Person::settings(&terminal);
+            Person { child: c.spawn().unwrap(), keyboard, terminal, was, seen: String::new() }
+        }
+        fn settings(terminal: &File) -> Vec<u8> {
+            let said = Command::new("stty").arg("-a").stdin(terminal.try_clone().unwrap()).output().unwrap();
+            assert!(said.status.success());
+            said.stdout
+        }
+        fn types(&mut self, keys: &str) {
+            self.keyboard.write_all(keys.as_bytes()).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        fn sees(&mut self, limit: Duration) {
+            while privtty::ready(&self.keyboard, limit) {
+                let mut some = [0; 4096];
+                let n = self.keyboard.read(&mut some).unwrap();
+                self.seen += &String::from_utf8_lossy(&some[..n]);
+            }
+        }
+        fn waits_for(&mut self, what: &str) {
+            let start = std::time::Instant::now();
+            while !self.seen.contains(what) {
+                assert!(start.elapsed() < Duration::from_secs(20), "no {what:?} in {:?}", self.seen);
+                self.sees(Duration::from_millis(50));
+            }
+        }
+        /// The exit status. The terminal is as it was, has shown none of `typed`, and has nothing
+        /// of it for the next program.
+        fn leaves(mut self, what: &str, typed: &[&str]) -> Option<i32> {
+            let start = std::time::Instant::now();
+            let status = loop {
+                if let Some(status) = self.child.try_wait().unwrap() {
+                    break status;
+                }
+                if start.elapsed() > Duration::from_secs(20) {
+                    let _ = self.child.kill();
+                    panic!("{what}: it goes on");
+                }
+                self.sees(Duration::from_millis(50));
+            };
+            self.sees(Duration::from_millis(100));
+            for typed in typed {
+                assert!(!self.seen.contains(typed), "{what}: {:?}", self.seen);
+            }
+            assert!(Person::settings(&self.terminal) == self.was, "{what}");
+            // What the next program reads: with what is left from before, if there is any.
+            self.keyboard.write_all(b"next\n").unwrap();
+            let mut line = [0; 64];
+            let n = self.terminal.read(&mut line).unwrap();
+            assert_eq!(String::from_utf8_lossy(&line[..n]), "next\n", "{what}");
+            status.code()
+        }
+    }
+
+    #[test]
+    fn nothing_typed_at_the_question_is_shown_or_left() {
+        let w = World::new("person");
+        let wait = |f: &str| {
+            let start = std::time::Instant::now();
+            while !w.at(f).exists() {
+                assert!(start.elapsed() < Duration::from_secs(20), "no {f}");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        for (what, before, password, status, got) in [
+            ("the right password", "", "right one", JOINED, "\u{15}right one\n"),
+            ("another one", "", "other one", REFUSED, "\u{15}other one\n"),
+            ("nmcli's time is over", "echo 'Error: Timeout 90 sec expired.' >&2; exit 3", "right one", TIME_OVER, ""),
+            ("the network has gone", "exit 10", "right one", NOT_FOUND, ""),
+            ("the saved one is tried before it asks", "[ -e tried ] || { echo > tried; exit 4; }", "right one", JOINED, "\u{15}right one\n"),
+        ] {
+            nmcli_that_needs_a_password(&w, &format!("echo > asked; sleep 1; {before}"));
+            let mut person = Person::new(&w);
+            person.waits_for("Password");
+            let (first, rest) = password.split_at(5);
+            person.types(first);
+            // No nmcli runs while it is typed, so none has a time that could be over.
+            assert!(!w.at("asked").exists(), "{what}");
+            person.types(rest);
+            person.types("\n");
+            wait("asked");
+            person.types("more\nafter it");
+            assert_eq!(person.leaves(what, &[first, rest, "more", "after it"]), Some(status.into()), "{what}");
+            assert_eq!(std::fs::read_to_string(w.at("got")).unwrap_or_default(), got, "{what}");
+            assert_eq!((w.at("profile").exists(), w.at("renamed").exists()), (status == JOINED, status == JOINED), "{what}");
+            let _ = std::fs::remove_file(w.at("profile"));
+        }
+    }
+
+    #[test]
+    fn a_question_that_is_left_leaves_nothing() {
+        let w = World::new("left");
+        nmcli_that_needs_a_password(&w, "echo > asked");
+        for end in ["-HUP", "-INT", "-TERM", "-QUIT", "\n", "\u{4}", "right\u{3}"] {
+            let mut person = Person::new(&w);
+            person.waits_for("Password");
+            if end.starts_with('-') {
+                person.types("right");
+                assert!(Command::new("kill").args([end, &person.child.id().to_string()]).status().unwrap().success());
+            } else {
+                person.types(end);
+            }
+            assert_eq!(person.leaves(end, &["right"]), Some(REFUSED.into()), "{end:?}");
+            assert_eq!((w.at("asked").exists(), w.at("profile").exists()), (false, false), "{end:?}");
         }
     }
 
@@ -1314,7 +1524,9 @@ esac
         let short = "said=refused: wifi-join: could not join Net 1; if it has a password, check it and try again\n";
         let long = "said=refused: wifi-join: could not join Net 1; if it has a password, check it. Before another attempt a saved one may have to go, in a shell: nmcli connection delete <network>\n";
         let name = "said=refused: wifi-join: could not join Net 1: no network with such a name can be joined here; use another one, or a cable\n";
-        for (helper, status, says) in [(Some("exit 0"), 0, "said=ok: joined Net 1\n"), (Some("exit 1"), 1, short), (Some("exit 2"), 1, long), (Some("exit 3"), 1, name), (Some("exit 64"), 1, long), (Some("kill -ABRT $$"), 1, long), (None, 1, long)] {
+        let late = "said=refused: wifi-join: could not join Net 1: the time for it was over; try again\n";
+        let away = "said=refused: wifi-join: could not join Net 1: no network of this name is in reach; go nearer and try again, or use another one\n";
+        for (helper, status, says) in [(Some("exit 0"), 0, "said=ok: joined Net 1\n"), (Some("exit 1"), 1, short), (Some("exit 2"), 1, long), (Some("exit 3"), 1, name), (Some("exit 4"), 1, late), (Some("exit 5"), 1, away), (Some("exit 64"), 1, long), (Some("kill -ABRT $$"), 1, long), (None, 1, long)] {
             let called = if helper.is_some() { "join Net 1\n" } else { "" };
             assert_eq!(installer(&w, &["die", "cmd_ask"], helper, &format!("{states}cmd_ask\n")), (Some(status), says.into(), called.into()), "{helper:?}");
         }
