@@ -115,6 +115,10 @@ git tag -f "$tag" > /dev/null
 for v in $VARIANTS; do
 	mkdir -p "$(dir "$v")/kernel"
 	for f in "$PRODUCT_ID.iso" "$PRODUCT_ID.cdx.json" initrd.img kernel/vmlinuz; do cp "$ROOT/$(dir "$v")/$f" "$(dir "$v")/$f"; done
+	# The network pack (T02.17) is beside the root filesystem, whose net-pack.conf names it.
+	[ -e "$ROOT/$(dir "$v")/net-pack.img" ] || continue
+	mkdir -p "$(dir "$v")/rootfs/etc/os"
+	for f in net-pack.img rootfs/etc/os/net-pack.conf; do cp "$ROOT/$(dir "$v")/$f" "$(dir "$v")/$f"; done
 done
 refused "the images of CI, with os.test=1" "os.test=1" sign "$tag" "$key" "$tmp/no" "$tmp/rebuild.proof"
 

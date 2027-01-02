@@ -95,8 +95,12 @@ rejects a value that is not in `VARIANTS`, and every build command runs the same
 recipe before it builds. The image says which variant it is in `VARIANT_ID` of
 `/etc/os-release`. Most tests run in `core-vm`. `core-hw` and `desktop` are built and booted in
 QEMU, `core-hw` from a virtio and from an NVMe disk (`test/hw-boot.sh`). They have the drivers
-for the storage, the keyboard and the console of a laptop (`recipe/modules-hw.list`); they carry
-no firmware and no drivers for its network cards yet, and were never started on real hardware.
+for the storage, the keyboard and the console of a laptop (`recipe/modules-hw.list`) and for
+its network cards. The wired ones are in the UKI (`recipe/modules-net.list`). The wireless ones
+(`recipe/modules-wifi.list`) and their firmware are in a file on the ISO, the network pack, which
+the running system checks against a hash in the UKI: a UKI started without the ISO has no Wi-Fi.
+`test/net-medium.sh` boots `core-hw` with five network cards of QEMU; no variant was ever started
+on real hardware, and no wireless card was tried.
 
 `core-vm` has a small set of services (mdev, DHCP on `eth0`). On `core-hw` and `desktop` the
 network belongs to NetworkManager, with iwd for Wi-Fi: a wired interface gets its address by
