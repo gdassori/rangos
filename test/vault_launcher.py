@@ -29,7 +29,8 @@ EMPTY = r"^ *\u2502 > +\u2502"  # the box of the launcher on the console, with n
 SH = r"""
 S=/dev/shm
 has() { timeout 10 wl-paste -n 2>/dev/null | cmp -s - "$S/$1"; }
-held() { sed 's/.*) //' "/proc/$1/stat" | awk '{ s = $20 } END { getline < "/proc/uptime"; printf "%d", $1 - s / 100 }'; }
+# held <pid>: how many seconds it has run; nothing when it has ended (not the uptime of the machine).
+held() { sed 's/.*) //' "/proc/$1/stat" 2>/dev/null | awk '{ s = $20 } END { if (s == "") exit; getline < "/proc/uptime"; printf "%d", $1 - s / 100 }'; }
 wait_for() { n=0; until "$@" || [ $n -ge @LONG@ ]; do n=$((n + 1)); sleep 1; done; [ $n -lt @LONG@ ]; }
 running() { pgrep -u "$(id -u)" -f '^/usr/bin/rang vault' || pgrep -x wl-copy; }
 ended() { ! running > /dev/null; }
@@ -194,7 +195,7 @@ pkill -KILL -x os-launcher; sleep 1; echo "LEFT: $(pgrep -x os-launcher | wc -l)
     more = d.desk(r"""
 [ "$(cat $S/typed)" = "$(cat $S/s1)" ] && echo PASTED
 p=$(pgrep -x wl-copy); has s1 && echo "STILL: $(held $p)"
-n=0; while has s1 && [ $n -lt 90 ]; do t=$(held $p); n=$((n + 1)); sleep 0.5; done; echo "HELD: $t"
+n=0; while has s1 && [ $n -lt 90 ]; do now=$(held $p); t=${now:-$t}; n=$((n + 1)); sleep 0.5; done; echo "HELD: $t"
 wait_for ended; running; timeout 10 wl-paste -n 2>&1 | sed 's/^/AFTER: /'; said
 find $XDG_RUNTIME_DIR /tmp -name 'wl-copy*'""", 150)
     check("it is pasted into a terminal with the keys for that", "PASTED" in more, more)

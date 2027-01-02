@@ -358,16 +358,30 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   leaves), and a second nmcli gets it on its stdin. The echo is off from the start to the end, and what is typed and not read is dropped.
   A time-out and a network that is not in reach have words of their own. One that has gone since the last scan
   is refused by NM in the same words as a wrong password. `nmcli --ask` in a shell is as it was.
-- **Two radios** (open, F122, iwd 3.12): iwd deletes the interface the kernel made for a new radio and makes
-  `wlan<number of the radio>` itself. If another radio gets that name in between, or has it, iwd fails
-  ("NEW_INTERFACE failed") and that radio has no interface until iwd is started again. Seen with two
-  simulated radios, 4 of 28 loads with a slowed kernel; with one radio in none of 31. With iwd's
-  `[DriverQuirks] DefaultInterface=` for the driver, 0 of 30 (24 of them slowed).
-- **iwd not on the bus when NM starts** (open): NM (1.58.1) asks for iwd once, when it has a Wi-Fi interface. If
-  iwd is not on the bus then, there is no Wi-Fi until NM is started again; starting iwd again does not help.
-  OpenRC starts iwd first but does not wait for it to be on the bus. Simulated, one radio: 12 of 12 starts
-  in that order were right, 9 of 9 with iwd 1 s late or more were not.
-- `test/wifi.sh` meets neither: its second radio leaves before iwd starts, and NM starts when iwd is on the bus.
+- **NM starts when iwd is on the bus** (F126: `start_pre` in `/etc/conf.d/networkmanager` runs `iwd-wait`, another
+  name of `rang`, on the medium and the disk). NM (1.58.1) asks for iwd once, when it has a Wi-Fi interface. If iwd is not on the bus then, there
+  is no Wi-Fi until NM is started again, also on a machine with one radio, and OpenRC starts iwd first but
+  does not wait for it. In emulation, with iwd 1 to 5 s late: Wi-Fi lost in 9 of 9 starts, in none of 12
+  with the wait. It ends after 10 s, with a line in the log. Without a radio, or when iwd does not run, it is
+  skipped. (Measured with the same wait as a shell function of up to 50 tries.) What that added to the start of NM in the usual order, medians of 12 in turns, emulated on a busy
+  machine: 1.95 s for 1.71 s with a radio, 1.44 s for 1.46 s without one.
+  iwd that dies and is started again is found by NM itself. Not covered: iwd is dead when NM first asks and
+  is started later; then NM has to be started again (`rc-service networkmanager restart`). To close it, iwd's
+  service would have to restart NM, which takes the wired link down as well; not done.
+- **Two radios** (open, F122, iwd 3.12): iwd deletes the interface the driver made for a new radio and makes
+  `wlan<number of the radio>` itself. If a second radio is registered between the two and gets that name,
+  iwd fails ("NEW_INTERFACE failed") and the first radio has no interface until iwd is started again.
+  Seen with two simulated radios, registered one right after the other: 4 of 28 loads with a slowed kernel;
+  with one radio in none of 31. Radios that are there before iwd starts are safe, whatever their names.
+  - Why iwd does so (its source, `src/manager.c`): it wants one interface of a known kind for each radio, owned
+    by its own socket, so that the kernel removes it when iwd ends. It keeps the driver's for a list of
+    drivers (rtl81*, rtl87*, rtl88*, rtw_*, brcmfmac, bcmsdh_sdmmc), because one of them crashes the kernel when
+    it is deleted. The source names no driver for which keeping it is bad.
+  - `[DriverQuirks] DefaultInterface=*` closes it (0 of 30), and is not set. It would change the way of every
+    machine, for drivers with which nobody here has tried it, to close a gap between two messages to the
+    kernel in machines whose radios come at the same moment. And iwd restarted with it on a running
+    system finds no interface at all: its own went with the old process.
+- `test/wifi.sh` moves its second radio away before iwd starts, so it does not meet F122.
 
 ### D03.6 Time
 - Decision: chrony (300 KiB; root delta +0.16 MB xz) with `makestep 1 3`, `rtcsync`, `pool pool.ntp.org iburst`.
