@@ -11,6 +11,7 @@ it is absent (for example, in a development checkout). The theme names are
 - `rang theme contrast` selects high contrast.
 - `rang ui scale 1.5` sets the scale between 1.0 and 2.5. It is the scale of sway's outputs: windows and
   their text grow together, and the font size in the generated files stays the same.
+  A sway configuration of your own has to include the generated `sway.conf` for it, or set the scale itself.
 - `rang ui motion off` disables animations; `rang ui motion on` restores them.
 
 Every command accepts `--json`. The object has `theme`, numeric `scale`, boolean
