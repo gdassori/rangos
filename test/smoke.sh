@@ -15,8 +15,8 @@
 #   - `vw check` works in the guest (a sound view passes, a view with an F6 error is
 #     refused) and passes on every view the image ships.
 # Items of the suite a later task owns are printed as `skip - <item> (<task>)`, never as
-# `ok`: the Wi-Fi emulation (T10.5), and the shipped views while the image ships none
-# (T11.3). Not here, because they belong to the installed cells: the update dry-run, `ao htop` / `apk del htop` across a reboot and the ownership audit.
+# `ok`: the shipped views while the image ships none (T11.3). So is Wi-Fi, which has a test of
+# its own (test/wifi.sh). Not here, because they belong to the installed cells: the update dry-run, `ao htop` / `apk del htop` across a reboot and the ownership audit.
 #
 # --pending net=<task>: the cell declares (in test/matrix.toml) that the network of this
 # image is not there yet and which task owns it. The network checks are still made: while
@@ -146,7 +146,7 @@ elif line "NET_ADDR_RC=0" && line "NET_ROUTE_RC=0"; then
 else
 	skip "network up over Ethernet: not on this image yet ($pending_net; the guest's interfaces: $(tagval INTERFACES))"
 fi
-skip "network up over Wi-Fi, mac80211_hwsim in the guest and hostapd beside it (T10.5)"
+skip "network up over Wi-Fi: test/wifi.sh"
 check "'rang status' exits 0" line "RANG_STATUS_RC=0"
 check "no tmux is running after the boot" line "TMUX_AT_BOOT="
 check "'rang session' starts the tmux layout on demand: $(tagval SESSION_LS)" eval 'line SESSION_RC=0 && line "SESSION_LS=$PRODUCT_ID 0:agent 1:sh"'

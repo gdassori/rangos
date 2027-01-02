@@ -105,7 +105,7 @@ fn notice(now: Usage, emptied: &[&str], in_part: &[&str]) -> String {
 
 /// `O_DIRECTORY | O_NOFOLLOW` of open(2): these two have other values on other machines.
 #[cfg(target_arch = "x86_64")]
-const DIRECTORY_ITSELF: i32 = 0o200000 | 0o400000;
+pub(crate) const DIRECTORY_ITSELF: i32 = 0o200000 | 0o400000;
 
 /// How many levels below the cache are open at once. A directory deeper than that is moved
 /// up into the cache itself and emptied from there, so that neither the open files nor the
@@ -113,7 +113,7 @@ const DIRECTORY_ITSELF: i32 = 0o200000 | 0o400000;
 const LEVELS: u32 = 32;
 
 /// The name `name` in the open directory `dir`, wherever that directory is by now.
-fn at(dir: &File, name: &OsStr) -> PathBuf {
+pub(crate) fn at(dir: &File, name: &OsStr) -> PathBuf {
     Path::new("/proc/self/fd").join(dir.as_raw_fd().to_string()).join(name)
 }
 

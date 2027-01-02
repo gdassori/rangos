@@ -48,8 +48,8 @@ must be exactly their lock's, name and version. A file is used only if it has th
 a signature of one of the Alpine keys pinned in `keys/alpine/` (never the build container's own
 `/etc/apk/keys`; the key files are checked against `keys/alpine/SHA256SUMS` first). A lock that
 names a version the mirror no longer has, or other bytes, stops the build with the name of the
-package. `./build.sh lock` is the only command that writes the lock files. The downloaded
-packages are kept in `out/.cache/apk`.
+package. `./build.sh lock` is the only command that writes the lock files; `test/wifi.lock`, for
+the access point of a test, is one more. The downloaded packages are kept in `out/.cache/apk`.
 
 The build is reproducible: two builds of the same commit in the same image mode give the same UKI and ISO,
 byte for byte. The only time in them is `SOURCE_DATE_EPOCH`, by default the time of the commit.
@@ -113,8 +113,8 @@ before it: https works before chronyd has set the right time (`test/clock.sh`).
 
 An installed system has the same network, whichever variant installed it, with the same files
 (`test/installed-network.sh`); its log is in `/var/log/messages`. A Wi-Fi network joined on the
-live medium comes along with its passphrase, in a file only root can read and which the history
-of `/etc` leaves out.
+live medium comes along with its passphrase, in files only root can read and which the history
+of `/etc` leaves out. Joining is tested with simulated radios (`test/wifi.sh`).
 
 The recipe also carries the version and the channel of the release it builds
 (`PRODUCT_VERSION`: `X.Y.Z`, or `X.Y.0-beta.N` for a beta; `CHANNEL`: `stable` or `beta`), and
