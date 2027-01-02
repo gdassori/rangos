@@ -36,8 +36,13 @@ Usage: installer <subcommand> [args...]
                               serial line ttyS0 instead, with a login there (T02.19).
                               --keyboard <name>: the keyboard layout of the installed
                               system, from the question for the passphrase on (F95).
+                              --timezone <place>: its time zone, as `timezone` below takes
+                              it (F153). UTC if none is given; the output names it.
                               The firmware packages are those `plan` shows; if the
-                              package index cannot give them the disk is not touched.
+                              package index cannot give them, the desktop or an extra
+                              package, the disk is not touched.
+                              --desktop yes|no: with the desktop or without (T08.22);
+                              `plan` takes it too and says what it needs on the disk.
   plan and run also take --described-machine <file>, for tests only: the firmware is
                               picked for the machine the file describes, not for this one.
                               Refused unless the kernel command line has os.test=1; `plan`
@@ -48,8 +53,8 @@ Usage: installer <subcommand> [args...]
 The wizard (the views of /usr/share/<product id>/installer, run one after the other by
 /usr/libexec/os/installer-wizard). Options take `--name value` or `--name=value`.
   installer answers <file>    takes hostname, user, the two secret files, timezone,
-                              keyboard, packages_extra and serial_console from an answers
-                              file as the wizard's answers. Never the disk: it is chosen, and
+                              keyboard, packages_extra, serial_console and desktop from an
+                              answers file as the wizard's answers. Never the disk: it is chosen, and
                               its name typed, in the disk step.
   installer keyboard <name>   the keyboard layout (F95): on the text consoles of this
                               machine at once, and on the installed system. Passphrases
@@ -57,6 +62,12 @@ The wizard (the views of /usr/share/<product id>/installer, run one after the ot
   installer keyboard-ready    status 0 if the text console it is typed on has the layout that
                               was chosen, or if it is typed somewhere else.
   installer keyboards         the layouts there are: name, a tab, what it is called.
+  installer timezone <place>  the time zone of the installed system (F153): its name, or a
+                              city or country in any case (rome, "new york", italy). Refused
+                              if there is no such one, and if there are several, which it
+                              names. --proposed: the one the keyboard layout suggests.
+  installer timezones [<place>]
+                              the time zones there are, or those of <place>.
   installer next              prints the step to show: the one a view asked for with
                               `step`, else the current one again (the first one on a
                               fresh system). Status 1 when the wizard is over.
@@ -82,7 +93,8 @@ The wizard (the views of /usr/share/<product id>/installer, run one after the ot
   installer agent-login       what this version does about the agent and a local model:
   installer model-plan        both are left for later; nothing is asked or downloaded.
   installer summary           the chosen disk and account, one tab-separated line.
-  installer show <what>       one line on keyboard, network, disk, luks, user or install.
+  installer show <what>       one line on keyboard, timezone, network, disk, luks, user,
+                              desktop or install.
   installer said              the last answer a verb gave a view (a refusal, mostly).
   installer log               follows the output of the background install.
   installer recovery-key      the recovery key, once the install has ended well.
@@ -102,12 +114,14 @@ value is part of the value; a key given twice takes its last value. Keys:
   hostname             the installed system's hostname
   user                 the one user account's login name
   user_password_file   path to a file holding that account's password
-  timezone             optional; an Africa/Europe/... zoneinfo name; skipped if absent or
-                       if tzdata is not installed
+  timezone             optional; the time zone, e.g. "Europe/Rome", or what `installer
+                       timezone` takes; UTC if absent
   keyboard             optional; the keyboard layout, one of `installer keyboards`; us if
                        absent
   packages_extra       optional; extra apk package names, space-separated
   serial_console       optional; "yes": the installed system asks and answers on its serial
                        line ttyS0, not on its screen (--serial-console); "no" is the default
+  desktop              optional; "yes": with the desktop, which the login then starts; "no":
+                       the text session (--desktop). Absent: DESKTOP_DEFAULT below
 
 Example: test/answers.toml.

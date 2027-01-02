@@ -1,8 +1,8 @@
 [2m┌[0;1m System log [0;2m──────────────────────────────────────────────────────────────────────────────────────┐
 ├──[0m messages [2m──────────────────────────────────────────────────────────────────────────────────────┤
-│[0m   Dec 28 01:21:57 rangos syslog.info syslogd started: BusyBox v1.38.0                            [2m│
-│[0m   Dec 28 01:21:57 rangos user.notice showcase: the showcase started the system logger            [2m│
-│[0m   Dec 28 01:21:58 rangos user.notice view: sent from the form of this view                       [2m│
+│[0m   Jan  1 23:42:30 rangos syslog.info syslogd started: BusyBox v1.38.0                            [2m│
+│[0m   Jan  1 23:42:30 rangos user.notice showcase: the showcase started the system logger            [2m│
+│[0m   Jan  1 23:42:31 rangos user.notice view: sent from the form of this view                       [2m│
 ├──────────────────────────────────────────────────────────────────────────────────────────────────┤
 │[0m   [1mAdd a note:[0m                                                                                    [2m│
 │[0m [1m[38;5;12m█[0m   [1mMessage: [0mtyped, not sent[7m_[0m                                                                    [2m│
