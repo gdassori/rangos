@@ -417,7 +417,10 @@ def encrypted(q, disk, second):
         check("Done-check: `exit` there brings the launcher back at once", good and "FRONT: os-launcher" in out and is_the_box(lines) and not beside_the_box(lines),
               out + "\n".join(lines))
         notice = "The disk is 96 % full: 1.0 GiB left."
-        out = m.root(f"mkdir -p /run/os; echo '{notice}' > /run/os/disk.notice; sleep 2; screen; rm /run/os/disk.notice; sleep 2; echo; screen", 30)
+        # The launcher reads it again after `os-status`, a script: that takes a while on a slow machine.
+        shows = "{ tr -d '\\0' < /dev/vcs1 | grep -q 'The disk is'; }"
+        out = m.root(f"mkdir -p /run/os; echo '{notice}' > /run/os/disk.notice; n=0; until {shows} || [ $n -ge 20 ]; do n=$((n + 1)); sleep 1; done; sleep 1; screen; "
+                     f"rm /run/os/disk.notice; n=0; while {shows} && [ $n -lt 20 ]; do n=$((n + 1)); sleep 1; done; sleep 1; echo; screen", 60)
         there, gone = (screen_of(x)[0] for x in (out.split("\n\n") + [""])[:2])
         check("a notice that the disk is full, written while the launcher is on the screen, stands above its box, and goes when it is taken away",
               [x.strip() for x in beside_the_box(there)] == [notice] and is_the_box(there) and is_the_box(gone) and not beside_the_box(gone), "\n".join(there + gone))
