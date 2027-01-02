@@ -19,6 +19,7 @@
 //! Three are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6),
 //! `installwifi` what the installer does with Wi-Fi networks (T03.1).
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -163,6 +164,13 @@ pub fn run(table: &Table, args: &[String], pkg_fallback: bool) -> ExitCode {
     let mut out = std::io::stdout();
     let mut err = std::io::stderr();
     ExitCode::from(dispatch(table, args, pkg_fallback, &mut out, &mut err))
+}
+
+/// The arguments of the program `name`, which takes only text. `None`, and a line that says so, if one
+/// of them is none.
+pub fn text(name: &str, args: impl IntoIterator<Item = OsString>, err: &mut dyn Write) -> Option<Vec<String>> {
+    let all: Result<Vec<_>, _> = args.into_iter().map(OsString::into_string).collect();
+    all.inspect_err(|_| drop(writeln!(err, "{name}: an argument is not UTF-8 text"))).ok()
 }
 
 /// Same as `run`, but returns the raw exit code and writes to the given

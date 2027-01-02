@@ -2500,6 +2500,7 @@ cmd_ask() {
 			case $wj_rc in
 				0) state_set said "ok: joined $ssid" ;;
 				1) die "wifi-join: could not join $ssid; if it has a password, check it and try again" ;;
+				3) die "wifi-join: could not join $ssid: no network with such a name can be joined here; use another one, or a cable" ;;
 				*) die "wifi-join: could not join $ssid; if it has a password, check it. Before another attempt a saved one may have to go, in a shell: nmcli connection delete <network>" ;;
 			esac ;;
 		*) die "ask: nothing known as '$what'" ;;
@@ -2721,7 +2722,8 @@ cmd_links() {
 # is refused with that reason. A network joined here is carried over to the disk (carry_wifi).
 cmd_wifi_list() {
 	command -v nmcli >/dev/null 2>&1 || exit 0
-	nmcli -t -f signal,ssid device wifi list 2>/dev/null || true
+	# -e no: the name as it is, without a backslash before a colon: it is what wifi-join gets.
+	nmcli -t -e no -f signal,ssid device wifi list 2>/dev/null || true
 	exit 0
 }
 
@@ -3009,7 +3011,7 @@ cmd_help() {
 		exit 0
 	fi
 	case $1 in
-		network) echo "network: Ethernet connects by itself; Wi-Fi needs NetworkManager on the medium. The step can be skipped, but the install itself downloads packages (installer net-state to check)." ;;
+		network) echo "network: Ethernet connects by itself; Wi-Fi needs NetworkManager on the medium, and a network whose name is not text (UTF-8) is not listed and cannot be joined. The step can be skipped, but the install itself downloads packages (installer net-state to check)." ;;
 		disk) echo "disk: pick the disk to erase; type its exact name to choose it (installer plan --disk <disk> to preview, with the firmware picked for this machine; nothing is changed). The medium this installer runs from is not listed." ;;
 		luks) echo "luks: the disk-encryption passphrase, asked twice on the terminal, never shown; the disk is always encrypted." ;;
 		user) echo "user: the one account's name and password (asked on the terminal), plus the hostname and the time zone (type a city or a country; UTC without one)." ;;

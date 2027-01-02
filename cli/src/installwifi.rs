@@ -16,9 +16,9 @@
 //! such a file: it is root's alone, and git ignores it.
 //!
 //! `installer-wifi join <network>` joins a network in the wizard: nmcli asks for the password
-//! itself, on the terminal. Its exit status says what came of it (`JOINED`, `REFUSED`, `LEFT`). Here
-//! the name of the network is an argument, of this program and of nmcli, which takes it no other way.
-//! The password never is.
+//! itself, on the terminal. Its exit status says what came of it (`JOINED`, `REFUSED`, `LEFT`,
+//! `NAME_NOT_TAKEN`). Here the name of the network is an argument, of this program and of nmcli, which
+//! takes it no other way. The password never is.
 use crate::diskwatch::{at, DIRECTORY_ITSELF};
 use crate::{privd, privtty, repair, sub, vaultwifi};
 use std::ffi::{OsStr, OsString};
@@ -44,8 +44,10 @@ const GIT_WITHIN: Duration = Duration::from_secs(60);
 const JOINED: u8 = 0;
 const REFUSED: u8 = 1;
 const LEFT: u8 = 2;
+/// Nothing was tried: no network of this name can be joined here (`can_name`).
+const NAME_NOT_TAKEN: u8 = 3;
 
-pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+pub fn run(args: &[OsString], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     match args {
         [verb, target] if verb == "carry" => match carry(Path::new(target)) {
             Ok(counts) => u8::from(out.write_all(counts.says().as_bytes()).is_err()),
@@ -55,9 +57,13 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
                 1
             }
         },
-        [verb, network] if verb == "join" => {
-            join_here(network, &mut nmcli, OsStr::new("nmcli"))
-        }
+        [verb, network] if verb == "join" => match network.to_str().filter(|name| can_name(name)) {
+            Some(network) => join_here(network, &mut nmcli, OsStr::new("nmcli")),
+            None => {
+                let _ = writeln!(err, "{NAME}: no network with such a name can be joined here");
+                NAME_NOT_TAKEN
+            }
+        },
         _ => {
             let _ = writeln!(err, "usage: {NAME} carry <target> | join <network>");
             64
@@ -112,11 +118,13 @@ fn names_it(mut git: Command, path: &OsStr) -> bool {
 }
 
 /// The Wi-Fi networks of the medium: carried over, never joined there, joined and not carried over.
+/// `unread`: profiles of any kind of network, since what cannot be read does not say of which.
 #[derive(Debug, Default, PartialEq)]
 struct Counts {
     carried: usize,
     unknown: usize,
     failed: usize,
+    unread: usize,
 }
 
 impl Counts {
@@ -126,6 +134,7 @@ impl Counts {
             (self.carried, format!("Wi-Fi networks joined on this medium and carried over: {}\n", self.carried)),
             (self.unknown, format!("Wi-Fi networks not carried over, because this medium was never connected to them: {}\n", self.unknown)),
             (self.failed, format!("WARNING: Wi-Fi networks joined on this medium that could not be carried over: {}. Join them again on the installed system: nmtui, or nmcli --ask device wifi connect <network>\n", self.failed)),
+            (self.unread, format!("WARNING: network profiles of this medium that could not be read, and were not carried over: {}\n", self.unread)),
         ];
         lines.into_iter().filter(|(n, _)| *n > 0).map(|(_, line)| line).collect()
     }
@@ -282,7 +291,12 @@ impl Carry<'_> {
         names.retain(|name| !name.as_bytes().starts_with(b"."));
         names.sort();
         for name in names {
-            let Ok(profile) = open_file(&dir, &name).and_then(Secret::of) else { continue };
+            let Ok(profile) = open_file(&dir, &name).and_then(Secret::of) else {
+                // What is neither a file nor a link is no profile.
+                let is = at(&dir, &name).symlink_metadata();
+                counts.unread += usize::from(is.is_ok_and(|is| is.is_file() || is.is_symlink()));
+                continue;
+            };
             if !matches!(value(&profile.0, "connection", "type"), Some("wifi" | "802-11-wireless")) {
                 continue;
             }
@@ -318,12 +332,29 @@ impl Carry<'_> {
     }
 
     /// Both files, or none: a profile alone would never be joined. All that can be known before is
-    /// looked up before the first one is written.
+    /// looked up before the first one is written. Of two files only one that was written here is
+    /// taken away again.
     fn network(&mut self, name: &OsStr, profile: &Secret, uuid: &str) -> io::Result<()> {
         let iwd = self.iwd(&profile.0, uuid)?;
-        let dir = self.put(PROFILES, name, profile)?;
+        let new = if self.carried(PROFILES, name, profile) {
+            self.left_out(PROFILES, name)?;
+            None
+        } else {
+            Some(self.put(PROFILES, name, profile)?)
+        };
         let Some((file, text)) = iwd else { return Ok(()) };
-        self.put(IWD, &file, &text).map(drop).inspect_err(|_| drop(std::fs::remove_file(at(&dir, name))))
+        self.put(IWD, &file, &text).map(drop).inspect_err(|_| drop(new.map(|dir| std::fs::remove_file(at(&dir, name)))))
+    }
+
+    /// True if this file is on the disk already, as `put` leaves it: by another profile of the same
+    /// network, or when `carry` ran before.
+    fn carried(&self, path: &str, name: &OsStr, text: &Secret) -> bool {
+        let there = || {
+            let file = open_file(&open_dir(&self.target, path, false)?, name)?;
+            self.roots_alone(&file)?;
+            Secret::of(file)
+        };
+        there().is_ok_and(|there| there.0 == text.0)
     }
 
     /// What iwd itself keeps of the network of this profile, the name and the text of its file, if
@@ -336,9 +367,7 @@ impl Carry<'_> {
         let ssid = ssid(self.nmcli, uuid).filter(|s| !s.is_empty()).ok_or(ErrorKind::NotFound)?;
         let name = iwd_name(&ssid, kind);
         let text = Secret::of(open_file(&open_dir(&self.medium, IWD, false)?, &name)?)?;
-        // A second profile of the same network: its file is there, carried with the first one.
-        let there = open_dir(&self.target, IWD, false).and_then(|dir| Secret::of(open_file(&dir, &name)?));
-        if there.is_ok_and(|there| there.0 == text.0) {
+        if self.carried(IWD, &name, &text) {
             return Ok(None);
         }
         self.free(IWD, &name)?;
@@ -387,12 +416,24 @@ impl Carry<'_> {
         fchown(&file, Some(self.owner.0), Some(self.owner.1))?;
         step(Step::Mode, path)?;
         file.set_permissions(Permissions::from_mode(0o600))?;
+        self.roots_alone(&file)
+    }
+
+    /// An error if anybody but root could read this file, or change it.
+    fn roots_alone(&self, file: &File) -> io::Result<()> {
         let is = file.metadata()?;
         if (is.mode() & 0o7777, is.uid(), is.gid()) == (0o600, self.owner.0, self.owner.1) { Ok(()) } else { Err(ErrorKind::PermissionDenied.into()) }
     }
 }
 
 // --- join -------------------------------------------------------------------------------------
+
+/// False for a name that nmcli would take for an option of its own: `--ask` or `--show-secrets`, also
+/// shortened and with one dash, which it looks for among all its arguments.
+fn can_name(network: &str) -> bool {
+    let option = network.strip_prefix("--").or(network.strip_prefix('-')).unwrap_or_default();
+    option.is_empty() || !["ask", "show-secrets"].iter().any(|o| o.starts_with(option))
+}
 
 /// `join` on this terminal, with `program` as the nmcli that asks. A signal ends that one, and then
 /// its profile is deleted here.
@@ -491,10 +532,10 @@ mod tests {
             std::fs::create_dir_all(&dir).unwrap();
             let me = std::fs::metadata(&dir).unwrap();
             // In the build these tests are root's, and then the files have to be.
-            let w = World { dir, time: None, name: Some(b"Home Net"), ignores: vec![HOME, "twice", "old"], ignores_new: true, owner: (me.uid(), me.gid()) };
+            let w = World { dir, time: None, name: Some(b"Home Net"), ignores: vec![HOME, "twice", "old", "-open 1"], ignores_new: true, owner: (me.uid(), me.gid()) };
             w.write(&format!("medium/{PROFILES}/{HOME}"), &wifi("u3"));
             w.write(&format!("medium/{TIMES}"), "[timestamps]\nu3=1798000001\n");
-            for name in ["Home Net.psk", "Home Net.open", "Home Net.8021x", "Old Name.psk", "Other.psk"] {
+            for name in ["Home Net.psk", "Home Net.open", "Home Net.8021x", "Old Name.psk", "Other.psk", "-open 1.open"] {
                 w.write(&format!("medium/{IWD}/{name}"), &format!("of iwd: {name}"));
             }
             w.empty();
@@ -528,6 +569,7 @@ mod tests {
                     "-g connection.timestamp connection show uuid u3" => self.time.map(|t| t.as_bytes().to_vec()),
                     "-e no -g 802-11-wireless.ssid connection show uuid u3" => self.name.map(<[u8]>::to_vec),
                     "-e no -g 802-11-wireless.ssid connection show uuid u4" => Some(b"Old Name".to_vec()),
+                    "-e no -g 802-11-wireless.ssid connection show uuid u5" => Some(b"-open 1".to_vec()),
                     _ => None,
                 };
                 Some(said.map_or((10, b"Error: Home Net\n".to_vec()), |s| (0, [s.as_slice(), b"\n"].concat())))
@@ -730,6 +772,87 @@ mod tests {
         assert_eq!(w.carry(), (failed(2), vec![format!("{IWD}/Home Net.psk")]));
     }
 
+    fn unread(n: usize) -> String {
+        format!("WARNING: network profiles of this medium that could not be read, and were not carried over: {n}\n")
+    }
+
+    /// An open network, as nmcli writes it: without a section for its security.
+    const OPEN: &str = "[connection]\nid=-open 1\nuuid=u5\ntype=wifi\n\n[wifi]\nssid=-open 1\n";
+
+    #[test]
+    fn of_several_profiles_each_is_counted_for_itself() {
+        let w = World::new("several");
+        w.write(&format!("medium/{TIMES}"), "[timestamps]\nu1=1\nu3=1798000001\nu4=1798000002\nu5=1798000003\nu6=1798000004\n");
+        w.write(&format!("medium/{PROFILES}/-open 1"), OPEN);
+        w.write(&format!("medium/{PROFILES}/old"), &profile("u4", "wifi", "wifi-security", "sae"));
+        w.write(&format!("medium/{PROFILES}/never"), &wifi("u7"));
+        w.write(&format!("medium/{PROFILES}/lost"), &wifi("u6"));
+        w.write(&format!("medium/{PROFILES}/cable"), &profile("u1", "ethernet", "proxy", ""));
+        symlink(HOME, w.at("medium").join(PROFILES).join("link")).unwrap();
+        let files = ["-open 1", HOME, "old"].map(|f| format!("{PROFILES}/{f}")).into_iter().chain(["-open 1.open", "Home Net.psk", "Old Name.psk"].map(|f| format!("{IWD}/{f}")));
+        assert_eq!(w.carry(), (carried(3) + NEVER + &failed(1) + &unread(1), files.collect()));
+    }
+
+    #[test]
+    fn a_profile_that_cannot_be_read_is_counted() {
+        let w = World::new("unread");
+        let to = |name: &str| w.at("medium").join(PROFILES).join(name);
+        // A directory and a pipe are no profiles.
+        std::fs::create_dir(to("directory")).unwrap();
+        assert!(Command::new("mkfifo").arg(to("pipe")).status().unwrap().success());
+        w.whole("nothing to be read", "Home Net.psk");
+        symlink("nowhere", to("link")).unwrap();
+        let mut n = 1;
+        std::fs::set_permissions(to(HOME), Permissions::from_mode(0)).unwrap();
+        // Root reads it all the same.
+        let all = if File::open(to(HOME)).is_ok() { carried(1) } else { n += 1; String::new() };
+        w.empty();
+        assert_eq!(w.carry().0, all + &unread(n));
+    }
+
+    #[test]
+    fn what_a_first_run_carried_counts_as_carried_in_a_second_one() {
+        let mut w = World::new("again");
+        w.write(&format!("medium/{PROFILES}/twice"), &wifi("u3"));
+        let first = w.carry();
+        let before = w.tree("target");
+        assert_eq!(first.0, carried(2));
+        HOOK.set(Some(Box::new(|step, dir| panic!("{step:?} in {dir}"))));
+        assert_eq!((w.carry(), w.tree("target")), (first, before.clone()), "nothing is written again");
+        w.ignores = vec!["twice"];
+        assert_eq!((w.carry().0, w.tree("target")), (carried(1) + &failed(1), before.clone()), "the history would keep it");
+        w.ignores = vec![HOME, "twice"];
+
+        // A run that was killed between the two files.
+        let iwd = w.at("target").join(IWD).join("Home Net.psk");
+        std::fs::remove_file(&iwd).unwrap();
+        fails(Step::Link, IWD);
+        assert_eq!(w.carry().0, failed(2));
+        HOOK.set(None);
+        assert!(w.at("target").join(PROFILES).join(HOME).exists(), "what was there is not taken away");
+        assert_eq!((w.carry().0, w.tree("target")), (carried(2), before));
+    }
+
+    #[test]
+    fn a_file_that_is_equal_and_not_roots_alone_is_not_taken_for_carried() {
+        for file in [format!("{PROFILES}/{HOME}"), format!("{IWD}/Home Net.psk")] {
+            let mut w = World::new("rights");
+            assert_eq!(w.carry().0, carried(1));
+            for mode in [0o644, 0o640, 0o400, 0o4600] {
+                std::fs::set_permissions(w.at("target").join(&file), Permissions::from_mode(mode)).unwrap();
+                let before = w.tree("target");
+                assert_eq!((w.carry().0, w.tree("target")), (failed(1), before), "{file} {mode:o}");
+            }
+            std::fs::set_permissions(w.at("target").join(&file), Permissions::from_mode(0o600)).unwrap();
+            assert_eq!(w.carry().0, carried(1));
+            let (uid, gid) = w.owner;
+            for other in [(uid + 1, gid), (uid, gid + 1)] {
+                w.owner = other;
+                assert_eq!(w.carry().0, failed(1), "{file} of another owner");
+            }
+        }
+    }
+
     #[test]
     fn only_what_the_repository_of_etc_ignores_is_written() {
         let mut w = World::new("ignored");
@@ -738,7 +861,6 @@ mod tests {
         // Neither of these is a network of its own.
         w.write(&format!("medium/{PROFILES}/cable"), &profile("u1", "ethernet", "proxy", ""));
         w.write(&format!("medium/{PROFILES}/.hidden"), &wifi("u3"));
-        symlink(HOME, w.at("medium").join(PROFILES).join("link.nmconnection")).unwrap();
         let of = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
         let (home, old) = (format!("{PROFILES}/{HOME}"), format!("{PROFILES}/old"));
         assert_eq!(w.carry(), (carried(2), of(&[&home, &old, "var/lib/iwd/Home Net.psk", "var/lib/iwd/Old Name.psk"])));
@@ -901,7 +1023,7 @@ mod tests {
     fn a_wrong_call_does_nothing() {
         let (mut out, mut err) = (Vec::new(), Vec::new());
         for args in [&[][..], &["carry"], &["join"], &["carry", "a", "b"], &["other", "x"]] {
-            assert_eq!(run(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>(), &mut out, &mut err), 64);
+            assert_eq!(run(&args.iter().map(OsString::from).collect::<Vec<_>>(), &mut out, &mut err), 64);
         }
         assert_eq!(run(&["carry".into(), "/nonexistent/Home Net".into()], &mut out, &mut err), 1);
         assert!(out.is_empty() && !String::from_utf8(err).unwrap().contains("Home"));
@@ -991,6 +1113,34 @@ mod tests {
         assert_eq!(attempt(&[], "-g uuid,type", &own), (JOINED, vec!["own=Net 1".into()]));
         // Without anything random no name is its own.
         assert_eq!(join("Net 1", None, &mut |_| panic!(), &mut |args| args.len() == 5), JOINED);
+    }
+
+    #[test]
+    fn a_name_that_begins_with_a_dash_is_a_name() {
+        let mut calls = Vec::new();
+        let mut connect = |args: &[&str]| { calls.push(args.join("|")); true };
+        let mut nmcli = |args: &[&str]| {
+            assert!(matches!(args, ["-g", "uuid,type", "connection", "show"] | ["connection", "modify", "id", "-open 1 tag", "connection.id", "-open 1"]), "{args:?}");
+            Some((0, vec![]))
+        };
+        assert_eq!(join("-open 1", Some("tag"), &mut nmcli, &mut connect), JOINED);
+        assert_eq!(calls, ["--ask|device|wifi|connect|-open 1|name|-open 1 tag"]);
+    }
+
+    #[test]
+    fn a_name_that_nmcli_cannot_take_is_refused_in_words() {
+        for name in ["-a", "--a", "-ask", "--ask", "-s", "-show", "--show-secrets"] {
+            assert!(!can_name(name), "{name}");
+        }
+        for name in ["", "-", "--", "---a", "a", "ask", "-A", "-asks", "-open", "-a b", "--show-secrets2", "caf\u{e9}"] {
+            assert!(can_name(name), "{name}");
+        }
+        // No nmcli is started, and the name is not said: the caller has it.
+        for name in [b"caf\xe9".as_slice(), b"\xff", b"-a"] {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            assert_eq!(run(&["join".into(), OsString::from_vec(name.to_vec())], &mut out, &mut err), NAME_NOT_TAKEN);
+            assert_eq!((out.len(), String::from_utf8(err).unwrap().as_str()), (0, "installer-wifi: no network with such a name can be joined here\n"));
+        }
     }
 
     /// Not a test by itself: the process that the tests of signals start, with a directory and what
@@ -1098,12 +1248,13 @@ esac
             let end = if INSTALLER[from..].lines().next().unwrap().ends_with('}') { "\n" } else { "\n}\n" };
             text += &INSTALLER[from..from + INSTALLER[from..].find(end).unwrap() + end.len()];
         }
-        assert_eq!(text.matches(PATH).count(), 1);
+        assert!(text.matches(PATH).count() <= 1);
         // The one question that has no answer here: whether it is on a terminal.
         let text: String = text.lines().filter(|l| !l.contains("[ ! -t 0 ]")).map(|l| format!("{l}\n")).collect();
         let text = text.replace(PATH, here.to_str().unwrap()) + script;
-        let out = Command::new("sh").args(["-c", &text]).env("DIR", &w.dir).output().unwrap();
-        (out.status.code(), String::from_utf8(out.stdout).unwrap(), std::fs::read_to_string(w.at("called")).unwrap_or_default())
+        let out = Command::new("sh").args(["-c", &text]).env("DIR", &w.dir).env("LC_ALL", "C").output().unwrap();
+        let called = std::fs::read(w.at("called")).unwrap_or_default();
+        (out.status.code(), String::from_utf8(out.stdout).unwrap(), String::from_utf8_lossy(&called).into_owned())
     }
 
     const CARRIES: &[&str] = &["log", "carry_wifi"];
@@ -1138,12 +1289,32 @@ esac
     }
 
     #[test]
+    fn the_wizard_has_each_name_as_it_is() {
+        let w = World::new("names");
+        // As nmcli writes them: with a backslash before a colon, unless it is told not to.
+        let nmcli = "nmcli() { case \"$*\" in *'-e no'*) echo '70:-lab:1' ;; *) echo '70:-lab\\:1' ;; esac; }\n";
+        assert_eq!(installer(&w, &["cmd_wifi_list"], None, &format!("{nmcli}cmd_wifi_list\n")).1, "70:-lab:1\n");
+
+        let state = "STATE_DIR=$DIR STATE_FILE=$DIR/state MARKER=$DIR/marker\nstate_dir() { :; }\nnmcli() { :; }\n";
+        for name in [b"-lab:1".as_slice(), b"a=b wifi_ssid=\\", b"caf\xe9"] {
+            let octal: String = name.iter().map(|b| format!("\\0{b:03o}")).collect();
+            let script = format!("{state}(cmd_wifi_join --ssid=\"$(printf %b '{octal}')\") >&2\nstate_get wifi_ssid >&2\n(cmd_ask)\nstate_get said | od -An -v -tx1\n");
+            let (_, said, called) = installer(&w, &["log", "die", "state_get", "state_set", "leave_to_ask", "cmd_wifi_join", "cmd_ask"], Some("exit 0"), &script);
+            let hex: String = name.iter().map(|b| format!("{b:02x}")).collect();
+            let of = |text: &str| text.bytes().map(|b| format!("{b:02x}")).collect::<String>();
+            assert_eq!(said.split_whitespace().collect::<String>(), of("ok: joined ") + &hex + "0a", "{name:?}");
+            assert_eq!(called, "join ".to_string() + &String::from_utf8_lossy(name) + "\n");
+        }
+    }
+
+    #[test]
     fn the_wizard_says_what_came_of_a_join() {
         let w = World::new("wizard");
         let states = "WIZARD=\nstate_get() { case $1 in ask) echo wifi ;; wifi_ssid) echo 'Net 1' ;; esac; }\nstate_set() { [ \"$1\" = ask ] || echo \"$1=$2\"; }\n";
         let short = "said=refused: wifi-join: could not join Net 1; if it has a password, check it and try again\n";
         let long = "said=refused: wifi-join: could not join Net 1; if it has a password, check it. Before another attempt a saved one may have to go, in a shell: nmcli connection delete <network>\n";
-        for (helper, status, says) in [(Some("exit 0"), 0, "said=ok: joined Net 1\n"), (Some("exit 1"), 1, short), (Some("exit 2"), 1, long), (Some("exit 64"), 1, long), (Some("kill -ABRT $$"), 1, long), (None, 1, long)] {
+        let name = "said=refused: wifi-join: could not join Net 1: no network with such a name can be joined here; use another one, or a cable\n";
+        for (helper, status, says) in [(Some("exit 0"), 0, "said=ok: joined Net 1\n"), (Some("exit 1"), 1, short), (Some("exit 2"), 1, long), (Some("exit 3"), 1, name), (Some("exit 64"), 1, long), (Some("kill -ABRT $$"), 1, long), (None, 1, long)] {
             let called = if helper.is_some() { "join Net 1\n" } else { "" };
             assert_eq!(installer(&w, &["die", "cmd_ask"], helper, &format!("{states}cmd_ask\n")), (Some(status), says.into(), called.into()), "{helper:?}");
         }
