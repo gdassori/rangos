@@ -8,6 +8,7 @@ pub mod palette;
 mod wayland;
 
 use crate::cli::{self, PRODUCT_ID};
+use crate::index::Kind;
 use crate::state::{Key, State, Step};
 use crate::{ao, resident, session, window};
 use paint::{Canvas, Motion};
@@ -46,6 +47,95 @@ fn motion_at(shown: Instant, from_row: f32, selected: usize, motion_ms: u32, now
     (Motion { alpha, rise, from_row, progress: sel_t }, pending)
 }
 
+/// The card rectangle (x, y, width, height) in surface pixels, as `paint::frame` draws it.
+/// Rows are clamped to 9; a card with fewer than 6 rows keeps the 6-row minimum height.
+fn card_layout(rows: usize, scale: f32, status: bool, surface_h: u32, rise: i32) -> (f32, f32, f32, f32) {
+    let s = scale.max(0.5);
+    let rows = rows.min(9);
+    let height = paint::card_h(rows.max(6).min(9), scale);
+    let status_h = if status { 34.0 * s } else { 0.0 };
+    let x0 = MARGIN as f32 * s;
+    let y0 = ((surface_h as f32 - height - 28.0 * s - status_h) / 2.0).max(MARGIN as f32 * s) + rise as f32 * s;
+    (x0, y0, CARD_W as f32 * s, height)
+}
+
+/// The integer input region that follows the card (F173), widened outward to whole pixels.
+fn input_rect(rows: usize, scale: f32, status: bool, surface_h: u32, rise: i32) -> (i32, i32, i32, i32) {
+    let (x0, y0, w, h) = card_layout(rows, scale, status, surface_h, rise);
+    let (x, y) = (x0.floor() as i32, y0.floor() as i32);
+    let (x1, y1) = ((x0 + w).ceil() as i32, (y0 + h).ceil() as i32);
+    (x, y, x1 - x, y1 - y)
+}
+
+/// The row under a pointer in surface pixels, or `None` outside the card and its rows.
+fn row_at(point: (f32, f32), rows: usize, scale: f32, status: bool, surface_h: u32, rise: i32) -> Option<usize> {
+    let rows = rows.min(9);
+    if rows == 0 {
+        return None;
+    }
+    let s = scale.max(0.5);
+    let (x0, y0, w, h) = card_layout(rows, scale, status, surface_h, rise);
+    let (x, y) = point;
+    if x < x0 || x >= x0 + w || y < y0 || y >= y0 + h {
+        return None;
+    }
+    let list_y = y0 + 70.0 * s + 8.0 * s;
+    if y < list_y {
+        return None;
+    }
+    let i = ((y - list_y) / (ROW_H as f32 * s)) as usize;
+    (i < rows).then_some(i)
+}
+
+/// What a click on `row` does (F173): select that row, then act as Enter on it. The row of
+/// the agent is selected first and runs on Enter, like Alt+1..9 in the core.
+fn click_step(st: &mut State, row: usize, loaded: Option<&cli::Loaded>) -> Step {
+    let Some((hit, _)) = st.rows.get(row) else { return Step::Stay };
+    let agent = hit.row.kind == Kind::Agent;
+    let first = st.key(Key::Pick(row), loaded);
+    if agent {
+        st.key(Key::Enter, loaded)
+    } else {
+        first
+    }
+}
+
+/// The word a socket command asks for, given whether the resident has a shell and whether
+/// its layer surface is shown (F173: `toggle` must ask about the surface, not the shell).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Act {
+    Open,
+    Show,
+    Hide,
+    Unknown,
+}
+
+fn action_for(word: &str, has_shell: bool, visible: bool) -> Act {
+    match word {
+        "show" if !has_shell => Act::Open,
+        "show" => Act::Show,
+        "hide" => Act::Hide,
+        "toggle" if visible => Act::Hide,
+        "toggle" if has_shell => Act::Show,
+        "toggle" => Act::Open,
+        _ => Act::Unknown,
+    }
+}
+
+/// How long the resident may sleep before it next has work (F173): `None` blocks until an
+/// event on a descriptor it polls, so a hidden or idle launcher does not wake on a timer.
+fn wait_timeout(visible: bool, animating: bool, repeat_due: Option<Instant>, now: Instant) -> Option<Duration> {
+    if !visible {
+        return None;
+    }
+    let mut out = animating.then(|| Duration::from_millis(16));
+    if let Some(due) = repeat_due {
+        let left = due.saturating_duration_since(now);
+        out = Some(out.map_or(left, |was| was.min(left)));
+    }
+    out
+}
+
 /// The surface skin's process: the Wayland surface, the core's state, the palette, the fonts.
 struct Shell {
     surface: Option<wayland::Surface>,
@@ -55,6 +145,8 @@ struct Shell {
     status: String,
     shown_at: Instant,
     from_row: f32,
+    /// Last pointer position in surface pixels, while it is inside the surface.
+    pointer: Option<(f32, f32)>,
     /// A key has arrived; draw at once, and record how long the frame took.
     key_to_frame: Option<(Instant, Duration)>,
 }
@@ -78,6 +170,7 @@ impl Shell {
             status,
             shown_at: started,
             from_row: 0.0,
+            pointer: None,
             key_to_frame: None,
         };
         if show {
@@ -86,19 +179,16 @@ impl Shell {
         Ok(shell)
     }
 
-    fn size_and_input(&self) -> ((u32, u32), (i32, i32, i32, i32)) {
-        let rows = self.st.rows.len().clamp(1, 9);
-        let size = paint::surface_size(self.palette.scale, !self.status.is_empty());
-        let s = self.palette.scale.max(0.5);
-        let input = ((MARGIN as f32 * s).round() as i32, (MARGIN as f32 * s).round() as i32,
-            (CARD_W as f32 * s).round() as i32, paint::card_h(rows, self.palette.scale).round() as i32);
-        (size, input)
+    fn surface_size(&self) -> (u32, u32) {
+        paint::surface_size(self.palette.scale, !self.status.is_empty())
     }
 
     fn draw(&mut self, from_key: bool, err: &mut dyn Write) {
         let Some(surface) = self.surface.as_mut() else { return };
         let (motion, _) = motion_at(self.shown_at, self.from_row, self.st.selected, self.palette.motion_ms, Instant::now());
         let (w, h) = surface.size();
+        // Follow the card: rows and status set its height, the palette its scale, motion its rise.
+        surface.set_input(input_rect(self.st.rows.len(), self.palette.scale, !self.status.is_empty(), h, motion.rise));
         let mut c = Canvas::new(w as usize, h as usize);
         paint::frame(&mut c, &self.st, &self.palette, &self.fonts, motion, &self.status);
         let took = surface.draw(&c);
@@ -137,12 +227,56 @@ impl Shell {
     fn show(&mut self, err: &mut dyn Write) -> Result<(), String> {
         self.refresh_palette();
         self.hide();
-        let (size, input) = self.size_and_input();
-        self.surface = Some(wayland::Surface::open(&format!("{PRODUCT_ID}.launcher"), size, input)?);
+        let size = self.surface_size();
         self.shown_at = Instant::now();
         self.from_row = self.st.selected as f32;
+        self.pointer = None;
+        let (motion, _) = motion_at(self.shown_at, self.from_row, self.st.selected, self.palette.motion_ms, self.shown_at);
+        let input = input_rect(self.st.rows.len(), self.palette.scale, !self.status.is_empty(), size.1, motion.rise);
+        self.surface = Some(wayland::Surface::open(&format!("{PRODUCT_ID}.launcher"), size, input)?);
         self.draw(false, err);
         Ok(())
+    }
+
+    /// Takes a step returned by the core: launches, hides or stays. True if still shown.
+    fn take_step(&mut self, step: Step, setup: &cli::Setup, loaded: &cli::Loaded, err: &mut dyn Write) -> bool {
+        match step {
+            Step::Quit => {
+                self.hide();
+                false
+            }
+            Step::Run(request) => {
+                session::record(setup, &request);
+                if let Err(why) = window::terminal(setup, &request) {
+                    let _ = writeln!(err, "rang launcher: {why}");
+                }
+                self.hide();
+                false
+            }
+            Step::Open(request) => {
+                session::record(setup, &request);
+                if let Err(why) = window::detached(setup, &request.argv) {
+                    let _ = writeln!(err, "rang launcher: {why}");
+                }
+                self.hide();
+                false
+            }
+            Step::Ask(then) => {
+                let answer = ao::ask(&loaded.index, &then.words[0]);
+                match self.st.answered(then, answer) {
+                    Step::Run(request) | Step::Open(request) => {
+                        session::record(setup, &request);
+                        if let Err(why) = window::terminal(setup, &request) {
+                            let _ = writeln!(err, "rang launcher: {why}");
+                        }
+                        self.hide();
+                        false
+                    }
+                    _ => true,
+                }
+            }
+            _ => true,
+        }
     }
 
     /// One event from the compositor, plus whether the surface is still shown.
@@ -157,48 +291,13 @@ impl Shell {
                     self.from_row = before as f32;
                     self.shown_at = Instant::now() - Duration::from_millis(40);
                 }
-                match step {
-                    Step::Quit => {
-                        if let Some((at, _)) = self.key_to_frame.take() {
-                            let _ = writeln!(err, "surface: key_to_frame_us={}", at.elapsed().as_micros());
-                        }
-                        self.hide();
-                        return false;
+                if matches!(step, Step::Quit) {
+                    if let Some((at, _)) = self.key_to_frame.take() {
+                        let _ = writeln!(err, "surface: key_to_frame_us={}", at.elapsed().as_micros());
                     }
-                    Step::Run(request) => {
-                        let launch = |e: &mut dyn Write| {
-                            session::record(setup, &request);
-                            if let Err(why) = window::terminal(setup, &request) {
-                                let _ = writeln!(e, "rang launcher: {why}");
-                            }
-                        };
-                        launch(err);
-                        self.hide();
-                        return false;
-                    }
-                    Step::Open(request) => {
-                        session::record(setup, &request);
-                        if let Err(why) = window::detached(setup, &request.argv) {
-                            let _ = writeln!(err, "rang launcher: {why}");
-                        }
-                        self.hide();
-                        return false;
-                    }
-                    Step::Ask(then) => {
-                        let answer = ao::ask(&loaded.index, &then.words[0]);
-                        match self.st.answered(then, answer) {
-                            Step::Run(request) | Step::Open(request) => {
-                                session::record(setup, &request);
-                                if let Err(why) = window::terminal(setup, &request) {
-                                    let _ = writeln!(err, "rang launcher: {why}");
-                                }
-                                self.hide();
-                                return false;
-                            }
-                            _ => {}
-                        }
-                    }
-                    _ => {}
+                }
+                if !self.take_step(step, setup, loaded, err) {
+                    return false;
                 }
                 self.draw(true, err);
                 true
@@ -213,15 +312,32 @@ impl Shell {
                 true
             }
             Event::Press => {
-                let step = self.st.key(Key::Enter, Some(loaded));
-                if matches!(step, Step::Quit) {
-                    self.hide();
+                let h = self.surface.as_ref().map_or(0, |s| s.size().1);
+                let (motion, _) = motion_at(self.shown_at, self.from_row, self.st.selected, self.palette.motion_ms, Instant::now());
+                let row = self.pointer.and_then(|point| {
+                    row_at(point, self.st.rows.len(), self.palette.scale, !self.status.is_empty(), h, motion.rise)
+                });
+                let before = self.st.selected;
+                let step = match row {
+                    Some(row) => click_step(&mut self.st, row, Some(loaded)),
+                    None => Step::Stay,
+                };
+                if self.st.selected != before {
+                    self.from_row = before as f32;
+                    self.shown_at = Instant::now() - Duration::from_millis(40);
+                }
+                if !self.take_step(step, setup, loaded, err) {
                     return false;
                 }
                 self.draw(false, err);
                 true
             }
-            Event::Pointer(_) | Event::Redraw => {
+            Event::Pointer(pos) => {
+                self.pointer = pos;
+                self.draw(false, err);
+                true
+            }
+            Event::Redraw => {
                 self.draw(false, err);
                 true
             }
@@ -326,39 +442,28 @@ fn serve(caller: &mut UnixStream, shell: &mut Option<Shell>, _setup: &cli::Setup
         }
     }
     let word = String::from_utf8_lossy(&said[..n]).trim_end_matches('\n').to_string();
-    match word.as_str() {
-        "show" if shell.is_none() => match Shell::open(true, err) {
+    let has_shell = shell.is_some();
+    let visible = shell.as_ref().is_some_and(|s| s.surface.is_some());
+    match action_for(word.as_str(), has_shell, visible) {
+        Act::Open => match Shell::open(true, err) {
             Ok(s) => {
                 *shell = Some(s);
                 String::new()
             }
             Err(why) => format!("cannot open its surface: {why}\n"),
         },
-        "show" => match shell.as_mut().unwrap().show(err) {
-            Ok(()) => String::new(),
-            Err(why) => format!("cannot show its surface: {why}\n"),
+        Act::Show => match shell.as_mut().map(|s| s.show(err)) {
+            Some(Ok(())) => String::new(),
+            Some(Err(why)) => format!("cannot show its surface: {why}\n"),
+            None => "cannot show its surface: no shell".to_string(),
         },
-        "hide" => {
+        Act::Hide => {
             if let Some(s) = shell.as_mut() {
                 s.hide();
             }
             String::new()
         }
-        "toggle" => {
-            if shell.is_some() {
-                shell.as_mut().unwrap().hide();
-                String::new()
-            } else {
-                match Shell::open(true, err) {
-                    Ok(s) => {
-                        *shell = Some(s);
-                        String::new()
-                    }
-                    Err(why) => format!("cannot open its surface: {why}\n"),
-                }
-            }
-        }
-        word => format!("the words are {} (got {word})\n", resident::WORDS.join(", ")),
+        Act::Unknown => format!("the words are {} (got {word})\n", resident::WORDS.join(", ")),
     }
 }
 
@@ -386,54 +491,58 @@ pub fn resident_run(show: bool, err: &mut dyn Write) -> u8 {
         }
     };
     loop {
-        let animating = shell.as_ref().is_some_and(|s| s.next_frame().is_some());
-        let wait = if animating { Duration::from_millis(16) } else { Duration::from_millis(50) };
-        // Wait on the Wayland connection itself: keys and frame callbacks wake this loop.
-        let events = match shell.as_mut() {
-            Some(s) => match s.surface.as_mut() {
-                Some(w) => match w.wait(wait) {
-                    Ok(e) => e,
-                    Err(why) => {
-                        let _ = writeln!(err, "rang launcher: {why}");
-                        break;
-                    }
-                },
-                None => {
-                    std::thread::sleep(wait);
-                    Vec::new()
-                }
-            },
-            None => {
-                std::thread::sleep(wait);
-                Vec::new()
+        let (visible, animating, repeat_due) = match shell.as_ref() {
+            Some(s) => {
+                let vis = s.surface.is_some();
+                let anim = vis && s.next_frame().is_some();
+                let rep = s.surface.as_ref().and_then(|w| w.repeat_due());
+                (vis, anim, rep)
             }
+            None => (false, false, None),
         };
-        let mut fds = [reading(place.listener.as_raw_fd()), reading(desktop.as_raw_fd())];
-        if poll(&mut fds, 0) {
-            if fds[1].revents != 0 {
-                break;
-            }
-            if fds[0].revents != 0 {
-                if let Ok((mut caller, _)) = place.listener.accept() {
-                    let answer = serve(&mut caller, &mut shell, &setup, &loaded, err);
-                    let _ = caller.write_all(answer.as_bytes());
-                    loaded = setup.at_now().load();
-                    if let Some(s) = shell.as_mut() {
-                        s.st.refresh(Some(&loaded));
-                        if s.surface.as_ref().is_some_and(|w| w.closed()) {
-                            break;
-                        }
+        let wait = wait_timeout(visible, animating, repeat_due, Instant::now());
+        let mut fds = vec![reading(place.listener.as_raw_fd()), reading(desktop.as_raw_fd())];
+        if let Some(fd) = shell.as_ref().and_then(|s| s.surface.as_ref()).map(|w| w.poll_fd()) {
+            fds.push(reading(fd));
+        }
+        let timeout = wait.map_or(-1, |d| d.as_millis().min(i32::MAX as u128) as i32);
+        poll(&mut fds, timeout);
+        if fds[1].revents != 0 {
+            break;
+        }
+        if fds[0].revents != 0 {
+            if let Ok((mut caller, _)) = place.listener.accept() {
+                let answer = serve(&mut caller, &mut shell, &setup, &loaded, err);
+                let _ = caller.write_all(answer.as_bytes());
+                loaded = setup.at_now().load();
+                if let Some(s) = shell.as_mut() {
+                    s.st.refresh(Some(&loaded));
+                    if s.surface.as_ref().is_some_and(|w| w.closed()) {
+                        break;
                     }
                 }
             }
         }
-        if let Some(s) = shell.as_mut() {
-            if s.surface.as_ref().is_some_and(|w| w.closed()) {
-                break;
-            }
-            if events.is_empty() {
+        let Some(s) = shell.as_mut() else { continue };
+        if s.surface.as_ref().is_some_and(|w| w.closed()) {
+            break;
+        }
+        let events = match s.surface.as_mut() {
+            Some(w) => match w.wait(Duration::ZERO) {
+                Ok(e) => e,
+                Err(why) => {
+                    let _ = writeln!(err, "rang launcher: {why}");
+                    break;
+                }
+            },
+            None => continue,
+        };
+        if events.is_empty() {
+            // Only an animation frame redraws without an event (F173): no idle repaint.
+            if animating && s.surface.is_some() && s.next_frame().is_some() {
                 s.draw(false, err);
             }
+        } else {
             let visible = events.into_iter().try_fold(true, |shown, event| Some(s.event(event, &setup, &loaded, err) && shown));
             if visible == Some(false) {
                 // A launch or hide ended the surface; the core's box is fresh on the next show.
@@ -498,11 +607,8 @@ pub fn bench_show(out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let mut st = State::default();
     st.home = true;
     st.refresh(Some(&loaded));
-    let rows = st.rows.len().clamp(1, 9);
     let size = paint::surface_size(palette.scale, false);
-    let s = palette.scale.max(0.5);
-    let input = ((MARGIN as f32 * s).round() as i32, (MARGIN as f32 * s).round() as i32,
-        (CARD_W as f32 * s).round() as i32, paint::card_h(rows, palette.scale).round() as i32);
+    let input = input_rect(st.rows.len(), palette.scale, false, size.1, 0);
     let mut surface = match wayland::Surface::open(&format!("{PRODUCT_ID}.launcher-bench"), size, input) {
         Ok(s) => s,
         Err(why) => {
@@ -533,4 +639,116 @@ pub fn bench_show(out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let _ = writeln!(out, "key_to_first_frame_budget_ms {FRAME_BUDGET_MS:.0}");
     let _ = writeln!(out, "within_budget {}", median <= FRAME_BUDGET_MS);
     u8::from(median > FRAME_BUDGET_MS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::{Row, Target};
+    use crate::matcher::Class;
+    use crate::rank::Hit;
+    use crate::resolve::Action;
+
+    // F173: source-over uses the destination's alpha byte (top 8 bits), never its blue
+    // channel (bottom 8 bits): a transparent pixel with blue 255 must not become opaque.
+    #[test]
+    fn blend_reads_the_destination_alpha_not_its_blue() {
+        let mut c = Canvas::new(2, 1);
+        // Transparent pixel whose blue channel is 255 (0x0000_00FF).
+        c.px[0] = 0x0000_00ff;
+        c.blend(0, 0, (255, 0, 0), 128);
+        // out alpha = 128 + 0 * 127/255 = 128; red = 128; blue = 127.
+        assert_eq!(c.px[0], 0x8080_007f);
+        // Opaque destination keeps 255 alpha and mixes normally.
+        c.px[1] = 0xff00_00ff;
+        c.blend(1, 0, (255, 0, 0), 128);
+        assert_eq!(c.px[1], 0xff80_007f);
+        // Fully transparent source changes nothing; fully opaque source replaces all.
+        c.px[0] = 0x1234_5678;
+        c.blend(0, 0, (1, 2, 3), 0);
+        assert_eq!(c.px[0], 0x1234_5678);
+        c.blend(0, 0, (1, 2, 3), 255);
+        assert_eq!(c.px[0], 0xff01_0203);
+    }
+
+    fn program_row(name: &str) -> (Hit, Result<Action, String>) {
+        let argv = vec![format!("/bin/{name}")];
+        let row = Row::new(Kind::Program, name, "", false, Target::Program { path: argv[0].clone() });
+        (Hit { row, class: Some(Class::Exact) }, Ok(Action::Run { argv, terminal: true, confirm: false }))
+    }
+
+    #[test]
+    fn toggle_asks_whether_the_surface_is_shown_not_whether_a_shell_exists() {
+        // The resident always has a Shell; hidden means its surface is None.
+        assert_eq!(action_for("toggle", true, false), Act::Show);
+        assert_eq!(action_for("toggle", true, true), Act::Hide);
+        assert_eq!(action_for("toggle", false, false), Act::Open);
+        assert_eq!(action_for("show", true, false), Act::Show);
+        assert_eq!(action_for("show", false, false), Act::Open);
+        assert_eq!(action_for("hide", true, true), Act::Hide);
+        assert_eq!(action_for("hide", false, false), Act::Hide);
+        assert_eq!(action_for("other", true, true), Act::Unknown);
+    }
+
+    #[test]
+    fn input_region_follows_the_card_geometry() {
+        let h = paint::surface_size(1.0, false).1;
+        // Fewer than six rows keep the six-row card height and sit lower than MARGIN.
+        let few = input_rect(3, 1.0, false, h, 0);
+        assert_eq!(few, (40, 103, 680, 378));
+        assert_ne!(few, (40, 40, 680, paint::card_h(3, 1.0).round() as i32), "old fixed region");
+        // Nine rows fill the surface: card at the top margin.
+        assert_eq!(input_rect(9, 1.0, false, h, 0), (40, 40, 680, 504));
+        // A rise moves the card and its input region together (8 px at the start of a show).
+        assert_eq!(input_rect(3, 1.0, false, h, 8), (40, 111, 680, 378));
+        // Scale 2 widens and moves it.
+        let h2 = paint::surface_size(2.0, false).1;
+        assert_eq!(input_rect(9, 2.0, false, h2, 0), (80, 80, 1360, 1008));
+    }
+
+    #[test]
+    fn a_click_finds_the_row_under_the_pointer_and_does_nothing_outside() {
+        let h = paint::surface_size(1.0, false).1;
+        // rows=3: card y=103, list starts 103+78=181, each row 42 high.
+        assert_eq!(row_at((100.0, 181.0), 3, 1.0, false, h, 0), Some(0));
+        assert_eq!(row_at((100.0, 244.0), 3, 1.0, false, h, 0), Some(1));
+        assert_eq!(row_at((100.0, 306.5), 3, 1.0, false, h, 0), Some(2));
+        assert_eq!(row_at((100.0, 180.0), 3, 1.0, false, h, 0), None, "text field");
+        assert_eq!(row_at((100.0, 307.0), 3, 1.0, false, h, 0), None, "below the rows");
+        assert_eq!(row_at((39.0, 244.0), 3, 1.0, false, h, 0), None, "left of card");
+        assert_eq!(row_at((720.0, 244.0), 3, 1.0, false, h, 0), None, "right of card");
+        // No rows: no click target.
+        assert_eq!(row_at((100.0, 244.0), 0, 1.0, false, h, 0), None);
+        // Status line changes the surface height but the card stays where painted.
+        let hs = paint::surface_size(1.0, true).1;
+        assert_eq!(row_at((100.0, 244.0), 3, 1.0, true, hs, 0), Some(1));
+    }
+
+    #[test]
+    fn a_click_selects_the_row_under_the_pointer_and_returns_its_step() {
+        let mut st = State::default();
+        st.rows = vec![program_row("one"), program_row("two")];
+        st.selected = 0;
+        let step = click_step(&mut st, 1, None);
+        match step {
+            Step::Run(request) => assert_eq!(request.argv, ["/bin/two"]),
+            other => panic!("expected Run for row under pointer, got {other:?}"),
+        }
+        assert_eq!(st.selected, 1);
+        assert_eq!(click_step(&mut st, 5, None), Step::Stay);
+    }
+
+    #[test]
+    fn an_idle_or_hidden_resident_waits_indefinitely() {
+        let now = Instant::now();
+        assert_eq!(wait_timeout(false, false, None, now), None);
+        // Hidden never wakes for animation or repeat.
+        assert_eq!(wait_timeout(false, true, Some(now + Duration::from_secs(5)), now), None);
+        // Visible and idle: block on the descriptors, no 50 ms timer.
+        assert_eq!(wait_timeout(true, false, None, now), None);
+        assert_eq!(wait_timeout(true, true, None, now), Some(Duration::from_millis(16)));
+        assert_eq!(wait_timeout(true, false, Some(now + Duration::from_secs(2)), now), Some(Duration::from_secs(2)));
+        // The shorter of animation frame and repeat deadline.
+        assert_eq!(wait_timeout(true, true, Some(now + Duration::from_millis(5)), now), Some(Duration::from_millis(5)));
+    }
 }

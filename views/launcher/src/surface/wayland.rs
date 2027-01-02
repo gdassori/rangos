@@ -99,8 +99,10 @@ pub struct Surface {
     queue: EventQueue<State>,
     state: State,
     shm: wl_shm::WlShm,
+    compositor: wl_compositor::WlCompositor,
     surface: wl_surface::WlSurface,
     layer: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    input: (i32, i32, i32, i32),
 }
 
 fn read_keymap(fd: OwnedFd, size: u32) -> Result<LookupTable, String> {
@@ -145,7 +147,35 @@ impl Surface {
         while !state.configured {
             queue.blocking_dispatch(&mut state).map_err(|e| e.to_string())?;
         }
-        Ok(Surface { conn, queue, state, shm, surface, layer })
+        Ok(Surface { conn, queue, state, shm, compositor, surface, layer, input })
+    }
+
+    /// The Wayland connection's descriptor, so the resident can wait on it together with
+    /// its socket and the desktop connection in one `poll`, without a timer.
+    pub fn poll_fd(&self) -> std::os::fd::RawFd {
+        self.conn.as_fd().as_raw_fd()
+    }
+
+    /// When a held key repeats next, if the keyboard repeats it.
+    pub fn repeat_due(&self) -> Option<Instant> {
+        match (self.state.held, self.state.repeat) {
+            (Some((_, at)), Some(_)) => Some(at),
+            _ => None,
+        }
+    }
+
+    /// Makes the accepting input region follow the card (F173): the compositor only sends
+    /// pointer events inside it. It is applied by the surface's next commit (`draw`).
+    pub fn set_input(&mut self, input: (i32, i32, i32, i32)) {
+        if input == self.input {
+            return;
+        }
+        let qh = self.queue.handle();
+        let region = self.compositor.create_region(&qh, ());
+        region.add(input.0, input.1, input.2, input.3);
+        self.surface.set_input_region(Some(&region));
+        region.destroy();
+        self.input = input;
     }
 
     /// Waits for input or a frame callback, at most `most`, and returns what came.
@@ -249,6 +279,21 @@ impl Surface {
     }
 }
 
+/// The key a compositor key event gives after Alt (F173): Alt+Enter is the terminal action,
+/// Alt+Esc hides, Alt+1..9 picks that row (not the digit as text), and every other Alt
+/// combination does nothing here.
+fn alt_key(key: Key, alt: bool) -> Option<Key> {
+    if !alt {
+        return Some(key);
+    }
+    match key {
+        Key::Enter => Some(Key::AltEnter),
+        Key::Esc => Some(Key::Esc),
+        Key::Char(c @ '1'..='9') => Some(Key::Pick(c as usize - '1' as usize)),
+        _ => None,
+    }
+}
+
 impl State {
     fn key(&mut self, code: u32, again: bool) {
         let Some(Ok(keymap)) = &self.keymap else { return };
@@ -259,11 +304,7 @@ impl State {
         let shift = self.mods.0 & ModifierMask::SHIFT.0 != 0;
         let alt = self.mods.0 & ModifierMask::ALT.0 != 0;
         for sym in keymap.lookup(self.group, self.mods, Keycode::from_evdev(code)).with_ctrl_transform(false) {
-            if let Some(key) = key_of(sym.keysym(), sym.char(), ctrl, shift) {
-                let key = if alt && key == Key::Enter { Key::AltEnter } else { key };
-                if alt && !matches!(key, Key::AltEnter) && key != Key::Esc && !matches!(key, Key::Char('1'..='9')) {
-                    return;
-                }
+            if let Some(key) = key_of(sym.keysym(), sym.char(), ctrl, shift).and_then(|key| alt_key(key, alt)) {
                 self.came.push(Event::Key(key));
                 break;
             }
@@ -374,3 +415,24 @@ delegate_noop!(State: ignore wl_region::WlRegion);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_surface::WlSurface);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alt_digits_pick_rows_and_other_alt_keys_are_dropped() {
+        for (c, row) in [('1', 0), ('2', 1), ('9', 8)] {
+            assert_eq!(alt_key(Key::Char(c), true), Some(Key::Pick(row)), "Alt+{c}");
+        }
+        assert_eq!(alt_key(Key::Enter, true), Some(Key::AltEnter));
+        assert_eq!(alt_key(Key::Esc, true), Some(Key::Esc));
+        assert_eq!(alt_key(Key::Char('0'), true), None);
+        assert_eq!(alt_key(Key::Char('a'), true), None);
+        assert_eq!(alt_key(Key::Down, true), None);
+        // Without Alt every key is unchanged.
+        assert_eq!(alt_key(Key::Char('1'), false), Some(Key::Char('1')));
+        assert_eq!(alt_key(Key::Enter, false), Some(Key::Enter));
+        assert_eq!(alt_key(Key::Esc, false), Some(Key::Esc));
+    }
+}
