@@ -1035,7 +1035,7 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
         if halted.is_some() {
             changed.retain(|p| !half_written(p) || std::fs::remove_file(etc_file(p)).is_err());
         }
-        let (sorted, _) = sort_changes(&changed, &ev, &head_texts()?)?;
+        let (sorted, _) = sort_changes(&changed, &ev, &head_texts()?, &BTreeSet::new())?;
         let mut ours = sorted.ours;
         if halted.is_some() {
             // What the account tools leave when a script of a package is stopped in them: the

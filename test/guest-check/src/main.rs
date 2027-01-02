@@ -25,6 +25,7 @@
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
+mod desktop;
 mod image;
 mod lateiwd;
 mod loader;
@@ -90,6 +91,7 @@ fn main() -> ExitCode {
     let ran = match *what {
         "priv" => question::on_the_consoles(&mut m, &mut report),
         "desktop" => question::with_a_window(&mut m, &mut report),
+        "desktop-services" => desktop::services(&m, &mut report, more),
         "rebuild-old" => rebuild::old(&m, &mut report, more),
         "rebuild-repositories" => rebuild::repositories(&mut report, more),
         "rebuild-new" => rebuild::new(&m, &mut report, more),

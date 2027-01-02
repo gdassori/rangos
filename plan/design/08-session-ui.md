@@ -189,8 +189,13 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   - `ao rm` refuses to take `sway` away while a sway runs. The running one would go on, but its keys, its launcher
     and the question before leaving start programs of those packages: no terminal, and no way out. The refusal
     says to log out and do it on a text console.
-  - bluez is installed and its service is not enabled (F138): nothing of the desktop uses it yet, and it is a
-    daemon of root's that listens to a radio.
+  - The services of the desktop (F138, 2027-01-02): `build.sh` writes those the desktop variant
+    enables in the default runlevel beyond core-hw (`bluetooth` now) to
+    `/usr/share/PRODUCT_ID/desktop.services`, next to `desktop.packages`. The installer enables
+    them on a system installed with the desktop; `ao` enables them when all packages of
+    `desktop.packages` are installed and disables them when one is removed, as part of the same
+    commit of `/etc` (also in `rang apply` and `rang update apply`). A service whose init script
+    is gone is disabled with its package, so no login reports it as "Did not start".
   - Tests: `test/installer-desktop.sh` (the choice, no VM), `test/session-sway.sh` (the ends of a session, no VM),
     `test/desktop-installed.sh` (one install, two machines).
   - The film of a run (ruling 1.44) shows this session. Its disk is installed from the core-hw image, for the wallpapers.

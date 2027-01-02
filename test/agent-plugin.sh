@@ -108,7 +108,7 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
   # others <directory>: owner, mode and name of all that is under it and is none of
   # agents.d, theme, views, commands, keyboard and agent, and of the desktop sway, xdg, wallpaper and
   # desktop.packages: what the steps make (install_priv makes nothing there).
-  others() { find "$1" \( -path "$1/sway" -o -path "$1/xdg" -o -path "$1/wallpaper" -o -path "$1/desktop.packages" -o -path "$1/agents.d" -o -path "$1/theme" -o -path "$1/views" -o -path "$1/commands" -o -path "$1/keyboard" -o -path "$1/agent" \) -prune -o -exec stat -c '%u:%g %a %n' {} + | sort; }
+  others() { find "$1" \( -path "$1/sway" -o -path "$1/xdg" -o -path "$1/wallpaper" -o -path "$1/desktop.packages" -o -path "$1/desktop.services" -o -path "$1/agents.d" -o -path "$1/theme" -o -path "$1/views" -o -path "$1/commands" -o -path "$1/keyboard" -o -path "$1/agent" \) -prune -o -exec stat -c '%u:%g %a %n' {} + | sort; }
   # same_files <directory> <directory of the medium> <pattern>: the first is root's, 755,
   # and holds the files of the second that match the pattern and nothing else, each root's,
   # 644, the same bytes.
@@ -127,8 +127,8 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
   # wallpapers only where the medium has them (core-vm has none), and session-sway is in the tree.
   desktop() {
     same_files "$1/sway" "$medium/sway" '*' && same_files "$1/xdg/foot" "$medium/xdg/foot" '*' &&
-      [ "$(stat -c '%u:%g %a' "$1/xdg" "$1/desktop.packages" "$1/../../libexec/os/session-sway" | tr '\n' ' ')" = "0:0 755 0:0 644 0:0 755 " ] &&
-      [ "$(ls -A "$1/xdg")" = foot ] && cmp -s "$medium/desktop.packages" "$1/desktop.packages" &&
+      [ "$(stat -c '%u:%g %a' "$1/xdg" "$1/desktop.packages" "$1/desktop.services" "$1/../../libexec/os/session-sway" | tr '\n' ' ')" = "0:0 755 0:0 644 0:0 644 0:0 755 " ] &&
+      [ "$(ls -A "$1/xdg")" = foot ] && cmp -s "$medium/desktop.packages" "$1/desktop.packages" && cmp -s "$medium/desktop.services" "$1/desktop.services" &&
       cmp -s /usr/libexec/os/session-sway "$1/../../libexec/os/session-sway" &&
       if [ -d "$medium/wallpaper" ]; then same_files "$1/wallpaper" "$medium/wallpaper" '*'; else [ ! -e "$1/wallpaper" ]; fi
   }

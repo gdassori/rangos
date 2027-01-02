@@ -160,6 +160,7 @@ fn fixture(root: &Path, installer: &str) -> Result<Fixture, String> {
     f.put(&format!("root{CONF}"), "ALPINE_MIRROR=https://mirror.invalid\nALPINE_BRANCH=v0\n", 0o644)?;
     f.put("root/usr/share/os/firmware.map", &read("overlay/usr/share/os/firmware.map")?, 0o644)?;
     f.put("root/usr/share/testos/desktop.packages", DESKTOP, 0o644)?;
+    f.put("root/usr/share/testos/desktop.services", "bluetooth\n", 0o644)?;
     for name in ["sway/config", "xdg/foot/foot.ini", "xdg/foot/launcher.ini"] {
         f.put(&format!("root/usr/share/testos/{name}"), "x\n", 0o644)?;
     }
@@ -222,6 +223,23 @@ fn run(root: &Path) -> Result<bool, String> {
         let what = if sound.is_empty() { "the installed system of another machine keeps the list of the medium" } else { "the installed system keeps it in the list of the desktop, for an `ao add` later" };
         tell(what, &s, if s.text == list { Ok(()) } else { Err("the list is another one".into()) });
     }
+    // F138: the installer only invokes the Rust helper; the helper itself is tested in
+    // cli/src/pkg.rs (desktop_services_for_installer). With the desktop chosen it is called
+    // with the target; without it, not at all; and a refusal stops install_desktop.
+    let stub = "mkdir -p /usr/libexec/os; cat > /usr/libexec/os/ao-priv <<'STUB'\n#!/bin/sh\necho \"$*\" >> /fix/calls\n[ ! -e /fix/fail.desktop-services ] || { echo \"desktop-services: no service bluetooth in $3/etc/init.d\" >&2; exit 1; }\nSTUB\nchmod 755 /usr/libexec/os/ao-priv\n";
+    for (desk, want) in [("desktop_packages='sway foot'", "desktop-services --root /t\n"), ("desktop_packages=", "")] {
+        let s = f.sh(&format!(
+            "set -eu; die() {{ echo \"$*\"; exit 1; }}; PRODUCT_ID=testos target=/t fw_sound= {desk}\n{stub}{lay}install_desktop && cat /t/usr/share/testos/desktop.services; echo CALLS:; cat /fix/calls 2>/dev/null || true"
+        ))?;
+        let what = if want.is_empty() { "install_desktop copies the service list, and calls the helper for nothing without the desktop (F138)" } else { "install_desktop copies the service list, and calls the Rust helper with the target with the desktop chosen (F138)" };
+        tell(what, &s, if s.text == format!("bluetooth\nCALLS:\n{want}") { Ok(()) } else { Err("another service state".into()) });
+    }
+    f.put("fail.desktop-services", "x", 0o644)?;
+    let s = f.sh(&format!(
+        "set -eu; die() {{ echo \"$*\"; exit 1; }}; PRODUCT_ID=testos target=/t fw_sound= desktop_packages='sway foot'\n{stub}if {lay}install_desktop; then echo NOFAIL; fi"
+    ))?;
+    let _ = fs::remove_file(f.dir.join("fail.desktop-services"));
+    tell("install_desktop stops with its message when the helper refuses the services (F138)", &s, if s.text.contains("cannot enable the services of the desktop in /t") && !s.text.contains("NOFAIL") { Ok(()) } else { Err("another ending".into()) });
 
     let needs = function(&installer, "from_needs")?;
     for (locked, more, what) in [

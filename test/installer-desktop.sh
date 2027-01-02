@@ -37,9 +37,13 @@ printf pass > $F/pass; echo pass > $F/userpass
 mknod /dev/vdq b 240 0 && mknod /dev/vdq1 b 240 1 || exit 1
 # The list as build.sh writes it.
 sed -n '/^desktop_packages() {$/,/^}$/p' /src/build.sh > $F/packages.sh
+sed -n '/^desktop_services() {$/,/^}$/p' /src/build.sh > $F/services.sh
 . $F/packages.sh
+. $F/services.sh
 desktop_packages > /usr/share/testos/desktop.packages
+desktop_services > /usr/share/testos/desktop.services
 list=$(paste -sd ' ' - < /usr/share/testos/desktop.packages)
+services=$(paste -sd ' ' - < /usr/share/testos/desktop.services)
 
 # $F/calls: every call. The real `apk add` fails (the run then ends); a simulated one says a
 # size, a larger one with sway in it, or fails as it does without a network ($F/offline), for a
@@ -91,6 +95,8 @@ without() { [ "$(sorted "$(asked)")" = "$(sorted "$fixed")" ]; }
 out=$list
 check "the list is that of the recipe, with sway and without greetd, which every system has: $list" \
 	[ "$(sorted "$PACKAGES_core_hw greetd $list")" = "$(sorted "$PACKAGES_desktop")" ]
+check "and the services of the desktop are the ones core-hw does not enable: $services" \
+	[ "$(sorted "$SERVICES_DEFAULT_core_hw $services")" = "$(sorted "$SERVICES_DEFAULT_desktop")" ]
 if [ "$(sed -n 's/^DESKTOP_DEFAULT=//p' /src/overlay/usr/sbin/installer)" = no ]; then
 	plan
 	check "Done-check: the plan says so when there is no desktop, and asks the index nothing" has "$out/$(simulated)" "  desktop: no, a text session/0"
