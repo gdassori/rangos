@@ -306,7 +306,9 @@ fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
             settled = false;
             Ok(held)
         }
-        done => done.map(|()| held),
+        // Nor is a request that was cut off anything a list waits for.
+        done if a.gen.is_none() => done.map(|()| held),
+        done => done.and_then(|()| request::finish(&format!("rang {verb}"), io)).map(|()| held),
     });
     let _lock = match taken {
         Ok(l) => l,
@@ -1196,7 +1198,7 @@ fn apk_ended_in(wait: Duration, who: &str, io: &mut Io) -> Result<(), String> {
 
 /// Whether a path is a file this program or apk writes beside another one before it takes
 /// that one's name: left there, it is of a run that was stopped.
-fn half_written(path: &[u8]) -> bool {
+pub(super) fn half_written(path: &[u8]) -> bool {
     let path = String::from_utf8_lossy(path);
     let name = path.rsplit('/').next().unwrap_or(&path);
     let of_apk = name.strip_prefix(".apk.").is_some_and(|id| id.len() >= 40 && id.bytes().all(|c| c.is_ascii_hexdigit()));

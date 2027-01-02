@@ -346,7 +346,7 @@ fn no_index(err: &str) -> String {
 
 // --- what is kept between two runs -----------------------------------------------------------
 
-fn state(name: &str) -> PathBuf {
+pub(super) fn state(name: &str) -> PathBuf {
     on_disk(Path::new("/var/lib").join(product_id()).join(name))
 }
 
@@ -427,24 +427,16 @@ impl Begun {
         }
     }
 
-    /// Each part after its name and its length; `end` says that all of it is there.
     fn encode(&self) -> Vec<u8> {
         let dirty = self.dirty.iter().flat_map(|p| [p, &b"\0"[..]].concat()).collect();
         let mut parts = vec![(if self.late { "late" } else { "before" }, Vec::new()), ("dirty", dirty), ("db", self.db.clone().into_bytes())];
         parts.extend(self.scripts.iter().map(|(entry, text)| ("script", format!("{entry}\0{text}").into_bytes())));
-        parts.push(("end", Vec::new()));
-        parts.iter().flat_map(|(name, bytes)| [format!("{name} {}\n", bytes.len()).as_bytes(), bytes, b"\n"].concat()).collect()
+        joined(&parts)
     }
 
-    fn decode(mut rest: &[u8]) -> Option<Begun> {
+    fn decode(note: &[u8]) -> Option<Begun> {
         let mut b = Begun::default();
-        loop {
-            let line = rest.split(|c| *c == b'\n').next()?;
-            let (name, len) = std::str::from_utf8(line).ok()?.split_once(' ')?;
-            let from = line.len() + 1;
-            let to = from.checked_add(len.parse().ok()?)?;
-            let bytes = rest.get(from..to)?;
-            rest = rest.get(to..)?.strip_prefix(b"\n")?;
+        for (name, bytes) in parted(note)? {
             let text = || String::from_utf8(bytes.to_vec()).ok();
             match name {
                 "before" => {}
@@ -452,22 +444,44 @@ impl Begun {
                 "dirty" => b.dirty = nul_paths(bytes),
                 "db" => b.db = text()?,
                 "script" => b.scripts.push(text()?.split_once('\0').map(|(entry, script)| (entry.into(), script.into()))?),
-                "end" => return (rest.is_empty() && pkgs_of(&b.db).is_ok()).then_some(b),
                 _ => return None,
             }
         }
+        pkgs_of(&b.db).is_ok().then_some(b)
+    }
+}
+
+/// The parts of a note, each after its name and its length; `end` says that all of it is there.
+pub(super) fn joined(parts: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    parts.iter().chain([&("end", Vec::new())]).flat_map(|(name, bytes)| [format!("{name} {}\n", bytes.len()).as_bytes(), bytes, b"\n"].concat()).collect()
+}
+
+/// The parts of a note that `joined` made; `None` if any of it is missing, or there is more.
+pub(super) fn parted(mut rest: &[u8]) -> Option<Vec<(&str, &[u8])>> {
+    let mut parts = Vec::new();
+    loop {
+        let line = rest.split(|c| *c == b'\n').next()?;
+        let (name, len) = std::str::from_utf8(line).ok()?.split_once(' ')?;
+        let from = line.len() + 1;
+        let to = from.checked_add(len.parse().ok()?)?;
+        let bytes = rest.get(from..to)?;
+        rest = rest.get(to..)?.strip_prefix(b"\n")?;
+        if name == "end" {
+            return rest.is_empty().then_some(parts);
+        }
+        parts.push((name, bytes));
     }
 }
 
 /// `write_atomic`, and on the disk when it returns: the file, its name in its directory, and
 /// the name of the directory, which may be new.
-fn write_durable(path: &Path, content: &[u8], mode: u32) -> Result<(), String> {
+pub(super) fn write_durable(path: &Path, content: &[u8], mode: u32) -> Result<(), String> {
     let _ = path.parent().map(std::fs::create_dir_all);
     write_atomic(path, content, mode, None)?;
     path.ancestors().skip(1).take(2).try_for_each(sync_dir)
 }
 
-fn sync_dir(dir: &Path) -> Result<(), String> {
+pub(super) fn sync_dir(dir: &Path) -> Result<(), String> {
     std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{} could not be written to the disk ({e})", dir.display()))
 }
 

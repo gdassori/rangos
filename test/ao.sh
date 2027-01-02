@@ -633,7 +633,7 @@ if all "$out" "RACE-NEW-COMMITS: 2" "RACE-COMMITS-tree: 1" "RACE-WORLD-tree: [+t
 else
 	bad "two requests at once: two commits, add: tree holds tree and add: figlet holds figlet (world file and lock file), nothing else; /etc clean"
 fi
-if all "$out" "KILL-HOLDER-IN-APK: 1" "KILL-SECOND-WAITS: 1" "KILL-RC=0" "KILL-SECOND-RC=0" "KILL-INSTALLED: [dos2unix ]" \
+if all "$out" "KILL-HOLDER-IN-APK: 1" "KILL-SECOND-WAITS: 1" "KILL-RC=0" "KILL-SECOND-RC=0" "KILL-INSTALLED: [dos2unix pv ]" \
 	"KILL-SUBJECT: add: dos2unix" "KILL-STATUS-LINES: 0"; then
 	ok "the request holding the lock is killed: the waiting one gets the lock and completes, /etc clean"
 else
