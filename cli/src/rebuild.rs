@@ -859,9 +859,10 @@ mod tests {
         }
         let large: Vec<_> = ["a", "b", "c", "d", "e"].map(|p| ("100644", MAX_FILE, p)).to_vec();
         assert_eq!(refusals(&tree(&large), "prod"), ["it has 14 files with 80 MiB"]);
-        // The keys this machine signs with, by the name the product has here.
-        let key = format!("{}/secrets/db.key", pkg::product_id());
-        assert!(refusals(&tree(&[("100644", 1, &format!("{key}/x"))]), &pkg::product_id()).contains(&format!("{key} is a directory, where an /etc has a file")));
+        // The keys this machine signs with, by the name `local` knows: that of the recipe, also in a
+        // build for a test, which has no PRODUCT_ID.
+        let key = format!("{}/secrets/db.key", backup::PRODUCT_ID);
+        assert!(refusals(&tree(&[("100644", 1, &format!("{key}/x"))]), backup::PRODUCT_ID).contains(&format!("{key} is a directory, where an /etc has a file")));
         // Beside them, in directories that are there.
         assert_eq!(refusals(&tree(&[("100644", 1, "ssh/sshd_config.d/x.conf"), ("100644", 1, "kernel/x"), ("100644", 1, "fstab.d/x"), ("100644", 1, "app/x")]), "prod"), Vec::<String>::new());
         // Another repository, and one whose accounts are a link.

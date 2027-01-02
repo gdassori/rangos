@@ -132,7 +132,7 @@ console (Ctrl-Alt-F2) is a root shell. The wizard is seven views, shown one afte
 | Step | View | What it asks |
 |---|---|---|
 | 1 | `network.view` | nothing if Ethernet is up; the install needs the network |
-| 2 | `disk.view` | the disk: select it, then type its name. The medium the system runs from is not listed |
+| 2 | `disk.view` | the disk: select it, then type its name. The medium the system runs from is not listed; a disk that cannot be read well enough to tell is named, with the reason |
 | 3 | `luks.view` | the disk passphrase |
 | 4 | `user.view` | the one account: name, password, hostname |
 | 5 | `agent.view` | nothing yet: the agent is set up on the installed system (`rang agent start`) |

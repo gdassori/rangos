@@ -20,8 +20,11 @@ does not promise: the exact package set you had before. It gives back a package 
 `apk` accepts.
 
 Not covered here: a disk that does not unlock. For a root filesystem that does not mount, or
-that the system says is damaged, type `rang repair` in the root shell of the live medium: it
-lists the disks it can check and repair (`rang repair --help`).
+that the system says is damaged, the first console of the live medium offers "unlock and
+repair" when it finds an installed system: type `u` there to unlock it, check it with
+`fsck.ext4` and mount it read-write at `/mnt` (the same can be done in the root shell with
+`os-rescue open <disk>` and `os-rescue close`). Or type `rang repair` in the root shell of the
+live medium: it lists the disks it can check and repair (`rang repair --help`).
 
 You need the live medium and the passphrase of the disk.
 

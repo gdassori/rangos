@@ -323,6 +323,8 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
 - Which disk is erased (F141, 2026-12-28, `test/boot-medium.sh`, `test/usb-stick.sh`). `os-data-init` first asks whether the disk is the medium
   the system was booted from, and `installer disks` asks it the same. Three answers: it is; everything there is to look at was read and
   it is not; it cannot be told, with the reason. Only the second one lets a disk be offered and erased.
+  - A disk of which it cannot be told is no row of `installer disks`; stderr names it with the reason, and the disk step has the line
+    "Cannot be chosen" for it (F145, 2027-01-02), so that somebody with a damaged disk sees that it was found and why it is not offered.
   - With the EFI variable `LoaderDevicePartUUID`: is that GUID in the main GPT or in its backup? Both are read by the script itself. A disk
     without a GPT, or with a damaged one, is a plain no. Without the variable: every partition the kernel has is read at its start, a FAT is mounted
     read-only and its boot loaders are read to the end. A partition that cannot be read or a FAT that is broken then means "cannot be told".
