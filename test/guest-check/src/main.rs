@@ -101,6 +101,7 @@ fn main() -> ExitCode {
         "priv" => question::on_the_consoles(&mut m, &mut report),
         "desktop" => question::with_a_window(&mut m, &mut report),
         "lock" => lock::desk(&mut m, &mut report),
+        "lock-none" => lock::none(&mut m, &mut report),
         "lock-live" => lock::live(&mut m, &mut report),
         "desktop-services" => desktop::services(&m, &mut report, more),
         "rebuild-old" => rebuild::old(&m, &mut report, more),

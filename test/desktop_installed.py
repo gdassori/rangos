@@ -177,6 +177,7 @@ echo "LIST: $(wc -l < /usr/share/{ID}/desktop.packages)"; pgrep tuigreet | sed '
         check("and its plan says that packages once installed by their own name go too", "once installed by its own name" in out, out)
         check("F138: the service of the desktop went with it, recorded in /etc (guest check)",
               d.q.guest_check(d.vm, "desktop-services", d.user, 300, d.m.password, "removed"))
+        check("test/guest-check lock-none ran to its end with every check passing (T08.25)", d.q.guest_check(d.vm, "lock-none", d.user, 300, d.m.password))
         d.type("log out\n")
         d.m.await_state("login", 30)
         d.password()

@@ -5,6 +5,7 @@
 //!   terminal that writes every key to a file has the keyboard: the key, a wrong password and the
 //!   right one; the row of the launcher; `rang lock` itself, a locker that dies, idleness, the sleep.
 //!   It ends with the screen open, and the window there.
+//! - `lock-none`, on that disk without the packages of the desktop: it says what to do instead.
 //! - `lock-live`, on the live medium, whose account has no password (test/vw_gui.py): nothing locks.
 //!
 //! What is typed is typed on the keyboard of the machine, and what is seen is in pictures of grim.
@@ -174,6 +175,12 @@ fn sleep(d: &mut Desk, report: &mut Report) -> Result<(), String> {
     report.check("T08.25: the machine sleeps, and what it shows when it wakes is the lock screen", slept && locked && wrong.is_empty(), &format!("slept {slept}, locked {locked}\n{}\n{}", wrong.join("\n"), d.told()));
     let opened = d.opens()?;
     report.check("T08.25: the password opens that too", opened, &d.told());
+    Ok(())
+}
+
+pub fn none(m: &mut Machine, report: &mut Report) -> Result<(), String> {
+    let said = m.end(m.start("rang lock")?, 30.0)?;
+    report.check("T08.25: without a desktop rang lock refuses, and names the row that leaves a text session", said.code == Some(1) && said.told().contains("`log out`"), &said.told());
     Ok(())
 }
 
