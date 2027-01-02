@@ -14,7 +14,8 @@
 //! - `loader-...` (F147, test/loader-upgrade.sh): the boot loader on the ESP and its package; see `loader`;
 //! - `repeat-...` (T10.15, test/rebuild.sh repeat): a machine made again from its repository, compared
 //!   file by file; see `repeat`;
-//! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`.
+//! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`,
+//!   and `tiles` for `views-tiles` (T07.10, T08.24).
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
@@ -24,6 +25,7 @@ mod question;
 mod rebuild;
 mod repeat;
 mod terminal;
+mod tiles;
 mod views;
 
 use std::process::ExitCode;
@@ -93,6 +95,7 @@ fn main() -> ExitCode {
         "repeat-report" => repeat::report(&mut report, more),
         "views-image" => views::image(&m, &mut report),
         "views-session" => views::session(&m, &mut report),
+        "views-tiles" => tiles::all(&mut m, &mut report),
         "views-disk" => views::disk(&mut m, &mut report),
         _ => return usage(),
     };

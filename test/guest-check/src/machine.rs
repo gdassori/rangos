@@ -82,6 +82,7 @@ fn keys(c: char) -> Result<Vec<String>, String> {
         'A'..='Z' => return Ok(vec!["shift".into(), c.to_ascii_lowercase().to_string()]),
         ' ' => "spc",
         '\n' => "ret",
+        '\t' => "tab",
         '\x1b' => "esc",
         '-' => "minus",
         '/' => "slash",

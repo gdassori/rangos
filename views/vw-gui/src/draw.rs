@@ -1609,11 +1609,9 @@ mod tests {
     #[ignore = "makes pictures for a person to look at"]
     fn pictures() {
         let dir = PathBuf::from(std::env::var("VW_GUI_PICTURES").expect("VW_GUI_PICTURES=<dir>"));
-        let themes = include_str!("../../../cli/data/theme.palette");
         let wall = Color32::from_rgb(0x3a, 0x5a, 0x6e);
-        for theme in ["os-dark", "os-light", "high-contrast"] {
-            let part = themes.split(&format!("[{theme}]")).nth(1).unwrap().split('[').next().unwrap();
-            let t = Colours::from(|n| Color32::from_hex(part.lines().find_map(|l| l.strip_prefix(n)?.strip_prefix('='))?.trim()).ok()).unwrap();
+        for name_of in ["os-dark", "os-light", "high-contrast"] {
+            let t = theme(name_of);
             for (name, size, ask) in [("disk", (640.0, 480.0), false), ("processes", (1252.0, 772.0), false), ("processes", (620.0, 692.0), true), ("services", (900.0, 600.0), false), ("wifi", LEAST, false)] {
                 let src = std::fs::read_to_string(format!("../examples/{name}.view")).unwrap();
                 let mut v = T::new("pictures", size, &src);
@@ -1632,7 +1630,7 @@ mod tests {
                 let (w, h) = (size.0 as usize, size.1 as usize);
                 let mut px = vec![0; w * h];
                 raster.draw(&mut crate::raster::Canvas { px: &mut px, w, h }, Color32::TRANSPARENT, &triangles, 1.0);
-                eprintln!("{theme} {name} {size:?}: {:?}", start.elapsed());
+                eprintln!("{name_of} {name} {size:?}: {:?}", start.elapsed());
                 let mut ppm = format!("P6 {} {} 255\n", w + 40, h + 40).into_bytes();
                 for y in 0..h + 40 {
                     for x in 0..w + 40 {
@@ -1640,7 +1638,7 @@ mod tests {
                         ppm.extend([0, 1, 2].map(|c| (u32::from(at[c + 1]) + u32::from(wall.to_array()[c]) * (255 - u32::from(at[0])) / 255).min(255) as u8));
                     }
                 }
-                std::fs::write(dir.join(format!("{name}-{}-{theme}{}.ppm", size.0, if ask { "-ask" } else { "" })), ppm).unwrap();
+                std::fs::write(dir.join(format!("{name}-{}-{name_of}{}.ppm", size.0, if ask { "-ask" } else { "" })), ppm).unwrap();
             }
         }
     }
@@ -1672,13 +1670,58 @@ mod tests {
         assert!(t.has("1.5G") && t.has("20") && t.seen.iter().any(|(s, _)| s.ends_with('\u{2026}')), "{:?}", t.seen);
     }
 
+    /// The colours of a theme as they are shipped.
+    fn theme(name: &str) -> Colours {
+        let all = include_str!("../../../cli/data/theme.palette");
+        let part = all.split_once(&format!("[{name}]")).unwrap().1.split('[').next().unwrap();
+        let of = |n: &str| part.lines().find_map(|l| l.strip_prefix(n)?.strip_prefix('='));
+        Colours::from(|n| Color32::from_hex(of(n)?.trim()).ok()).unwrap()
+    }
+
+    #[test]
+    fn every_two_colours_that_meet_can_be_told_apart() {
+        let light = |c: Color32| {
+            let part = |v: u8| {
+                let v = f64::from(v) / 255.0;
+                if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+            };
+            0.2126 * part(c.r()) + 0.7152 * part(c.g()) + 0.0722 * part(c.b())
+        };
+        for name in ["os-dark", "os-light", "high-contrast"] {
+            let t = theme(name);
+            // What is read (WCAG AAA), then what is only seen: an edge, a ring, a mark.
+            let read = [
+                ("text on a tile", t.foreground, t.card), ("its second text", t.muted, t.card),
+                ("text in a selected row, in a key", t.foreground, t.selected),
+                ("the button that Enter presses", t.background, t.foreground),
+                ("a command, what is typed", t.foreground, t.background),
+            ];
+            let seen = [
+                ("the edge of a tile", t.box_line, t.card), ("the edge of a field", t.box_line, t.background),
+                ("the ring of a tile", t.accent, t.card), ("the ring of a field", t.accent, t.background),
+                ("the dot of a row", t.accent, t.selected), ("the dot of a row without the keyboard", t.foreground, t.selected),
+                ("a good mark", t.success, t.card), ("a warning", t.warning, t.card), ("an error", t.error, t.card), ("what is off", t.muted, t.card),
+                ("a good mark, selected", t.success, t.selected), ("a warning, selected", t.warning, t.selected),
+                ("an error, selected", t.error, t.selected), ("what is off, selected", t.muted, t.selected),
+            ];
+            for (pairs, least) in [(&read[..], 7.0), (&seen[..], 3.0)] {
+                for (what, a, b) in pairs {
+                    let (a, b) = (light(*a), light(*b));
+                    let is = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+                    assert!(is >= least, "{name}: {what}: {is:.2}, not {least}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_colours_are_those_of_the_theme() {
-        let json = r##"{"theme":"os-light","scale":1.5,"palette":{"background":"#f6f7f9","foreground":"#14161b",
+        let json = r##"{"theme":"os-light","scale":1.5,"motion_ms":0,"palette":{"background":"#f6f7f9","foreground":"#14161b",
             "accent":"#0b4a94","warning":"#684900","error":"#981b32","success":"#18552e","card":"#ffffff",
             "selected":"#e6ecf7","hairline":"#8a94a6","box_line":"#6b7586","muted":"#3d4656"}}"##.replace([' ', '\n'], "");
         let light = Colours::of_json(&json).unwrap();
         assert_eq!((light.background, light.muted), (Color32::from_rgb(0xf6, 0xf7, 0xf9), Color32::from_rgb(0x3d, 0x46, 0x56)));
+        assert!(light.motion.is_zero() && Colours::of_json(&json.replace(":0,", ":90,")).unwrap().motion.as_millis() == 90);
         assert!(Colours::of_json(&json.replace("card", "kard")).is_none() && Colours::of_json("").is_none());
         assert_eq!(Colours::shipped().background, Color32::from_rgb(0x14, 0x16, 0x1b));
     }
