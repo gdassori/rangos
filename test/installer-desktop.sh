@@ -48,6 +48,7 @@ cat > /stub/stand-in <<'STUB'
 echo "${0##*/} $*" >> /fix/calls
 case ${0##*/} in
 	mountpoint) exit 1 ;;
+	blockdev) cat /fix/bytes 2>/dev/null; exit ;;
 	apk) case " $* " in
 		*" --initdb add ") exit 0 ;;
 		*" --simulate "*)
@@ -62,7 +63,7 @@ esac
 exit 0
 STUB
 chmod 755 /stub/stand-in
-for n in mountpoint mount umount cryptsetup apk; do ln -s stand-in /stub/$n; done
+for n in mountpoint blockdev mount umount cryptsetup apk; do ln -s stand-in /stub/$n; done
 ln -s /stub/stand-in /usr/libexec/os/os-data-init
 printf '#!/bin/sh\n' > /stub/sleep; chmod 755 /stub/sleep
 export PATH=/stub:/usr/sbin:/usr/bin:/sbin:/bin
@@ -80,7 +81,7 @@ simulated() { grep -c -e --simulate $F/calls; }
 # same: apk was asked once beforehand, for the words of the real `apk add` and no others.
 same() { [ "$(sed -n 's/^apk .* add --simulate //p' $F/calls)" = "$(asked)" ]; }
 # refused <text>: run ended with that and has called nothing that lays out a disk.
-refused() { [ "$rc $(grep -c -e '^os-data-init' -e '^mount ' -e '^cryptsetup' $F/calls)" = "1 0" ] && has "$out" "$1" && has "$out" "refusing before touching the disk"; }
+refused() { [ "$rc $(grep -c -e '^os-data-init --yes' -e '^mount ' -e '^cryptsetup' $F/calls)" = "1 0" ] && has "$out" "$1" && has "$out" "refusing before touching the disk"; }
 fixed="$(sed -n -e 's/^BASE_PACKAGES="\(.*\)"$/\1/p' -e 's/^NETWORK_PACKAGES="\(.*\)"$/\1/p' -e 's/^DOAS_PACKAGES="\(.*\)"$/\1/p' -e 's/^LOGIN_PACKAGES="\(.*\)"$/\1/p' /src/overlay/usr/sbin/installer | tr '\n' ' ')"
 sorted() { printf '%s\n' $1 | sort | tr '\n' ' '; }
 with() { [ "$(sorted "$(asked)")" = "$(sorted "$fixed $list")" ]; }
@@ -111,6 +112,9 @@ check "run refuses a desktop that the index cannot give, before the disk is touc
 fresh
 run --desktop yes; check "--desktop yes: exactly the packages of the desktop besides the others" with
 check "and the index was asked beforehand for the same words" same
+echo 17179869184 > $F/bytes; run --desktop yes; rm $F/bytes
+check "what the packages need on the disk is asked for the desktop too (T05.12)" \
+	[ "$(sed -n 's/^apk .* add --simulate --interactive //p' $F/calls | sort -u)" = "$(asked)" ]
 : > $F/conflict
 alone() { apk add --simulate $list > /dev/null; }
 check "a desktop that can be had alone and not with the rest" alone

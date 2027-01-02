@@ -35,6 +35,8 @@
 # notice, nothing is written there: a new image on a damaged file system is how the good one is
 # lost. Status 3. Where /run cannot be written an old $CHECKED could stay: there the lock, which is
 # beside it, cannot be opened.
+# A run that failed leaves $OWED, and the next one that makes the image takes it away: `rang apply`
+# looks for it (T05.12), so nobody needs a root shell for that.
 # A failure says what is on the ESP after it, and ends with status 1, which kernel-hooks
 # repeats; apk itself ends with status 0 all the same (kernel-hooks never fails a
 # transaction of apk).
@@ -71,6 +73,7 @@ KNOWN='^(\.|\.modloop|usr|bin|sbin|lib|dev|etc|media|newroot|proc|run|sys|tmp|in
 '|media/(cdrom|floppy|usb)|s?bin/[^/]+|lib/[^/]+\.so(\.[0-9.]+)?|lib/(modules|firmware|mdev)(/.*)?'\
 '|etc/(fstab|group|passwd|mdev\.conf|apk|(apk/keys|modprobe\.d|keymap)(/[^/]+)?))$'
 KEEP=/var/lib/boot-image/modules
+OWED=/var/lib/boot-image/owed
 LOCK=/run/boot-image.lock
 CHECKED=/run/esp.checked
 NOTICE=/run/os/esp.notice
@@ -94,6 +97,7 @@ fail() {
 		say "ERROR: $state"
 		say "ERROR: when that is put right, run as root: /usr/libexec/os/boot-image"
 	} >&2
+	(mkdir -p "${OWED%/*}" && : > "$OWED") 2> /dev/null || say "WARNING: cannot write $OWED: rang apply will not know of this" >&2
 	exit "$status"
 }
 
@@ -289,6 +293,8 @@ make_image() {
 	# shellcheck disable=SC2086
 	objcopy -O binary --only-section=.initrd "$tmp/image" "$tmp/initrd" &&
 		cat $microcode "$tmp/initramfs" | cmp -s - "$tmp/initrd" || fail "the image of kernel $ver does not hold its initramfs"
+	# The signature takes room for a second image: these two are not needed any more.
+	rm -f "$tmp/initrd" "$tmp/initramfs"
 
 	# The signature covers the command line and initrd already checked above (D02.9,
 	# D09.15). Do not touch the working images if the signature cannot be made or
@@ -300,6 +306,11 @@ make_image() {
 	sbverify --cert "$SIGNING_DIR/db.crt" "$tmp/signed.efi" > "$tmp/sign.log" 2>&1 ||
 		{ cat "$tmp/sign.log" >&2; fail "cannot verify the signed image of kernel $ver"; }
 	mv -f "$tmp/signed.efi" "$tmp/image" || fail "cannot select the signed image of kernel $ver"
+
+	# The new image needs the modules of its kernel, which apk may have written a moment ago
+	# and has not synced: on the disk before the image is, or a power cut leaves a kernel
+	# without its drivers.
+	sync -f "$MODULES" || fail "cannot sync $MODULES before the new image is written"
 
 	# On the ESP: beside, compare, rename.
 	mkdir -p "${IMAGE%/*}"
@@ -345,6 +356,7 @@ make_image() {
 		case $v in "$ver" | "$kept") continue ;; esac
 		rm -rf "$d" "${MODULES:?}/$v"
 	done
+	rm -f "$OWED"
 	say "$IMAGE starts kernel $ver${kept:+; the image of kernel $kept is kept as $OLD}"
 }
 # 9>&-: this shell keeps the lock, the programs it starts do not get it: one that outlives a

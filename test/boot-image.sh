@@ -99,6 +99,9 @@ cat > /stub/step <<'STUB'
 #!/bin/sh
 me=${0##*/}
 case "$me $*" in
+	"sync -f /lib/modules")
+		echo modules >> /fix/calls
+		if [ -e /fix/fail.modules ]; then echo "sync: stand-in: fails" >&2; exit 1; fi ;;
 	*/boot/efi*)
 		echo "$me" >> /fix/calls
 		n=$(grep -c "^$me$" /fix/calls)
@@ -188,7 +191,7 @@ DONE="$D/$N starts kernel $C; the image of kernel $B is kept as $D/$N.bak"
 system; run
 outcome "control: the new image is in place and the one before it is kept" 0 "$NEW" "$DONE"
 is "control: the published image is the signed output" "$(tail -n1 "$D/$N")" signed
-is "control: the ESP is synced after the copy and after each rename" "$(tr '\n' ' ' < $F/calls)" "cp sync mv sync mv sync "
+is "control: the modules are synced before the image is copied, the ESP after the copy and after each rename" "$(tr '\n' ' ' < $F/calls)" "modules cp sync mv sync mv sync "
 is "control: the modules of the two images are there, no others, and no temporary directory" \
 	"$(mods /lib/modules)$(mods $KEEP)$(ls -d /tmp/boot-image.* 2>/dev/null)" "$B $C $B $C "
 is "the lock is a file of root alone" "$(stat -c '%a %U' $LOCK 2>&1)" "600 root"
@@ -261,6 +264,8 @@ is "sbverify failure did not write the ESP" "$(cat $F/calls)" ""
 system; echo "cp 1" > $F/fail; run
 outcome "the copy to the ESP fails" 1 "$UNTOUCHED" "$NOT" "$AGAIN"
 is "and it says how much was needed and how much is free" "$(printf '%s\n' "$out" | grep -cE '^boot-image: ERROR: cannot write the image to /boot/efi: it needs [0-9]+ KiB, [0-9]+ KiB are free$')" 1
+system; : > $F/fail.modules; run
+outcome "the modules cannot be synced: no image is written" 1 "$UNTOUCHED" "ERROR: cannot sync /lib/modules before the new image is written" "$NOT" "$AGAIN"
 # F93: the word that the ESP is in order is not there: nothing is written to it. With a notice of
 # the check its first line is the reason.
 UNCHECKED="ERROR: nothing is written to /boot/efi now: it was not checked at this boot. Start the machine again, which checks it"
@@ -279,6 +284,9 @@ outcome "a notice beside the word: the notice counts" 3 "$UNTOUCHED" "ERROR: not
 system; mv /run /run-rw; ln -s /run-ro /run; run; left=$(ls /run | tr '\n' ' '); unlink /run; mv /run-rw /run
 outcome "/run cannot be written, an old word and the file of the lock are there: it ends at the lock" 1 "$UNTOUCHED" "ERROR: the lock $LOCK cannot be opened"
 is "both were there" "$left" "boot-image.lock esp.checked "
+is "the run that failed leaves the mark rang apply goes by (T05.12)" "$(ls /var/lib/boot-image)" "$(printf 'modules\nowed')"
+: > /run/esp.checked; run
+is "and the next one that makes the image takes it away" "$rc $(ls /var/lib/boot-image)" "0 modules"
 system; rm /run/esp.checked; run --unchecked
 outcome "--unchecked, for the installer and the live medium: the image is made" 0 "$NEW" "$D/$N starts kernel $C; the image of kernel $B is kept as $D/$N.bak"
 system; echo "sync 1" > $F/fail; run

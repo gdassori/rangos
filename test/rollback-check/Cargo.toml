@@ -1,0 +1,13 @@
+[package]
+name = "rollback-check"
+version = "0.1.0"
+edition = "2021"
+description = "Test program, never shipped: rang rollback after an update, checked inside the guest (T05.12)"
+license = "MIT"
+publish = false
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true
+panic = "abort"
