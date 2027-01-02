@@ -1,0 +1,2 @@
+# T10.15: a machine made again from the repository of another one is the same, file by file, and so are a rollback to the first generation and an installation of it: three installs, six starts.
+test/rebuild.sh repeat
