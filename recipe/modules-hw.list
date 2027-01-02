@@ -3,8 +3,8 @@
 # files are the early module set of D02.4: storage, input, console and file systems, what a
 # laptop needs to boot, take a passphrase and reach its disks. The rest of D02.4's names are
 # in modules.list, or built into linux-lts (atkbd, i8042, simpledrm).
-# Not here: network cards (wired and wireless), graphics other than the firmware's frame
-# buffer, sound, Bluetooth, and any firmware.
+# Not here: network cards (recipe/modules-net.list, recipe/modules-wifi.list), graphics other
+# than the firmware's frame buffer, sound, Bluetooth, and any firmware.
 
 # virtio (these variants in a VM). In linux-virt this transport is built in; in linux-lts it
 # is a module, no other module depends on it, and without it no virtio device exists.

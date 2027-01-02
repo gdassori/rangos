@@ -407,7 +407,9 @@ pub fn card(buf: &mut Buffer, area: Rect, st: &State, status: &str) -> (u16, u16
         let kind = fit(&safe(&state::kind_text(&hit.row)), KIND + 3);
         let kind_x = key_x - 2 - width(&kind);
         put(buf, kind_x, y, width(&kind), &kind, second);
-        name(buf, (left, y), name_w, &hit.row.name, &marked(st, i), (ground, matched));
+        // The name ends two cells before the kind: where its column does not fit there is no
+        // description, and then it is the name that is cut.
+        name(buf, (left, y), name_w.min(kind_x.saturating_sub(left + 2)), &hit.row.name, &marked(st, i), (ground, matched));
         let desc_x = left + name_w + 2;
         if desc_x + 2 < kind_x {
             put(buf, desc_x, y, kind_x - 2 - desc_x, &fit(&safe(&hit.row.description), kind_x - 2 - desc_x), second);
@@ -421,4 +423,126 @@ pub fn card(buf: &mut Buffer, area: Rect, st: &State, status: &str) -> (u16, u16
 fn put_line(buf: &mut Buffer, at: (u16, u16), max: u16, text: &str, style: Style) -> u16 {
     put(buf, at.0, at.1, max, text, style);
     at.1 + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index::{Row, Target};
+    use crate::rank::Hit;
+    use crate::resolve::Action;
+    use view_core::commands::Target as Package;
+
+    const SHORT: &str = "diff";
+    const LONG: &str = "abcdefghijklmnopqrstuvwxyz1234";
+    /// 15 characters of two cells each.
+    const WIDE: &str = "\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}\u{8a9e}\u{65e5}\u{672c}\u{8a9e}";
+    /// The fin's mark at the left edge of the selected row.
+    const CHOSEN: &str = "\u{258e}";
+
+    fn program(name: &str) -> Row {
+        Row::new(Kind::Program, name, "Synthetic program", false, Target::Program { path: "/usr/bin/example".into() })
+    }
+
+    /// The kinds by their length: `program`, `install . apk`, and one that is itself cut.
+    fn rows(name: &str) -> [Row; 3] {
+        let install = |user| Row::new(Kind::Install, name, "Synthetic program", user, Target::Install(Package::Apk { package: "example".into(), sandbox: false }));
+        [program(name), install(false), install(true)]
+    }
+
+    fn state(rows: impl IntoIterator<Item = Row>) -> State {
+        let mut st = State::new(false, false);
+        st.text = "zz".into();
+        st.rows = rows.into_iter().map(|row| (Hit { row, class: None }, Ok(Action::Run { argv: vec!["/usr/bin/example".into()], terminal: true, confirm: false }))).collect();
+        st
+    }
+
+    /// The card `w` cells wide, by rows of the screen. A character of two cells is there once.
+    fn drawn(st: &State, w: u16) -> Vec<String> {
+        let area = Rect::new(0, 0, w, CARD.1);
+        let mut buf = Buffer::empty(area);
+        card(&mut buf, area, st, "");
+        let text = |y| {
+            let (mut x, mut out) = (0, String::new());
+            while x < w {
+                out.push_str(buf[(x, y)].symbol());
+                x += width(buf[(x, y)].symbol()).max(1);
+            }
+            out
+        };
+        (0..area.height).map(text).collect()
+    }
+
+    /// `s` and the blanks up to `cells`.
+    fn pad(s: &str, cells: u16) -> String {
+        format!("{s}{}", " ".repeat(cells.checked_sub(width(s)).unwrap_or_else(|| panic!("{s:?} is wider than {cells}")) as usize))
+    }
+
+    /// At every width, for every kind, selected or not: the kind and the shortcut are whole, two
+    /// cells are free before each, the name has all the room there is up to its column, and the
+    /// description is there only beside a name that has its whole column.
+    #[test]
+    fn card_a_name_ends_two_cells_before_the_kind() {
+        for name in [SHORT, LONG, WIDE] {
+            let column = width(name).clamp(NAME_MIN, NAME_MAX);
+            for w in BOX_MIN_W..=WIDTH {
+                let mut st = state(rows(name));
+                for selected in 0..3 {
+                    st.selected = selected;
+                    let got = drawn(&st, w);
+                    for (i, kind) in ["program", "install \u{b7} apk", "install \u{b7} apk \u{b7}..."].iter().enumerate() {
+                        let mark = if i == selected { CHOSEN } else { " " };
+                        let tail = format!("  {kind}  Alt+{}   ", i + 1);
+                        let room = w - 3 - width(&tail);
+                        let about = room.saturating_sub(column + 2);
+                        let said = if about > 0 { format!("{}  {}", pad(&fit(name, column), column), fit("Synthetic program", about)) } else { fit(name, column.min(room)) };
+                        assert_eq!(got[3 + i], format!(" {mark} {}{tail}", pad(&said, room)), "{name}, {w} cells, row {i}, selected {selected}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// The same as it reads, at the widths where something changes.
+    #[test]
+    fn card_a_long_name_as_it_reads() {
+        let long = state([program(LONG)]);
+        for (w, want) in [
+            (44, " \u{258e} abcdefghijklmnopqrs...  program  Alt+1   "),
+            (47, " \u{258e} abcdefghijklmnopqrstuv...  program  Alt+1   "),
+            (48, " \u{258e} abcdefghijklmnopqrstuvw...  program  Alt+1   "),
+            (49, " \u{258e} abcdefghijklmnopqrstuvwx...  program  Alt+1   "),
+            (50, " \u{258e} abcdefghijklmnopqrstuvwxy...  program  Alt+1   "),
+            (76, " \u{258e} abcdefghijklmnopqrstuvwxy...  Synthetic program         program  Alt+1   "),
+        ] {
+            assert_eq!(drawn(&long, w)[3], want, "{w} cells");
+        }
+        // Two cells a character: where the last one has room for half of it, a cell stays free.
+        let wide = state([program(WIDE)]);
+        let of = |n: usize| WIDE.chars().take(n).collect::<String>();
+        assert_eq!(drawn(&wide, 44)[3], format!(" \u{258e} {}...   program  Alt+1   ", of(9)));
+        assert_eq!(drawn(&wide, 45)[3], format!(" \u{258e} {}...  program  Alt+1   ", of(10)));
+    }
+
+    /// A combining character takes no cell: 20 letters with one each are 20 cells, not 40.
+    #[test]
+    fn card_a_combining_character_takes_no_cell() {
+        let st = state([program(&"e\u{301}".repeat(20))]);
+        for w in BOX_MIN_W..=WIDTH {
+            let got = drawn(&st, w)[3].replace('\u{301}', "");
+            assert!(got.starts_with(&format!(" \u{258e} {}  ", "e".repeat(20))) && got.ends_with("  program  Alt+1   "), "{w} cells: {got}");
+        }
+        let st = state([program(&"e\u{301}".repeat(30))]);
+        assert_eq!(drawn(&st, 44)[3].replace('\u{301}', ""), format!(" \u{258e} {}...  program  Alt+1   ", "e".repeat(19)));
+    }
+
+    /// Too small for the card: the line, the name and the kind, what Enter does, one line each.
+    #[test]
+    fn card_the_narrow_fallback_is_as_it_was() {
+        for name in [SHORT, LONG, WIDE] {
+            let got = drawn(&state([program(name)]), BOX_MIN_W - 1);
+            assert_eq!(got[..3].iter().map(|l| l.trim_end()).collect::<Vec<_>>(), ["> zz", &format!("{name}  program"), "Enter  run /usr/bin/example"]);
+            assert!(got[3..].iter().all(|l| l.trim().is_empty()));
+        }
+    }
 }

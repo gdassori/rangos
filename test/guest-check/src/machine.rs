@@ -1,0 +1,310 @@
+//! The machine from inside: its keyboard, its consoles, and programs of the account.
+//!
+//! The keyboard is the real one of the machine, not a device made here: QEMU's monitor listens on
+//! the other side of the network card (`GUEST_CHECK` of test/qemu.py) and presses its keys.
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+/// QEMU's own network gives the host this address.
+const MONITOR: &str = "10.0.2.2:4445";
+
+pub struct Machine {
+    pub account: String,
+    slow: f64,
+    /// QEMU's monitor, once a key was pressed.
+    monitor: Option<Monitor>,
+}
+
+/// How a program of the account ended.
+pub struct Ended {
+    /// `None`: by a signal.
+    pub code: Option<i32>,
+    pub said: String,
+}
+
+impl Ended {
+    fn of(out: &Output) -> Ended {
+        Ended { code: out.status.code(), said: format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr)) }
+    }
+
+    pub fn told(&self) -> String {
+        let code = self.code.map_or("by a signal".to_string(), |c| c.to_string());
+        format!("exit status: {code}\n{}", self.said)
+    }
+
+    /// It was told no, or was killed: in no case did the request run.
+    pub fn refused(&self) -> bool {
+        self.code != Some(0) && !self.said.contains("uid=0")
+    }
+}
+
+/// What a console shows.
+pub struct Screen {
+    /// Whether the text that was waited for is there.
+    pub came: bool,
+    /// The console in front, like `tty12`.
+    pub front: String,
+    pub text: String,
+}
+
+impl Screen {
+    pub fn told(&self) -> String {
+        format!("in front: {}\n{}", self.front, self.text)
+    }
+}
+
+pub fn front() -> String {
+    std::fs::read_to_string("/sys/class/tty/tty0/active").unwrap_or_default().trim().to_string()
+}
+
+/// The lines of /dev/vcsa<n>: the rows, the columns and the two numbers of the cursor, then a
+/// character and its colour for each place.
+fn lines(vcsa: &[u8]) -> String {
+    let (Some(&cols), Some(cells)) = (vcsa.get(1), vcsa.get(4..)) else { return String::new() };
+    let chars: Vec<char> = cells.iter().step_by(2).map(|&c| if (b' '..=b'~').contains(&c) { c.into() } else { ' ' }).collect();
+    let rows: Vec<String> = chars.chunks(usize::from(cols).max(1)).map(|r| r.iter().collect::<String>().trim_end().to_string()).collect();
+    rows.join("\n").trim_end().to_string()
+}
+
+pub fn shown(console: u8) -> String {
+    lines(&std::fs::read(format!("/dev/vcsa{console}")).unwrap_or_default())
+}
+
+/// QEMU's names of the keys that make one character.
+fn keys(c: char) -> Result<Vec<String>, String> {
+    let named = match c {
+        'a'..='z' | '0'..='9' => return Ok(vec![c.to_string()]),
+        'A'..='Z' => return Ok(vec!["shift".into(), c.to_ascii_lowercase().to_string()]),
+        ' ' => "spc",
+        '\n' => "ret",
+        '\x1b' => "esc",
+        '-' => "minus",
+        '/' => "slash",
+        '\u{2191}' => "up",
+        // Not which one: it can be of a password.
+        _ => return Err("a character that has no key here".into()),
+    };
+    Ok(vec![named.into()])
+}
+
+fn press(keys: &[String]) -> String {
+    let list: Vec<String> = keys.iter().map(|k| format!("{{\"type\":\"qcode\",\"data\":\"{k}\"}}")).collect();
+    format!("{{\"execute\":\"send-key\",\"arguments\":{{\"hold-time\":40,\"keys\":[{}]}}}}", list.join(","))
+}
+
+/// What is said to it, and what it says.
+struct Monitor {
+    to: TcpStream,
+    from: BufReader<TcpStream>,
+}
+
+impl Monitor {
+    fn new(patience: Duration) -> Result<Monitor, String> {
+        let told = |e: std::io::Error| format!("{MONITOR}: {e}");
+        let stream = TcpStream::connect(MONITOR).map_err(told)?;
+        stream.set_read_timeout(Some(patience)).map_err(told)?;
+        let (mut to, mut from) = (stream.try_clone().map_err(told)?, BufReader::new(stream));
+        tell(&mut to, &mut from, "{\"execute\":\"qmp_capabilities\"}")?;
+        Ok(Monitor { to, from })
+    }
+}
+
+/// Says one thing to the monitor and waits for its answer; events come in between.
+fn tell(to: &mut impl Write, from: &mut impl BufRead, command: &str) -> Result<(), String> {
+    to.write_all(format!("{command}\n").as_bytes()).map_err(|e| format!("the monitor: {e}"))?;
+    loop {
+        let mut said = String::new();
+        if from.read_line(&mut said).map_err(|e| format!("the monitor: {e}"))? == 0 {
+            return Err("the monitor has closed".into());
+        }
+        if said.starts_with("{\"return\"") {
+            return Ok(());
+        }
+        if said.starts_with("{\"error\"") {
+            return Err(format!("the monitor: {said}"));
+        }
+    }
+}
+
+/// Runs a command as root, without a terminal, that has to succeed. What it printed on its standard output.
+pub fn root(argv: &[&str]) -> Result<String, String> {
+    let out = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", argv[0]))?;
+    if out.status.success() {
+        return Ok(String::from_utf8_lossy(&out.stdout).into_owned());
+    }
+    Err(format!("{argv:?}: {}", Ended::of(&out).told()))
+}
+
+/// Switches the console, as long as nobody has locked it.
+pub fn change(console: u8) -> Result<(), String> {
+    root(&["timeout", "10", "chvt", &console.to_string()]).map(drop)
+}
+
+/// A program that reads a console, as the one of a window in front does: it counts what arrives,
+/// and keeps none of it.
+pub struct Reader(Arc<AtomicUsize>);
+
+impl Reader {
+    /// It reads until this program ends.
+    pub fn on(console: u8) -> Result<Reader, String> {
+        let path = format!("/dev/tty{console}");
+        root(&["stty", "-F", &path, "raw", "-echo"])?;
+        let mut tty = std::fs::File::open(&path).map_err(|e| format!("{path}: {e}"))?;
+        // The settings of a console last only while it is open.
+        root(&["stty", "-F", &path, "raw", "-echo"])?;
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = Arc::clone(&count);
+        std::thread::spawn(move || {
+            let mut key = [0];
+            while tty.read(&mut key).is_ok_and(|n| n > 0) {
+                counted.fetch_add(1, Ordering::SeqCst);
+            }
+        });
+        Ok(Reader(count))
+    }
+}
+
+impl Machine {
+    pub fn new(account: &str, slow: f64) -> Machine {
+        Machine { account: account.into(), slow, monitor: None }
+    }
+
+    /// So many seconds, or longer on a slow machine.
+    pub fn secs(&self, n: f64) -> Duration {
+        Duration::from_secs_f64(n * self.slow)
+    }
+
+    pub fn rest(&self, n: f64) {
+        std::thread::sleep(self.secs(n));
+    }
+
+    /// Whether it holds within so many seconds.
+    pub fn until(&self, secs: f64, mut holds: impl FnMut() -> bool) -> bool {
+        let end = Instant::now() + self.secs(secs);
+        loop {
+            if holds() {
+                return true;
+            }
+            if Instant::now() > end {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// Types on the keyboard of the machine: into whatever is in front.
+    pub fn types(&mut self, text: &str) -> Result<(), String> {
+        for c in text.chars() {
+            let monitor = match &mut self.monitor {
+                Some(there) => there,
+                none => none.insert(Monitor::new(Duration::from_secs_f64(20.0 * self.slow))?),
+            };
+            tell(&mut monitor.to, &mut monitor.from, &press(&keys(c)?))?;
+            self.rest(0.12);
+        }
+        Ok(())
+    }
+
+    /// The keys that have arrived at the reader, once they had the time to.
+    pub fn arrived(&self, reader: &Reader) -> usize {
+        self.rest(1.0);
+        reader.0.load(Ordering::SeqCst)
+    }
+
+    /// A console once `text` is on it.
+    pub fn screen(&self, console: u8, text: &str, secs: f64) -> Screen {
+        let came = self.until(secs, || shown(console).contains(text));
+        Screen { came, front: front(), text: shown(console) }
+    }
+
+    /// Starts a program of the account that has no terminal.
+    pub fn start(&self, command: &str) -> Result<Child, String> {
+        Command::new("su")
+            .args([&self.account, "-s", "/bin/sh", "-c", &format!("exec setsid {command}")])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("su: {e}"))
+    }
+
+    /// Waits for its end. Longer than so many seconds is an error, and the end of it.
+    pub fn end(&self, mut child: Child, secs: f64) -> Result<Ended, String> {
+        let ended = self.until(secs, || child.try_wait().is_ok_and(|s| s.is_some()));
+        if !ended {
+            let _ = child.kill();
+        }
+        let out = child.wait_with_output().map_err(|e| e.to_string())?;
+        let out = Ended::of(&out);
+        if ended { Ok(out) } else { Err(format!("a program of the account does not end:\n{}", out.said)) }
+    }
+}
+
+/// The password of the account, from the terminal. The question has the form of the one of doas,
+/// which test/qemu.py answers: so the password is on no command line and in no file.
+pub fn password() -> Result<String, String> {
+    let tty = "/dev/tty";
+    let open = std::fs::File::options().read(true).write(true).open(tty).map_err(|e| format!("{tty}: {e}"))?;
+    root(&["stty", "-F", tty, "-echo"])?;
+    let mut line = String::new();
+    let read = (&open).write_all(b"doas (guest-check) password: ").and_then(|()| BufReader::new(&open).read_line(&mut line));
+    root(&["stty", "-F", tty, "echo"])?;
+    let _ = (&open).write_all(b"\n");
+    read.map_err(|e| format!("{tty}: {e}"))?;
+    let password = line.trim_end_matches('\n');
+    // It is typed in two parts.
+    if password.len() < 8 || !password.is_ascii() { Err("no password came that can be typed in two parts".into()) } else { Ok(password.into()) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_console_is_read_in_its_own_width() {
+        let mut vcsa = vec![3, 4, 0, 0];
+        for c in b"ab  \x01cd \0\0\0\0" {
+            vcsa.extend([*c, 7]);
+        }
+        assert_eq!(lines(&vcsa), "ab\n cd");
+        assert_eq!(lines(&[]), "");
+        assert_eq!(lines(&[0, 0, 0, 0]), "");
+    }
+
+    #[test]
+    fn every_key_has_its_name_and_an_unknown_one_is_not_told() {
+        assert_eq!(keys('a').unwrap(), ["a"]);
+        assert_eq!(keys('Q').unwrap(), ["shift", "q"]);
+        assert_eq!(keys('\n').unwrap(), ["ret"]);
+        assert!(!keys('~').unwrap_err().contains('~'));
+        assert_eq!(
+            press(&keys('Q').unwrap()),
+            r#"{"execute":"send-key","arguments":{"hold-time":40,"keys":[{"type":"qcode","data":"shift"},{"type":"qcode","data":"q"}]}}"#
+        );
+    }
+
+    #[test]
+    fn the_answer_of_the_monitor_is_waited_for_past_its_events() {
+        let mut from = "{\"QMP\": {}}\r\n{\"event\": \"RESUME\", \"data\": {\"return\": 1}}\r\n{\"return\": {}}\r\nrest\r\n".as_bytes();
+        let mut to = Vec::new();
+        tell(&mut to, &mut from, "{}").unwrap();
+        assert_eq!(to, b"{}\n");
+        assert_eq!(from, b"rest\r\n", "no more is read than the answer");
+        let mut error = "{\"error\": {\"class\": \"GenericError\"}}\r\n".as_bytes();
+        assert!(tell(&mut to, &mut error, "{}").unwrap_err().contains("GenericError"));
+        assert!(tell(&mut to, &mut "{\"event\": \"RESUME\"}\r\n".as_bytes(), "{}").is_err(), "it closed without an answer");
+    }
+
+    #[test]
+    fn a_program_that_ran_as_root_was_not_refused() {
+        let ended = |code, said: &str| Ended { code, said: said.into() }.refused();
+        assert!(ended(Some(3), "rang priv: no answer in 15 s"));
+        assert!(ended(None, ""));
+        assert!(!ended(Some(0), ""));
+        assert!(!ended(Some(1), "uid=0(root)"));
+    }
+}

@@ -90,11 +90,13 @@ def a_change_of_console(d):
     d.until("tail -c 1 /tmp/keys | grep -q o")
     came = d.in_session("tr -d '\\033' < /tmp/keys")
     check("and every key that is typed then arrives, the first one too", came.endswith("[Ihello"), came)
+    check("test/guest-check desktop ran to its end with every check passing (F161)",
+          d.q.guest_check(d.vm, "desktop", d.user, 300, d.m.password))
     d.in_session("swaymsg '[app_id=\"^keys$\"] kill'; rm /tmp/keys")
 
 
 def with_a_screen(q, disk):
-    d = Installed(q, disk)
+    d = Installed(q, disk, more=q.GUEST_CHECK)
     try:
         if not check("the disk starts, and its passphrase is taken", d.boot(), d.vm.text()[-1500:]):
             return

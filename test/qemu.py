@@ -122,7 +122,13 @@ class Vm:
         # NET=1 (T03.12): a user-mode (slirp) NIC, reaching the host's own network/internet
         # through the test container; without it the guest has no NIC at all (boots faster,
         # and exercises the no-network path).
-        args += ["-nic", "user,model=virtio-net-pci"] if net else ["-nic", "none"]
+        # $NET_MODEL (T02.17): that card instead of the virtio one.
+        nic = os.environ.get("NET_MODEL") or "virtio-net-pci"
+        if net and nic == "usb-net":  # a USB adapter, on a controller of its own
+            args += ["-device", "qemu-xhci,id=netusb", "-netdev", "user,id=net0",
+                     "-device", "usb-net,netdev=net0,bus=netusb.0"]
+        else:
+            args += ["-nic", f"user,model={nic}"] if net else ["-nic", "none"]
         live_device = []  # $LIVE_FIRST: the live medium's own device, with a boot index
         if direct:
             for p in (KERNEL, INITRD):
@@ -414,6 +420,24 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
     out = t[t.index("@@B42@@\n", pos) + len("@@B42@@\n"):m.start() - 1]
     out = out if out.endswith("\n") or not out else out + "\n"
     return out, int(m.group("rc"))
+
+
+# More arguments of QEMU for a machine that runs test/guest-check: the program is its last disk,
+# and it presses the keys of the machine through a monitor of its own.
+GUEST_CHECK = ["-drive", "file=/work/out/test/guest-check,format=raw,if=virtio,readonly=on",
+               "-qmp", "tcp:127.0.0.1:4445,server=on,wait=off"]
+
+
+def guest_check(vm, what, user, timeout, secret="", more=""):
+    """Runs test/guest-check <what> in the guest: the work and the checks are all its own. Prints
+    what it says. True if it came to its end with every check passing. With a secret, the password
+    of the logged-in user, it is started through doas."""
+    slow, doas = max(CMD_TIMEOUT / 60, 1), "doas " if secret else ""
+    out, _ = run_capture(vm, f"""for d in /dev/vd?; do {doas}head -c 4 "$d" | grep -q ELF && break; done
+{doas}install -m 755 "$d" /tmp/guest-check && {doas}/tmp/guest-check {what} {user} {slow} {more}""",
+                         timeout=timeout * slow, doas_secret=secret)
+    print(out or "(no answer in time)\n" + vm.text()[-3000:], flush=True)
+    return "guest-check: the end, every check passed" in (out or "").split("\n")
 
 
 def gpu_fault(vm, timeout=CMD_TIMEOUT):
