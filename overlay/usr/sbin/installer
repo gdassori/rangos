@@ -339,7 +339,8 @@ describe_machine() {
 }
 
 # firmware_rows <map>: reads a machine description on stdin and prints what `plan` shows,
-# then one line "= <package>...", the pick. Every device ends up in what is shown: with its
+# then two lines: "~ <package>...", what the sound of this machine needs, which goes with the
+# desktop (F82), and "= <package>...", the pick. Every device ends up in what is shown: with its
 # packages, among those that need none, or by its ids when the map has no answer for it.
 firmware_rows() {
 	awk -v head="$MACHINE_HEAD" '
@@ -464,7 +465,8 @@ firmware_rows() {
 					pick(packs[d]); say(name[d] times(d) ", driver " either(takes[d]) ": " packs[d]); continue
 				}
 				if (other[d] != "") {
-					tell("not picked: " name[d] times(d) ", driver " either(other[d]) ", can use " from[d] ", which is not a linux-firmware package"); continue
+					sound = add(sound, from[d])
+					tell("with the desktop: " name[d] times(d) ", driver " either(other[d]) ": " from[d]); continue
 				}
 				if (absent[d] != "") {
 					tell("no package: " name[d] times(d) ", driver " either(absent[d]) ", asks for " lacks[d] ", which no linux-firmware package has"); continue
@@ -502,11 +504,13 @@ firmware_rows() {
 			else print "  firmware packages: none, nothing in this machine is known to need one"
 			printf "%s%s", rows, named
 			if (idle) { gsub(/ /, ", ", drivers); print "    no firmware needed: " idle " devices" (drivers != "" ? " (drivers " drivers ")" : "") }
+			print "~ " sound
 			print "= " picked
 		}' - "$1"
 }
 
-# firmware_pick: $fw_packages, the pick for this machine; $fw_text, what is shown of it. With
+# firmware_pick: $fw_packages, the pick for this machine; $fw_sound, what its sound needs, for
+# desktop_pick: the base system plays no sound; $fw_text, what is shown of them. With
 # --described-machine ($described) for the machine that file describes: a test's fixture. No
 # answers file, environment variable or step of the wizard can name one, and it is refused
 # on a system that was not started for tests.
@@ -531,8 +535,9 @@ firmware_pick() {
 		'! '*) die "the machine description ${described:-of this machine}: ${fw_text#! }" ;;
 	esac
 	fw_packages=$(printf '%s\n' "$fw_text" | sed -n 's/^= //p')
+	fw_sound=$(printf '%s\n' "$fw_text" | sed -n 's/^~ //p')
 	fw_text=${fw_note:+$fw_note
-}$(printf '%s\n' "$fw_text" | grep -v '^= ')
+}$(printf '%s\n' "$fw_text" | grep -v '^[=~] ')
 }
 
 # base_packages: BASE_PACKAGES without linux-firmware-none once a linux-firmware package is
@@ -869,7 +874,9 @@ from_needs() {
 	for p in $(base_packages) $NETWORK_PACKAGES $DOAS_PACKAGES $LOGIN_PACKAGES; do
 		grep -q "^$p " "$o/locked" || from_base="$from_base $p"
 	done
-	for p in $fw_packages ${timezone_val:+tzdata}; do
+	from_sound=
+	! grep -q '^sway ' "$o/locked" || from_sound=$fw_sound
+	for p in $fw_packages $from_sound ${timezone_val:+tzdata}; do
 		grep -q "^$p " "$o/locked" || from_more="$from_more $p"
 	done
 	[ -z "$from_more" ] || log "this machine needs, and the other one did not have:$from_more"
@@ -946,11 +953,13 @@ from_lay() {
 
 # The desktop (T08.22, D08.1): whether an installation has it when nobody says. This line is the
 # one place for it. Its packages are those the build has taken from the recipe
-# (PACKAGES_desktop), in a file which `ao` reads on the installed system too.
+# (PACKAGES_desktop), in a file which `ao` reads on the installed system too, and what the sound
+# of this machine needs (F82), which that system's file has as well.
 DESKTOP_DEFAULT=no
-desktop_list() { cat "/usr/share/$PRODUCT_ID/desktop.packages" 2>/dev/null; }
+desktop_list() { cat "/usr/share/$PRODUCT_ID/desktop.packages" 2>/dev/null && { [ -z "$fw_sound" ] || printf '%s\n' $fw_sound; }; }
 
 # desktop_pick <verb>: $desktop, yes or no, and $desktop_packages, empty without the desktop.
+# After firmware_pick, as desktop_size.
 desktop_pick() {
 	desktop=${desktop:-$DESKTOP_DEFAULT}
 	desktop_packages=
@@ -1632,6 +1641,8 @@ install_desktop() {
 		[ ! -x "$f" ] || mode=755
 		(umask 022 && mkdir -p "$target${f%/*}") && install -o 0 -g 0 -m "$mode" "$f" "$target$f" || die "cannot copy $f to $target"
 	done
+	# What `ao add <product id>-desktop` installs on this machine, also when it is added later.
+	[ -z "${fw_sound:-}" ] || printf '%s\n' $fw_sound >> "$target$share/desktop.packages" || die "cannot write the packages of the desktop to $target"
 }
 
 # install_doas (T03.4, D03.4): how the person at the terminal becomes root: `doas <command>`,
@@ -2908,6 +2919,8 @@ cmd_set() {
 		desktop)
 			WIZARD=1
 			desktop=$2
+			described=
+			firmware_pick
 			desktop_pick "set desktop"
 			state_set said ""
 			state_set desktop "$2"
