@@ -185,26 +185,28 @@ Built by T07.7 (`views/vw-gui`), after a spike whose numbers are below.
   own. The renderer gives it keys, and clicks on what its last picture had. What both renderers tell
   the same way (the keys, the shares of the height, the numbers of a chart, the words of a state,
   finding and checking a file) is in `view-core` (`ui.rs`, `open.rs`).
-- **Widgets.** The column of D07.2. table and list: rows in a card, numbers to the right, a click
-  selects; log: monospaced lines that follow the end; chart: a line over time, or a bar for one
-  value where the source has no timer; toggle, slider and field: drawn as such, moved with the keys (a toggle by a click too);
-  buttons side by side. The card with the keyboard has the accent on its edge, the line at the bottom
-  has the result of the last action and the keys that do something now. A state has a coloured mark
-  (a ring for what is off), never coloured text. `image` shows its path, as `vw` does: no decoder of
-  pictures reads what a command names. No `egui_plot` or `egui_extras`.
-- **Nothing moves by itself under the pointer.** The one table, list or log of a view takes all the
-  height that is left, whether it has its rows yet or not; a chart with a timer or other widgets in
-  the window has its full height from the start, independent of its number of values. A timer-based
-  chart draws its first value as a point at the right edge; a lone chart without a timer may use a
-  compact bar for one value. Before that, the rows of
-  `processes` went down by the height of the chart when the second value came, a second after the view
-  opened. With more than one table or log each is as high as what it holds, and what is below the
-  first one moves when its rows come.
+- **Tiles and their look** (T08.24, ruling 1.51; where they stand: D07.12). Rounded bodies, radius 24 (28 for a
+  question), edge 1.5, with 8 of what is behind the window between them: the window has no ground of its own. A tile
+  has its title and the age of its data, then rows of 28 as pills, numbers to the right, a click selects; log:
+  monospaced lines that follow the end; chart: a line over time with its surface, or a bar for one value where the
+  source has no timer; toggle, slider and field: drawn as such, moved with the keys (a toggle by a click too);
+  buttons as pills in the tile they belong to. The keys that do something now, the title of the view and the result
+  of the last action are in one pill at the foot of the window. A state has a coloured mark (a ring for what is
+  off), never coloured text. On a selected row all text is `foreground`. `image` shows its path, as `vw` does: no
+  decoder of pictures reads what a command names. No `egui_plot` or `egui_extras`.
+- **Where the keyboard is** is never told by colour alone: the tile has a ring of 3 in the accent, its dot is full
+  instead of an open circle and its title is bold; the selected row has a full dot too. A window without the keyboard
+  has none of these.
+- **Nothing moves by itself under the pointer.** No height follows the number of rows: a tile has the room that the
+  window and its kind give it, whether it has its rows yet or not. A tile without any row gives its room away until
+  it has some; what data alone would move waits while the pointer or a key is in use (D07.12). A timer-based chart
+  draws its first value as a point at the right edge; one without a timer may use a compact bar for one value.
 - **Colours** are those of `rang theme --json` when the view opens (D08.10), the scale is the
   output's, fractions of one included.
 - **Confirmation.** The argv is the text `vw` shows (`runtime::display`, then `sanitize`), in a
-  monospaced box, broken at any character; Yes counts once all of it has been on the screen, "No" has
-  the keyboard. A click on Yes or No is the key `y` or `n` for the model, and is none in the first
+  monospaced field, broken at any character; Yes counts once all of it has been on the screen, "No" has
+  the keyboard. The box is 560 wide at most, the tiles behind it are dimmed and
+  what is around them is not. A click on Yes or No is the key `y` or `n` for the model, and is none in the first
   half second, so that the second click of a double one answers nothing. A key that is held down
   presses and answers nothing. Below 250x240 points it says "window too small" and nothing runs.
 - **On screen or resting.** The model moves on with the pictures the compositor takes. A window that
@@ -442,6 +444,14 @@ already use for their own `/data/*` paths:
   first second: the question comes by itself. What a button or a field of a form is called belongs to the
   command: a known `rm` under a new label is asked about. Changes of order, title, and the labels of what only shows need none. After a no the same commands are not asked about again until the view is
   opened anew, and an imported view (D07.11) stays one while it is open.
+- **As built in `vw-gui`** (T07.10 (c), `views/vw-gui/src/place.rs` and `draw.rs`). A column is at least 316 wide, and
+  there are fewer columns until each has a tile that fills it (a table, a list, a log): no column ends in a hole, so
+  `processes` has two in 1280 and one in 600. The heights in a column go by weight, a table or log 3, a list or chart
+  2. A tile that is enlarged with `z` lies over the others until it is back; Esc puts it back too. A frame of a re-tile takes
+  1.5 ms in the middle and 9 at most for 1280x800 in software, measured by a test that allows 16.
+  Different from the drawing: one pill at the foot for the keys in place of a bar in every tile; a chart stays a
+  line. Not built yet: rows, lines of a log and values of a chart that glide, the signs next to a row that came or
+  changed, the count of changes that wait, and the ring of a source that failed.
 - Rejected: places or sizes in the file (agents get them wrong, and they fit one window only); the
   compositor moving real windows (sway has no motion, and a view is one window); inotify (one more way to fail for a
   file that is looked at four times a second).
