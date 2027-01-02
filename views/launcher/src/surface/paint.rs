@@ -37,6 +37,8 @@ const ROWS: (usize, usize) = (6, 9);
 /// A line of what the system has to say: its height, its text, and the characters that fit.
 const NOTICE_H: f32 = 22.0;
 const NOTICE_TEXT: f32 = 13.0;
+/// Lines of them at most.
+const NOTICES: usize = 6;
 const NOTICE_MAX: u16 = 80;
 const EDGE: f32 = 1.5;
 const DOT: f32 = 10.0;
@@ -74,7 +76,13 @@ fn body_h(rows: usize) -> f32 {
 impl Layout {
     /// `high`: the points from the top of the screen to its bottom, which is the height of the surface.
     pub fn of(st: &State, high: u32, rise: i32) -> Layout {
-        let said: Vec<String> = st.notices.iter().flat_map(|n| wrap(&view_core::sanitize::line(n), NOTICE_MAX, FOOTER_MAX)).collect();
+        let mut said: Vec<String> = st.notices.iter().flat_map(|n| wrap(&view_core::sanitize::line(n), NOTICE_MAX, FOOTER_MAX)).collect();
+        // More would make everything small on a low screen.
+        if said.len() > NOTICES {
+            let more = said.len() + 1 - NOTICES;
+            said.truncate(NOTICES - 1);
+            said.push(format!("and {more} more lines"));
+        }
         let above = if said.is_empty() { 0.0 } else { said.len() as f32 * NOTICE_H + PAD };
         // The longest list with the bubble below it.
         let most = FIELD_H - OVERLAP + above + body_h(ROWS.1) + PAD + STATUS_H + STATUS_UP;
@@ -499,6 +507,9 @@ mod tests {
             assert!(at.body.1 + at.body.3 < at.status && at.field.1 >= 0.0, "{high}");
             assert_eq!(at.row_at(&st, (300.0, at.notices[1].0 * at.zoom)), None);
         }
+        st.notices = vec!["low".into(); 20];
+        let at = Layout::of(&st, 800, 0);
+        assert_eq!((at.notices.len(), at.notices[5].1.as_str(), at.zoom), (6, "and 15 more lines", 1.0));
         assert!(plain.notices.is_empty() && plain.rows[0].1 == plain.field.1 + FIELD_H + PAD);
         let Some(fonts) = fonts() else { return };
         assert!(fonts.width("x", NOTICE_TEXT, Face::MonoBold) * f32::from(NOTICE_MAX) <= BODY_W - 2.0 * (PAD + 18.0));
