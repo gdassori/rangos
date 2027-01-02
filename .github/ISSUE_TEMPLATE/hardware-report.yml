@@ -1,0 +1,58 @@
+name: Hardware compatibility report
+description: Share a reviewed report from real hardware
+title: "[Hardware]: "
+labels: ["hardware"]
+body:
+  - type: markdown
+    attributes:
+      value: Report the model and results, not serial numbers, MAC addresses, saved network names, or other identifying values.
+  - type: input
+    id: model
+    attributes:
+      label: Hardware model
+    validations:
+      required: true
+  - type: dropdown
+    id: variant
+    attributes:
+      label: Variant
+      options: [core-vm, core-hw, desktop]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: VERSION, VARIANT_ID and BUILD_DATE from /etc/os-release (or rang --version when available)
+    validations:
+      required: true
+  - type: checkboxes
+    id: smoke
+    attributes:
+      label: Working features
+      description: Check only features actually verified on this hardware. Note failures and untested items below.
+      options:
+        - label: Wi-Fi join
+        - label: Ethernet via dock
+        - label: Suspend and resume
+        - label: Battery readout
+        - label: Audio
+        - label: Bluetooth
+        - label: Brightness keys
+        - label: External display
+        - label: LUKS unlock
+        - label: Secure Boot with enrolled keys
+  - type: textarea
+    id: report
+    attributes:
+      label: Reviewed hardware report
+      description: Paste the reviewed block from rang hardware report when available, and describe failures or untested items. Remove identifying or secret data before submission.
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Overall result
+      options: [works, partial, broken]
+    validations:
+      required: true

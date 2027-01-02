@@ -1,0 +1,30 @@
+name: Feature proposal
+description: Propose a change to the plan
+title: "[Feature]: "
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What need is not met today?
+    validations:
+      required: true
+  - type: textarea
+    id: audience
+    attributes:
+      label: Who is it for?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: true
+  - type: dropdown
+    id: willing
+    attributes:
+      label: Willing to implement?
+      options: ["Yes", "No", "Maybe"]
+    validations:
+      required: true

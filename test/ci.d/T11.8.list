@@ -1,0 +1,2 @@
+# T11.8: DCO checker on a disposable Git repository.
+python3 test/test-dco.py

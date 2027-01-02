@@ -1,0 +1,50 @@
+name: Bug report
+description: Report a reproducible problem with the system
+title: "[Bug]: "
+labels: ["needs-repro"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a vulnerability, use private security reporting instead. Review all logs before posting them; remove secrets and personal or machine-identifying information.
+  - type: dropdown
+    id: variant
+    attributes:
+      label: Variant
+      options: [core-vm, core-hw, desktop, Unknown]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: VERSION, VARIANT_ID and BUILD_DATE from /etc/os-release (or rang --version when available)
+    validations:
+      required: true
+  - type: dropdown
+    id: medium
+    attributes:
+      label: Medium
+      options: [Live medium, Installed system, Unknown]
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the observed result.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected result
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Reviewed diagnostic output
+      description: If the bugreport command is available, attach only reviewed, redacted output. Otherwise include relevant redacted logs. Never upload secrets or an unreviewed archive.
+    validations:
+      required: false
