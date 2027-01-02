@@ -1,6 +1,6 @@
 #!/bin/sh
 # Usage: net-pack <block device name>
-# Started by udev (90-net-pack.rules) for each ISO 9660 file system it sees. If that is the
+# Started by udev (90-net-pack.rules) for each ISO 9660 file system with the label of ours. If that is the
 # medium this image came with, mounts the network pack on it, the wireless drivers and their
 # firmware (T02.17, D02.4), and has the kernel look at the devices without a driver again.
 #
@@ -44,7 +44,10 @@ medium='' loop='' mapper='' fs='' path=''
 FW_PATH=/sys/module/firmware_class/parameters/path
 give_up() {
 	echo "$dev: $1"
-	[ -z "$path" ] || printf %s "$old_path" > "$FW_PATH" || echo "$dev: cannot set the firmware path back"
+	# No path, as a rule: then a zero byte. A write of nothing changes nothing for the kernel (F167).
+	[ -n "${old_path:-}" ] && back=%s || back='\0'
+	# shellcheck disable=SC2059 # one of the two above
+	[ -z "$path" ] || printf "$back" "$old_path" > "$FW_PATH" || echo "$dev: cannot set the firmware path back"
 	[ -z "$fs" ] || umount "$RUN/fs" || echo "$dev: cannot unmount $RUN/fs"
 	[ -z "$mapper" ] || veritysetup close net-pack || echo "$dev: cannot close net-pack"
 	[ -z "$loop" ] || losetup -d "$loop" || echo "$dev: cannot free $loop"
@@ -54,7 +57,8 @@ give_up() {
 
 mkdir -p "$RUN/medium" "$RUN/fs" || give_up "cannot make the directories in $RUN"
 modprobe -a loop dm_mod dm_verity 2>/dev/null
-mount -t iso9660 -o ro,nodev,nosuid,noexec "$dev" "$RUN/medium" || give_up "cannot mount it"
+# nosymfollow: a link with the name of the pack would lead out of the medium (F169).
+mount -t iso9660 -o ro,nodev,nosuid,noexec,nosymfollow "$dev" "$RUN/medium" || give_up "cannot mount it"
 medium=1
 [ -f "$RUN/medium/$FILE" ] || give_up "no $FILE on it"
 free=$(losetup -f) && losetup -r "$free" "$RUN/medium/$FILE" || give_up "no loop device for $FILE"

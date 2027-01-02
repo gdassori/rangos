@@ -103,7 +103,7 @@ else
 	bad "the good way: exit $rc, released '$(released)', log: $(cat $RUN/log)"
 fi
 want='losetup -r /dev/loop7 /run/net-pack/medium/id/net.img
-mount -t iso9660 -o ro,nodev,nosuid,noexec /dev/sr0 /run/net-pack/medium
+mount -t iso9660 -o ro,nodev,nosuid,noexec,nosymfollow /dev/sr0 /run/net-pack/medium
 mount -t squashfs -o ro,nodev,nosuid,noexec /dev/mapper/net-pack /run/net-pack/fs
 veritysetup open /dev/loop7 net-pack /dev/loop7 abcd --hash-offset=4096'
 got=$(grep -E '^(mount|losetup -r|veritysetup)' /t/calls | LC_ALL=C sort)

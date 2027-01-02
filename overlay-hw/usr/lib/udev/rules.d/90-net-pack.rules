@@ -1,2 +1,3 @@
-# The network pack of the live medium (T02.17): look for it on every ISO 9660 file system.
-ACTION=="add|change", SUBSYSTEM=="block", ENV{ID_FS_TYPE}=="iso9660", RUN+="/usr/libexec/os/net-pack %k"
+# The network pack of the live medium (T02.17): look for it on an ISO 9660 file system with the
+# volume label of this one, which build.sh writes here, and on no other (F169).
+ACTION=="add|change", SUBSYSTEM=="block", ENV{ID_FS_TYPE}=="iso9660", ENV{ID_FS_LABEL}=="@VOLUME_LABEL@", RUN+="/usr/libexec/os/net-pack %k"

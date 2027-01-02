@@ -13,11 +13,14 @@
 //!   one; see `rebuild`.
 //! - `repeat-...` (T10.15, test/rebuild.sh repeat): a machine made again from its repository, compared
 //!   file by file; see `repeat`;
+//! - `net-pack...` (F167, F169, test/net-medium.sh): the network pack of the medium, when its last step
+//!   fails, when it was changed and on another medium; see `netpack`;
 //! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`.
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
 mod machine;
+mod netpack;
 mod question;
 mod rebuild;
 mod repeat;
@@ -84,6 +87,10 @@ fn main() -> ExitCode {
         "repeat-again" => repeat::again(&mut report),
         "repeat-compare" => repeat::compare(&mut report, more),
         "repeat-report" => repeat::report(&mut report, more),
+        "net-pack" => netpack::after_a_failure(&m, &mut report),
+        "net-pack-changed" => netpack::changed(&m, &mut report),
+        "net-pack-copy" => netpack::write_copy(&mut report, more),
+        "net-pack-other" => netpack::other(&mut report),
         "views-image" => views::image(&m, &mut report),
         "views-session" => views::session(&m, &mut report),
         "views-disk" => views::disk(&mut m, &mut report),
