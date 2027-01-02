@@ -401,6 +401,7 @@ press "Next: disk"
 
 # Step 2: disk.
 need "step 2 opens: disk" 20 "Install 2/7: disk"
+need "and says that no disk is left out for a reason of its own" 20 "Cannot be chosen: none"
 expect "the target is listed" 20 " $target "
 if screen | grep -Eq "^│ (█|>| ) $decoy " && ! screen | grep -Eq "^│ (█|>| ) $live "; then
 	ok "the table has the decoy and not the live medium"

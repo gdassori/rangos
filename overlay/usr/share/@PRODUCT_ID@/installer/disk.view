@@ -1,9 +1,12 @@
 # Installer, step 2 of 7 (D11.1, R11.1). The medium the installer runs from is not in the
-# list (`installer disks` leaves it out); a disk is only chosen by typing its name.
+# list (`installer disks` leaves it out), nor is a disk that could be it for all one can read
+# of it: the line below the list names that one, with the reason (F145).
+# A disk is only chosen by typing its name.
 view "Install 2/7: disk"
 text "Everything on the chosen disk is erased by the last step, nothing before it."
 text "The medium this installer runs from is not listed."
 table disks "Disks" <- installer disks | cols name,size,model,transport  every 5s
+text unlisted "Cannot be chosen" <- installer show unlisted  every 5s
 list plan "What the install does to the selected disk" <- installer plan --disk /dev/{disks.name}
 text "To choose the selected disk, type its name below, then Enter."
 form choose "Choose the disk" -> installer disk --disk /dev/{disks.name} --confirm-name={typed}

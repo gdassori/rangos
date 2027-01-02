@@ -352,15 +352,23 @@ fetch_locked() {
         --repository "$ALPINE_MIRROR/$ALPINE_BRANCH/community" \
         -o "$APK_CACHE" $(awk '{ print $1 "=" $2 }' "$needf") > "$errf" 2>&1 && break
       # apk fetches nothing at all if it cannot find one of the versions asked for, and
-      # names each of them (on its standard output): that is not a transient failure.
+      # names each of them (on its standard output): that is not a transient failure. It says
+      # the same of every package when it has no index of the mirror to look in (F130): that is
+      # one, and the lock file has no part in it.
+      noindex=$(grep -F "WARNING: fetching $ALPINE_MIRROR/$ALPINE_BRANCH/" "$errf" | sed 's/^WARNING: fetching //')
       gone=$(sed -n 's/^\(.*\): unable to select package.*/\1/p' "$errf")
-      if [ -n "$gone" ]; then
+      if [ -n "$gone" ] && [ -z "$noindex" ]; then
         for name in $gone; do
           ver=$(awk -v n="$name" '$1 == n { print $2 }' "$needf")
           echo "build.sh: $lf: package $name $ver is not in $ALPINE_MIRROR/$ALPINE_BRANCH" >&2
         done
         rm -f "$ents" "$needf" "$errf"
         die "$lf names a package version the mirror does not have (the lock is stale or was edited); ./build.sh lock writes a new one"
+      fi
+      if [ "$n" -ge 3 ] && [ -n "$noindex" ]; then
+        printf '%s\n' "$noindex" | sed 's/^/build.sh: /' >&2
+        rm -f "$ents" "$needf" "$errf"
+        die "the package index of the mirror $ALPINE_MIRROR could not be fetched, in 3 tries: nothing is wrong with $lf; try again when the mirror can be reached"
       fi
       [ "$n" -lt 3 ] || { cat "$errf" >&2; die "apk fetch failed after 3 tries (F13)"; }
       echo "build.sh: apk fetch failed, retrying ($n/3)" >&2
@@ -1038,6 +1046,8 @@ rootfs() {
   # installer-wifi (T03.1): rang again, for the installer, which joins Wi-Fi networks with it and
   # carries them over to the disk. Of the live medium alone: nothing copies the name.
   ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/installer-wifi" || return 1
+  # disks-wait (F120): rang again, for the service os-data. Not on the installed system either.
+  ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/disks-wait" || return 1
   # What makes the boot image of the installed system (T02.18, D02.9): the installer copies
   # it there and runs it; nothing on the live medium calls it. Not a file of overlay/, which
   # is what the live medium alone has (D02.15).
@@ -1324,6 +1334,12 @@ if ! in_alpine; then
     -e SOURCE_DATE_EPOCH -e BUILD_EPOCH="$BUILD_EPOCH" -e BUILD_ID="$BUILD_ID" -e BUILD_VERIFY="${BUILD_VERIFY:-}" -e TEST_IMAGE="$TEST_IMAGE" \
     -v "$PWD":/src -w /src "alpine:${ALPINE_BRANCH#v}" sh /src/build.sh "$CMD"
 fi
+
+# One build at a time in a checkout (F124): the chown below would take the setuid bits and the
+# groups from the root filesystem another build is packing. The lock is on the directory itself
+# and ends with this process, however that ends; every container sees the same one.
+exec 9< .
+flock -n 9 || die "another build is running in this checkout, and two at once damage each other: wait for its end, or build in a copy of the checkout"
 
 # However the build ends, out/ goes back to the user who started the container.
 if [ -n "${HOST_UID:-}" ]; then trap 'chown -R "$HOST_UID:$HOST_GID" out 2>/dev/null || true' EXIT; fi
