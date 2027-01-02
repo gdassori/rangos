@@ -18,7 +18,7 @@ use crate::index::Kind;
 use crate::job::{self, Ended, Tty};
 use crate::session;
 use crate::state::{Request, Then};
-use crate::text::{hold, holds, HOLD_UNDER};
+use crate::text::{hold, holds, is_report, HOLD_UNDER};
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::os::unix::process::CommandExt;
@@ -181,7 +181,7 @@ fn foreground(argv: &[String], tty: &Tty, more: bool, err: &mut dyn Write) -> u8
             // for a program that is a window by itself.
             Ended::Stopped => job::resume(&mut program, tty),
             Ended::Exited(code) => {
-                if holds(code, started.elapsed() < HOLD_UNDER, false) && !(more && code == 0) {
+                if holds(code, is_report(argv) || started.elapsed() < HOLD_UNDER, false) && !(more && code == 0) {
                     hold(code);
                 }
                 return code as u8;

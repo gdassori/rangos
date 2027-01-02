@@ -9,12 +9,17 @@
 //! `ao add`, `ao try`, `ao rm` (T05.2, `pkg`; T06.1, `vendor`: a package from its vendor's
 //! own repository), `rang agent` (T06.1, `agent`; T06.8, `agentfile`: the file an agent
 //! is defined by), `rang apply` (T05.11, `pkg`), `rang diff` (T05.13, `diff`),
+//! `rang generations` and `rang rollback` (T05.12, `pkg::rollback`),
 //! `rang session` (T08.10, `session`), `ao which` with `rang cnf`, the same lookup under
 //! two names (T05.6, `cnf`), `ao mise` (T05.7, `mise`), `rang repair` (T04.6, `repair`),
-//! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`) and
-//! `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7, `usb`).
-//! Two are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
-//! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6).
+//! `rang priv` (T06.2, `privcmd`, with the root daemon `privd` and its prompt `privtty`),
+//! `rang shot`, `win`, `open` and `clip` (T08.5, `desk`, with root's half `deskd`), `rang net login`
+//! (T08.5, `netlogin`), `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7,
+//! `usb`).
+//! Three are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
+//! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6),
+//! `installwifi` what the installer does with Wi-Fi networks (T03.1).
+use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -25,13 +30,17 @@ pub mod audit;
 pub mod backup;
 mod boxes;
 mod cnf;
+pub mod desk;
+mod deskd;
 pub mod diff;
 pub mod diskwatch;
 pub mod etcown;
 pub mod json;
+pub mod installwifi;
 mod keys;
 pub mod launcher;
 pub mod mise;
+mod netlogin;
 pub mod netstate;
 mod pgp;
 pub mod pkg;
@@ -39,6 +48,7 @@ pub mod power;
 pub mod privd;
 pub mod privcmd;
 pub mod privtty;
+mod rebuild;
 mod remote;
 pub mod repair;
 mod sandbox;
@@ -87,7 +97,7 @@ pub const GROUPS: &[&str] = &["system", "software", "agent", "session", "hardwar
 /// their row of the table and stops there. A stub needs no entry. A built verb that is not
 /// listed is handed `--help` like any other word, below its row: it has to answer it.
 const NO_HELP_OF_ITS_OWN: &[(&str, &str)] =
-    &[("rang", "apply"), ("rang", "diff"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--deb"), ("ao", "mise")];
+    &[("rang", "apply"), ("rang", "diff"), ("rang", "generations"), ("rang", "rollback"), ("ao", "add"), ("ao", "try"), ("ao", "rm"), ("ao", "--deb"), ("ao", "mise")];
 
 pub const RANG: Table = Table {
     bin: "rang",
@@ -102,10 +112,12 @@ pub const RANG: Table = Table {
         Verb { name: "usb", group: "system", summary: "write and verify an installer image to a USB disk", task: "T11.7", run: Some(usb::run) },
         Verb { name: "agent", group: "agent", summary: "list, choose, check, log in to, start and ask the coding agents", task: "T06.1", run: Some(agent::run) },
         Verb { name: "channel", group: "system", summary: "switch the update channel (stable/beta)", task: "T11.6", run: None },
-        Verb { name: "update", group: "system", summary: "check, apply or roll back a signed update", task: "T11.6", run: None },
-        Verb { name: "rebuild", group: "system", summary: "rebuild the OS from /data/recipe into a new slot", task: "T02.13", run: None },
+        Verb { name: "update", group: "system", summary: "check for signed updates, apply them, say if a restart is due", task: "T11.17", run: Some(pkg::update::run) },
+        Verb { name: "rebuild", group: "system", summary: "install a machine from the /etc repository of another one", task: "T11.19", run: Some(rebuild::run) },
         Verb { name: "apply", group: "software", summary: "make the installed packages match /etc/apk/world", task: "T05.11", run: Some(pkg::run_apply_user) },
         Verb { name: "diff", group: "software", summary: "where the system differs from its record: /etc, packages, files", task: "T05.13", run: Some(diff::run) },
+        Verb { name: "generations", group: "software", summary: "the recorded states of the system and their package changes", task: "T05.12", run: Some(|args, out, err| pkg::rollback::run_user("generations", args, out, err)) },
+        Verb { name: "rollback", group: "software", summary: "go back to a generation, without a network, as a new one", task: "T05.12", run: Some(|args, out, err| pkg::rollback::run_user("rollback", args, out, err)) },
         Verb { name: "repo", group: "software", summary: "add, list or remove a vendor's apt repository of the box `deb`", task: "T05.8", run: Some(boxes::run_repo) },
         Verb { name: "box", group: "software", summary: "list the boxes of .deb software, or make that box anew", task: "T05.3", run: Some(boxes::run_box) },
         Verb { name: "sb", group: "system", summary: "Secure Boot key and revocation management", task: "T11.14", run: None },
@@ -116,9 +128,11 @@ pub const RANG: Table = Table {
         Verb { name: "keys", group: "session", summary: "the key bindings of the desktop and of the launcher", task: "T08.7", run: Some(keys::run) },
         Verb { name: "power", group: "hardware", summary: "battery and power profile; suspend, turn off or restart", task: "T03.4", run: Some(power::run_power) },
         Verb { name: "brightness", group: "hardware", summary: "the brightness of the screen and of the keyboard", task: "T03.4", run: Some(power::run_brightness) },
-        Verb { name: "net", group: "network", summary: "captive-portal network login helper", task: "T08.5", run: None },
-        Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5", run: None },
-        Verb { name: "win", group: "session", summary: "list or act on windows", task: "T08.5", run: None },
+        Verb { name: "net", group: "network", summary: "is there a login page of this network? Opens it", task: "T08.5", run: Some(netlogin::run) },
+        Verb { name: "clip", group: "session", summary: "read or write the clipboard", task: "T08.5", run: Some(desk::run_clip) },
+        Verb { name: "win", group: "session", summary: "list the windows, or act on one", task: "T08.5", run: Some(desk::run_win) },
+        Verb { name: "shot", group: "session", summary: "a picture of a window or of the screen, after a yes", task: "T08.5", run: Some(desk::run_shot) },
+        Verb { name: "open", group: "session", summary: "start an application of the desktop", task: "T08.5", run: Some(desk::run_open) },
         Verb { name: "bug", group: "system", summary: "file a prefilled hardware/bug report issue", task: "T11.16", run: None },
         Verb { name: "repair", group: "system", summary: "check and repair an installed system's disk, from the live medium", task: "T04.6", run: Some(repair::run) },
         Verb { name: "audit", group: "software", summary: "list installed packages with known security fixes pending", task: "T09.6", run: Some(audit::run_live) },
@@ -153,6 +167,13 @@ pub fn run(table: &Table, args: &[String], pkg_fallback: bool) -> ExitCode {
     ExitCode::from(dispatch(table, args, pkg_fallback, &mut out, &mut err))
 }
 
+/// The arguments of the program `name`, which takes only text. `None`, and a line that says so, if one
+/// of them is none.
+pub fn text(name: &str, args: impl IntoIterator<Item = OsString>, err: &mut dyn Write) -> Option<Vec<String>> {
+    let all: Result<Vec<_>, _> = args.into_iter().map(OsString::into_string).collect();
+    all.inspect_err(|_| drop(writeln!(err, "{name}: an argument is not UTF-8 text"))).ok()
+}
+
 /// Same as `run`, but returns the raw exit code and writes to the given
 /// streams instead of the real stdout/stderr, so tests can inspect both.
 fn dispatch(
@@ -169,6 +190,10 @@ fn dispatch(
         }
         Some("--man") => {
             let _ = write!(out, "{}", man_page(table));
+            return 0;
+        }
+        Some("--version") => {
+            let _ = writeln!(out, "{}", version_line(table.bin, option_env!("BUILD_ID")));
             return 0;
         }
         None => {
@@ -196,6 +221,10 @@ fn dispatch(
             None => run_stub(table.bin, v, rest, out, err),
         };
     }
+    // F74: `ao --yes add htop` is `ao add --yes htop`, not a request for a package `add`.
+    if let Some(words) = Some(args).filter(|_| pkg_fallback).and_then(|args| verb_after_flags(table, args)) {
+        return dispatch(table, &words, pkg_fallback, out, err);
+    }
     // `ao htop`, `ao --yes htop`: the package shorthand, with all words handed to `add`.
     let add_flag = matches!(word, "--yes" | "-y" | "--json" | "--core" | "--");
     if pkg_fallback && (add_flag || !word.starts_with('-')) {
@@ -212,6 +241,36 @@ fn dispatch(
     }
     let _ = writeln!(err, "{}: unknown subcommand: {word}", table.bin);
     2
+}
+
+/// `args` with the verb in first place, if nothing but flags of `add` stands before it (F74).
+/// `--core` names the route for packages: after it only a verb that takes packages is one, and
+/// any other word is the package of that name (`ao --core which`, as `ao --core mise`). After
+/// `--` every word is a package.
+fn verb_after_flags(table: &Table, args: &[String]) -> Option<Vec<String>> {
+    let at = args.iter().position(|a| !matches!(a.as_str(), "--yes" | "-y" | "--json" | "--core"))?;
+    let (flags, rest) = args.split_at(at);
+    let verb = table.verbs.iter().find(|v| v.name == rest[0])?;
+    let core = flags.iter().any(|f| f == "--core");
+    if flags.is_empty() || (core && !matches!(verb.name, "add" | "try" | "rm")) {
+        return None;
+    }
+    Some(rest[..1].iter().chain(flags).chain(&rest[1..]).cloned().collect())
+}
+
+/// `<bin> --version` (F146): the version of the recipe these programs were built from, and the
+/// commit, which build.sh hands over as it does for BUILD_ID of os-release. Both are in the
+/// program because the os-release of an installed system is that of its packages.
+fn version_line(bin: &str, build: Option<&str>) -> String {
+    let (id, dirty) = match build.unwrap_or_default() {
+        b if b.ends_with("-dirty") => (b.trim_end_matches("-dirty"), "-dirty"),
+        b => (b, ""),
+    };
+    let version = env!("RANG_PRODUCT_VERSION");
+    if id.len() < 12 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return format!("{bin} {version}");
+    }
+    format!("{bin} {version} (build {}{dirty})", &id[..12])
 }
 
 /// `ao add` and `ao try`, and `ao <package>`. T05.7: `mise` is a route, never a package by a slip: where
@@ -339,6 +398,85 @@ that is not a version cannot be compared either: that one is a warning on stderr
 counted in the summary, and does not change the exit status.
 ";
 
+/// rang(1), GENERATIONS and ROLLBACK (T05.12).
+const ROLLBACK_MAN: &str = r#".SH GENERATIONS
+.B rang generations
+[\-\-all] [\-\-json]
+.PP
+A generation is a commit of the /etc git repository: every \fBao add\fR, \fBao rm\fR,
+\fBrang apply\fR and \fBrang rollback\fR makes one, and so does a commit by hand. The list
+has one line for each, the last one first and marked with *: its id, its date, what it
+changed in the packages (+ came, \- went, ~ another version or build) and its subject.
+\(lqneeds the network\(rq stands behind a generation of which packages are neither
+installed nor kept on this disk. The last 20 are shown; \-\-all shows every one.
+.PP
+Runs as root, as only root may read that repository: directly when called by root,
+otherwise through doas, which asks for the account password.
+.TP
+.B \-\-json
+One JSON object, always with every generation: id, date, subject, packages (how many;
+null: this commit has no usable lock file), added, removed, changed, and missing (the
+packages that need the network).
+.PP
+Exit status: 0; 1 when the list, or whether a rollback was not finished, cannot be read;
+2 usage error.
+.SH ROLLBACK
+.B rang rollback
+\fIgeneration\fR [\-\-json]
+.PP
+Makes the system what a generation says: exactly the packages of its
+/etc/apk/world.lock, to the build, and its files of /etc. \fIgeneration\fR is an id as
+\fBrang generations\fR shows it, or the first characters of one, four at least. The result
+is recorded as a new generation; none is ever removed, so a rollback is taken back by
+another one. It asks nothing. Files outside /etc that no package owns, the homes among
+them, are not touched. What is running goes on as it was started: restart the machine to
+run all of the generation, its kernel too.
+.PP
+The packages of the last 3 generations that differ in their packages are kept in
+/var/cache/apk, 2 GiB at most, and need no network. Every package is checked, by its
+signature and its checksum, before anything is changed. One that is not there is
+downloaded; when that is not possible, the command names it and changes nothing. A
+package removed from /var/cache/apk, by hand or to make room on a full disk, is not
+downloaded again until a rollback needs it.
+.PP
+It refuses, with exit status 1 and nothing changed: when \fBrang diff\fR would report
+something (older secrets in the history do not count; of an update that was cut off,
+\fBrang update apply\fR records what it did), while a package is being tried, when
+the generation has no lock file or lacks a package the system cannot do without, when it lacks
+/etc/passwd, group, inittab, fstab or kernel/cmdline and the last commit has it, and when
+nobody could log in and administer the system after it.
+.PP
+Left as they are on the disk, whatever the generation holds: password hashes, keys and the
+machine id (the list is in DIFF), and /etc/.gitignore. A generation that holds such a file
+is named with it. Of /etc/shadow only whole lines change: an account the generation does
+not have loses its line, and one that comes back gets a line without a password, until
+\fBpasswd\fR gives it one. git does not record who may read a file: one that is on the disk
+keeps its mode, one that comes back gets the mode of its package, and one of no package is
+made readable for root only, and named.
+.PP
+When it is stopped in the middle, by a power cut too, or fails after it began to change
+packages, the system is between two generations. \fBao\fR and \fBrang apply\fR then refuse,
+and say the two ways out: the same \fBrang rollback\fR goes on, and \fBrang rollback\fR to
+the generation it came from goes back. Neither needs the network. A commit made in /etc
+meanwhile ends nothing: both ways undo what it changed, and it stays in the history. After
+a power cut the packages in question are installed again, because their files may be
+damaged. A file of /etc in which the two generations differ gets what the chosen one has;
+if it held something else, that is kept, and the command to read it is printed.
+.PP
+What this relies on is a disk that keeps what it reports as written. And a power cut while
+a package is replaced without which the machine does not start (the C library, busybox) can
+leave a machine that does not start, as with any other way to change packages.
+.TP
+.B \-\-json
+One JSON object: to, commit (null: there was nothing to record), installed, removed,
+changed, not_taken (files of the generation that no commit may hold), uncommitted (paths
+somebody else changed meanwhile, left as they are) and boot_image_failed.
+.PP
+Exit status: 0 done; 1 refused or failed; 2 usage error; 5 done and recorded, but the
+boot image could not be made: the machine still starts with the one it had, and
+\fBrang apply\fR makes the image again.
+"#;
+
 /// The section of rang(1) on `rang diff` (T05.13, X22).
 const DIFF_MAN: &str = "\
 .SH DIFF
@@ -435,6 +573,8 @@ pub fn man_page(table: &Table) -> String {
     s += &format!("{} \\- Rang OS command\n", table.bin);
     s += ".SH SYNOPSIS\n";
     s += &format!(".B {} \\fIverb\\fR [\\-\\-json] [args...]\n", table.bin);
+    s += ".SH OPTIONS\n";
+    s += &format!("\\fB\\-\\-help\\fR lists the verbs, and after a verb says what it does; \\fB\\-\\-man\\fR prints this page; \\fB\\-\\-version\\fR prints the version {} was built as, with the commit where that is known.\n", table.bin);
     s += ".SH VERBS\n";
     for v in table.verbs {
         s += ".TP\n";
@@ -443,11 +583,11 @@ pub fn man_page(table: &Table) -> String {
     }
     if table.bin == "ao" {
         s += ".SH PACKAGE SHORTHAND\n";
-        s += "A bare word that matches no verb and is not a flag is a package name for \\fBao add\\fR: \\(lqao htop\\(rq is short for \\(lqao add htop\\(rq. Only an unrecognized leading flag is a usage error.\n";
+        s += "A bare word that matches no verb and is not a flag is a package name for \\fBao add\\fR: \\(lqao htop\\(rq is short for \\(lqao add htop\\(rq. Only an unrecognized leading flag is a usage error. The flags \\-\\-yes, \\-y and \\-\\-json may also stand before a verb: \\(lqao \\-\\-yes add htop\\(rq is \\(lqao add \\-\\-yes htop\\(rq. After \\-\\-core only \\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR are verbs; any other word is a package name.\n";
         s += ".SH PACKAGES\n";
         s += "\\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR take one or more package names and the flags \\-\\-yes (do not ask; required where there is no terminal) and \\-\\-json. They print the route and the plan, ask, and then run as root: directly when called by root, otherwise through doas, which asks for the account password. \\fBadd\\fR and \\fBrm\\fR record the change as one commit in the /etc git repository (\\(lqadd: htop\\(rq, \\(lqrm: htop\\(rq). \\fBtry\\fR makes no commit: the package is removed when the session that tried it ends (that session's tries only), by the service os\\-try\\-gc at the next boot, or by \\(lqrc\\-service os\\-try\\-gc start\\(rq (everything still being tried); \\(lqao try \\-\\-promote htop\\(rq or \\(lqao htop\\(rq keeps it instead. A package recorded in /etc is never removed by that cleanup, which removes nothing at all when the record cannot be read.\n";
         s += ".PP\n";
-        s += "Each of those commits also holds /etc/apk/world.lock, the exact installed set, written under the same lock and put back with the change when it cannot be recorded (a file that cannot be put back is named); a package that is only being tried is never in it (see \\fBrang\\fR(1), APPLY). A lock file that is there and cannot be read as one stops \\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR with exit status 1 before anything is changed. So does, for \\fBadd\\fR, \\fBrm\\fR and \\fBtry \\-\\-promote\\fR, a last commit of /etc that holds a file no commit may hold (password hashes, keys, the machine id): the message names it and says what to do (see \\fBrang\\fR(1), SECRETS IN THE HISTORY).\n";
+        s += "Each of those commits also holds /etc/apk/world.lock, the exact installed set, written under the same lock and put back with the change when it cannot be recorded (a file that cannot be put back is named); a package that is only being tried is never in it (see \\fBrang\\fR(1), APPLY). A lock file that is there and cannot be read as one stops \\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR with exit status 1 before anything is changed. So does, for \\fBadd\\fR, \\fBrm\\fR and \\fBtry \\-\\-promote\\fR, a last commit of /etc that holds a file no commit may hold (password hashes, keys, the machine id): the message names it and says what to do (see \\fBrang\\fR(1), SECRETS IN THE HISTORY). So do a rollback that is not finished, and an update that was cut off as long as something it changed is not recorded: the message names the command that finishes it. The packages of the last generations stay in /var/cache/apk, so that \\fBrang rollback\\fR brings them back without a network (see \\fBrang\\fR(1), ROLLBACK).\n";
         s += ".PP\n";
         s += "\\(lqao add \\fIproduct id\\fR\\-desktop\\(rq installs the desktop on a system that has none: the name stands for the packages it is made of (/usr/share/\\fIproduct id\\fR/desktop.packages), which the route line, the plan and the commit name one by one, some 300 MiB on the disk. The next login on the first console starts it; its session files are part of every system. \\(lqao rm \\fIproduct id\\fR\\-desktop\\(rq removes those of them that /etc/apk/world lists, also one that was once installed by its own name (the file does not tell the two apart; to keep one, name the others), and the next login is the text session again. \\fBrm\\fR refuses to remove sway, by this name or its own, while a desktop is running: log out of it, then log in on a text console (Ctrl+Alt+F2) and remove it there.\n";
         s += ".PP\n";
@@ -485,8 +625,12 @@ pub fn man_page(table: &Table) -> String {
         s += ".PP\n";
         s += "/etc/apk/world.lock is the exact installed set. Its first line names the world file the set was resolved from (\\(lq# world: \\(rq and the entries, sorted); then comes one line per installed package, dependencies included, as name=version, a blank and the checksum apk's database of installed packages records for it (the C: field of /lib/apk/db/installed), sorted. \\fBao add\\fR and \\fBao rm\\fR write it in the same commit as /etc/apk/world, and the installer writes it into the first commit. When the world file and the installed packages are what the lock file says and nothing is uncommitted, \\fBapply\\fR says there is nothing to do and changes nothing: no file is written and apk is not run (while a package is being tried, one simulated removal tells what belongs to the try).\n";
         s += ".PP\n";
-        s += "\\fBapply\\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \\-\\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd or /etc/group that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the certificate bundle, which a package script writes. Never in the commit is a file that does not belong in the repository: password hashes (/etc/shadow), host, network and disk keys, the machine id. While the last commit holds one, \\fBapply\\fR refuses before it changes anything (see SECRETS IN THE HISTORY). Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \\(lqleft uncommitted, cannot tell whose change\\(rq, names the paths (never a line of a file), \\-\\-json lists them as \\(lquncommitted\\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \\fBapply\\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \\(lqleft uncommitted, staged by somebody while this ran and left staged\\(rq names the path, and \\-\\-json lists it. While the commit is entered, \\fBapply\\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \\fBapply\\fR names it, says how root removes it, and changes nothing. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.\n";
+        s += "\\fBapply\\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \\-\\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd or /etc/group that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the certificate bundle, which a package script writes. Never in the commit is a file that does not belong in the repository: password hashes (/etc/shadow), host, network and disk keys, the machine id. While the last commit holds one, \\fBapply\\fR refuses before it changes anything (see SECRETS IN THE HISTORY). Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \\(lqleft uncommitted, cannot tell whose change\\(rq, names the paths (never a line of a file), \\-\\-json lists them as \\(lquncommitted\\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \\fBapply\\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \\(lqleft uncommitted, staged by somebody while this ran and left staged\\(rq names the path, and \\-\\-json lists it. While the commit is entered, \\fBapply\\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \\fBapply\\fR names it, says how root removes it, and changes nothing. A lock file that \\fBao\\fR, \\fBapply\\fR or \\fBrollback\\fR left itself, killed while it recorded its change, is no such case: the next one of them completes that record first, or takes the lock away when the record was not ready, and says so. When it cannot tell whose staged changes it finds after that, it changes nothing and says what to type. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.\n";
+        s += ".PP\n";
+        s += "After its own work \\fBapply\\fR looks whether the boot image is the one of the installed kernel and the last try to make it worked, and makes it again when not. When that fails, what it did is done and recorded, and the exit status is 5: the machine still starts with the image it had, and the message says why (nothing is written to a partition that was not found in order at this boot) and what to do. While a rollback is not finished (ROLLBACK) \\fBapply\\fR refuses, and while something is not recorded of an update that was cut off (UPDATE).\n";
+        s += pkg::update::MAN;
         s += DIFF_MAN;
+        s += ROLLBACK_MAN;
         s += &boxes::man_box();
         s += &boxes::man_repo();
         s += ".SH BACKUP\n";
@@ -497,16 +641,24 @@ pub fn man_page(table: &Table) -> String {
         s += repair::MAN;
         s += power::MAN;
         s += privcmd::MAN;
+        s += desk::MAN;
+        s += netlogin::MAN;
         s += vault::MAN;
         s += remote::MAN;
+        s += rebuild::MAN;
         s += usb::MAN;
     }
     s += ".SH JSON\n";
     s += "Every verb accepts \\-\\-json. A verb not yet implemented by its owning task is a stub: with \\-\\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.\n";
     s += ".SH EXIT STATUS\n";
     s += "0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.\n";
+    if table.bin == "ao" {
+        s += "\\fBadd\\fR, \\fBtry\\fR and \\fBrm\\fR of packages also exit with 5: the change is done and recorded, but the boot image could not be made for the kernel it installed, and the machine still starts the kernel it had. When what boot\\-image reported is put right, \\fBrang apply\\fR makes the image again.\n";
+    }
     if table.bin == "rang" {
+        s += "\\fBrang apply\\fR, \\fBrang rollback\\fR: 5 done and recorded, but the boot image could not be made: the machine still starts with the one it had.\n";
         s += "\\fBrang repair\\fR: 0 clean, 5 repaired and clean now, 4 not repaired, 1 not checked, 2 usage error, 3 not root.\n";
+        s += "\\fBrang update\\fR: as its section says; 4 no verdict, 5 done without a new boot image.\n";
         s += "\\fBrang usb write\\fR: 0 written and read back, 1 nothing was written, 2 usage error, 4 the disk was written to and is not good.\n";
         s += "\\fBrang audit\\fR: 0 no package is affected, 1 at least one is, 2 usage error, 4 no verdict.\n";
         s += "\\fBrang diff\\fR: 0 nothing differs, 1 something does, 2 usage error, 4 nothing was found but not everything was looked at.\n";
@@ -780,9 +932,11 @@ mod tests {
                     ("rang", "launcher") => own_help(launcher::run),
                     ("rang", "session") => own_help(session::run),
                     ("rang", "repair") => repair::USAGE.to_string(),
+                    ("rang", "update") => pkg::update::HELP.to_string(),
                     ("rang", "priv") => privcmd::HELP.to_string(),
                     ("rang", "vault") => vault::HELP.to_string(),
                     ("rang", "remote") => remote::HELP.to_string(),
+                    ("rang", "rebuild") => rebuild::HELP.to_string(),
                     ("rang", "usb") => own_help(usb::run),
                     ("rang", "box") => boxes::USAGE.to_string(),
                     ("ao", "--sandbox") => sandbox::USAGE.to_string(),
@@ -793,6 +947,11 @@ mod tests {
                     ("rang", "theme") => own_help(|args, out, err| theme::run("theme", args, out, err)),
                     ("rang", "ui") => own_help(|args, out, err| theme::run("ui", args, out, err)),
                     ("rang", "keys") => own_help(keys::run),
+                    ("rang", "net") => own_help(netlogin::run),
+                    ("rang", "clip") => own_help(desk::run_clip),
+                    ("rang", "win") => own_help(desk::run_win),
+                    ("rang", "shot") => own_help(desk::run_shot),
+                    ("rang", "open") => own_help(desk::run_open),
                     _ => String::new(),
                 };
                 assert_eq!(out, format!("{line}{below}"), "{} {} --help", table.bin, v.name);
@@ -913,6 +1072,45 @@ mod tests {
         let (code, _, err) = run_captured(&RANG, &["--yes"], false);
         assert_eq!(code, 2);
         assert_eq!(err, "rang: unknown flag: --yes\n");
+    }
+
+    // F74: a verb after flags is that verb. Every line ends before anything is done.
+    #[test]
+    fn ao_verb_after_flags_is_the_verb() {
+        for (words, want) in [
+            (&["--yes", "add"][..], "ao add: missing package name\n"),
+            (&["--yes", "rm"], "ao rm: missing package name\n"),
+            (&["-y", "--json", "try"], "ao try: missing package name\n"),
+            (&["--core", "rm", "not;a;name"], "ao rm: not a package name: not;a;name\n"),
+            (&["--yes", "search", "htop"], "ao: unknown flag: --yes\n"),
+            // what is a package stays one: after --core, after --, and after another package
+            (&["--core", "which", "not;a;name"], "ao add: not a package name: not;a;name\n"),
+            (&["--yes", "--", "rm", "not;a;name"], "ao add: not a package name: not;a;name\n"),
+            (&["--yes", "htop", "rm", "not;a;name"], "ao add: not a package name: not;a;name\n"),
+        ] {
+            let (code, out, err) = run_captured(&AO, words, true);
+            assert_eq!((code, out.as_str(), err.as_str()), (2, "", want), "{words:?}");
+        }
+        let (code, out, err) = run_captured(&RANG, &["--json", "status"], false);
+        assert_eq!((code, out.as_str(), err.as_str()), (2, "", "rang: unknown flag: --json\n"));
+    }
+
+    // F146
+    #[test]
+    fn version_is_the_recipes_with_the_commit_where_it_is_known() {
+        let version = include_str!("../../recipe.conf").lines().find_map(|l| l.strip_prefix("PRODUCT_VERSION=")).unwrap();
+        for (table, fallback) in [(&RANG, false), (&AO, true)] {
+            let (code, out, err) = run_captured(table, &["--version"], fallback);
+            assert_eq!((code, err.as_str()), (0, ""));
+            assert!(out.starts_with(&format!("{} {version}", table.bin)) && out.lines().count() == 1, "{out}");
+        }
+        let plain = format!("rang {version}");
+        for none in [None, Some(""), Some("unknown"), Some("unknown-dirty")] {
+            assert_eq!(version_line("rang", none), plain);
+        }
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(version_line("rang", Some(commit)), format!("{plain} (build 0123456789ab)"));
+        assert_eq!(version_line("rang", Some(&format!("{commit}-dirty"))), format!("{plain} (build 0123456789ab-dirty)"));
     }
 
     #[test]

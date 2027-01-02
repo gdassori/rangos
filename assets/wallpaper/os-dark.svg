@@ -1,34 +1,30 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="2560" height="1440" viewBox="0 0 2560 1440">
-  <title>Fin — os-dark</title>
-  <desc>A quiet field framed by thin, sweeping fin curves. The central launcher area is clear.</desc>
-  <defs>
-    <linearGradient id="fin" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="2560" y2="1440">
-      <stop offset="0" stop-color="#6fb1ff"/>
-      <stop offset="0.55" stop-color="#b3a4ff"/>
-      <stop offset="1" stop-color="#f08bd8"/>
-    </linearGradient>
-  </defs>
-  <rect width="2560" height="1440" fill="#14161b"/>
-  <g fill="none" stroke="url(#fin)" stroke-linecap="round">
-    <path d="M 2780 -180 C 2300 65, 2445 440, 2220 785 S 1710 1300, 1010 1510" stroke-width="2.3" opacity="0.13"/>
-    <path d="M 2785 -126 C 2311 96, 2437 478, 2233 805 S 1742 1309, 1079 1510" stroke-width="1.5" opacity="0.166"/>
-    <path d="M 2790 -72 C 2322 127, 2429 516, 2246 825 S 1774 1318, 1148 1510" stroke-width="1.5" opacity="0.202"/>
-    <path d="M 2795 -18 C 2333 158, 2421 554, 2259 845 S 1806 1327, 1217 1510" stroke-width="1.5" opacity="0.238"/>
-    <path d="M 2800 36 C 2344 189, 2413 592, 2272 865 S 1838 1336, 1286 1510" stroke-width="1.5" opacity="0.274"/>
-    <path d="M 2805 90 C 2355 220, 2405 630, 2285 885 S 1870 1345, 1355 1510" stroke-width="1.5" opacity="0.31"/>
-    <path d="M 2810 144 C 2366 251, 2397 668, 2298 905 S 1902 1354, 1424 1510" stroke-width="1.5" opacity="0.346"/>
-    <path d="M 2815 198 C 2377 282, 2389 706, 2311 925 S 1934 1363, 1493 1510" stroke-width="1.5" opacity="0.382"/>
-    <path d="M 2820 252 C 2388 313, 2381 744, 2324 945 S 1966 1372, 1562 1510" stroke-width="1.5" opacity="0.418"/>
-    <path d="M 2825 306 C 2399 344, 2373 782, 2337 965 S 1998 1381, 1631 1510" stroke-width="1.5" opacity="0.454"/>
-    <path d="M 2830 360 C 2410 375, 2365 820, 2350 985 S 2030 1390, 1700 1510" stroke-width="1.5" opacity="0.49"/>
-    <path d="M 2835 414 C 2421 406, 2357 858, 2363 1005 S 2062 1399, 1769 1510" stroke-width="2.3" opacity="0.526"/>
-    <path d="M -120 130 C 290 205, 420 480, 345 740 S 10 1120, 185 1510" stroke-width="1.4" opacity="0.11"/>
-    <path d="M -128 192 C 304 259, 431 510, 360 775 S 29 1150, 213 1510" stroke-width="1.4" opacity="0.135"/>
-    <path d="M -136 254 C 318 313, 442 540, 375 810 S 48 1180, 241 1510" stroke-width="1.4" opacity="0.16"/>
-    <path d="M -144 316 C 332 367, 453 570, 390 845 S 67 1210, 269 1510" stroke-width="1.4" opacity="0.185"/>
-    <path d="M -152 378 C 346 421, 464 600, 405 880 S 86 1240, 297 1510" stroke-width="1.4" opacity="0.21"/>
-    <path d="M -160 440 C 360 475, 475 630, 420 915 S 105 1270, 325 1510" stroke-width="1.4" opacity="0.235"/>
-    <path d="M -168 502 C 374 529, 486 660, 435 950 S 124 1300, 353 1510" stroke-width="1.4" opacity="0.26"/>
-    <path d="M -176 564 C 388 583, 497 690, 450 985 S 143 1330, 381 1510" stroke-width="1.4" opacity="0.285"/>
-  </g>
+<rect width="2560" height="1440" fill="#14161b"/>
+<circle cx="160" cy="140" r="200" fill="#2c3e56"/>
+<path d="M16.6 103.2A148 148 0 0 1 114.3 -0.8" fill="none" stroke="#6d7b8e" stroke-width="5" stroke-linecap="round"/>
+<circle cx="463.7" cy="-21.5" r="136" fill="#49557b"/>
+<path d="M366.3 -46.5A100.6 100.6 0 0 1 432.6 -117.2" fill="none" stroke="#7f89a5" stroke-width="5" stroke-linecap="round"/>
+<circle cx="9.2" cy="449.2" r="136" fill="#3a577b"/>
+<path d="M-88.3 424.2A100.6 100.6 0 0 1 -21.9 353.5" fill="none" stroke="#768aa5" stroke-width="5" stroke-linecap="round"/>
+<circle cx="240.6" cy="433" r="88" fill="#2c3e56"/>
+<circle cx="419.5" cy="176.5" r="54" fill="#49557b"/>
+<circle cx="743.7" cy="-21.5" r="136" fill="#4a4669"/>
+<path d="M646.3 -46.5A100.6 100.6 0 0 1 712.6 -117.2" fill="none" stroke="#80809a" stroke-width="5" stroke-linecap="round"/>
+<circle cx="393.4" cy="324.2" r="88" fill="#3f4969"/>
+<circle cx="408.7" cy="507.8" r="88" fill="#49557b"/>
+<circle cx="176.1" cy="610.3" r="88" fill="#353d56"/>
+<circle cx="596.2" cy="125.6" r="54" fill="#3f4969"/>
+<circle cx="8" cy="685.2" r="88" fill="#334b69"/>
+<circle cx="363.8" cy="746.7" r="136" fill="#353d56"/>
+<path d="M266.3 721.7A100.6 100.6 0 0 1 332.7 651" fill="none" stroke="#737a8e" stroke-width="5" stroke-linecap="round"/>
+<circle cx="940.5" cy="101.4" r="88" fill="#57527b"/>
+<circle cx="166.3" cy="760.5" r="54" fill="#334b69"/>
+<circle cx="281.1" cy="922.5" r="9" fill="#6fb1ff"/>
+<circle cx="299.3" cy="913.7" r="9" fill="#6fb1ff"/>
+<circle cx="317.5" cy="904.9" r="9" fill="#6fb1ff"/>
+<circle cx="297.8" cy="933.9" r="9" fill="#6fb1ff"/>
+<circle cx="316" cy="925.1" r="9" fill="#6fb1ff"/>
+<circle cx="334.3" cy="916.3" r="9" fill="#6fb1ff"/>
+<circle cx="210" cy="1290" r="30" fill="none" stroke="#5f6fa4" stroke-width="3"/>
+<circle cx="262" cy="1190" r="20" fill="none" stroke="#5f6fa4" stroke-width="3"/>
 </svg>

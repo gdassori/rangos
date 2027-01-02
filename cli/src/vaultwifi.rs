@@ -48,7 +48,7 @@ fn plain(s: &str) -> String {
 }
 
 /// The sections as they are called in a file of today; an older one has the long names.
-fn section(line: &str) -> Option<&str> {
+pub(crate) fn section(line: &str) -> Option<&str> {
     Some(match line.trim().strip_prefix('[')?.strip_suffix(']')? {
         "802-11-wireless" => "wifi",
         "802-11-wireless-security" => "wifi-security",
@@ -250,7 +250,7 @@ pub fn plan(root: &Path, nets: &[Network]) -> Result<(Vec<String>, Plan), String
 
 /// What came of an `nmcli` with some arguments.
 pub enum Said {
-    /// The exit status, and the answer.
+    /// The exit status, and the answer with what is on stderr.
     Ended(i32, Vec<u8>),
     Hangs,
     /// This machine has none.
@@ -261,25 +261,36 @@ type Nmcli<'a> = &'a mut dyn FnMut(&[&str]) -> Said;
 const NOT_RUNNING: i32 = 8;
 
 pub fn nmcli(args: &[&str]) -> Said {
-    let mut c = tool("nmcli");
-    if !Path::new(c.get_program()).is_absolute() {
+    if !Path::new(tool("nmcli").get_program()).is_absolute() {
         return Said::Absent;
     }
+    let mut c = tool("sh");
+    c.args(["-c", "exec nmcli \"$@\" 2>&1", "nmcli"]);
     // Less than the 25 s after which D-Bus gives up: `nmcli` says "not running" then, also of a
     // NetworkManager that runs and does not answer.
-    let ended = sub::capture_exit(c.args(args).stderr(std::process::Stdio::null()), None, 1 << 16, Duration::from_secs(20));
+    let ended = sub::capture_exit(c.args(args), None, 1 << 16, Duration::from_secs(20));
     ended.map_or(Said::Hangs, |(status, out)| Said::Ended(status.code().unwrap_or(-1), out))
 }
 
-/// Whether NetworkManager has the passphrase of this profile from its file. `nmcli` ends with 0 also
-/// for a file that was not taken, and then finds the old profile, with the same UUID and the same
-/// file: only what it says the passphrase is tells the two apart.
-fn has((file, text, ssid): &Profile, nmcli: Nmcli) -> bool {
-    let mut get = |args: &[&str]| if let Said::Ended(0, out) = nmcli(args) { String::from_utf8_lossy(&out).into_owned() } else { String::new() };
-    let all = get(&["-e", "no", "-t", "-f", "UUID,FILENAME", "connection", "show"]);
-    let Some((uuid, _)) = all.lines().filter_map(|l| l.split_once(':')).find(|l| l.1 == file.to_string_lossy()) else { return false };
-    let is = get(&["-s", "-e", "no", "-g", "802-11-wireless-security.key-mgmt,802-11-wireless-security.psk", "connection", "show", "uuid", uuid]);
-    Network::of(text, ssid).is_ok_and(|net| is == format!("{}\n{}\n", net.kind, net.psk))
+/// Has NetworkManager take this file, or says why it is not known to have. `nmcli` ends with 0 also
+/// for a file that was refused, and names it on stderr. One that was read and is not in the list
+/// has the UUID of a profile in another file, which NetworkManager uses instead.
+/// `nmcli -s` is not asked for the passphrase: now and then it has none of a profile that has one,
+/// and ends with 0 (D09.16).
+fn load(file: &str, nmcli: Nmcli) -> Result<(), String> {
+    let mut ask = |args: &[&str]| match nmcli(args) {
+        Said::Ended(0, out) => Ok(String::from_utf8_lossy(&out).into_owned()),
+        Said::Ended(n, out) if out.is_empty() => Err(format!("nmcli ended with {n}")),
+        Said::Ended(_, out) => Err(format!("nmcli says {}", quote(String::from_utf8_lossy(&out).trim()))),
+        Said::Hangs => Err("no answer in time".into()),
+        Said::Absent => Err("there is no nmcli".into()),
+    };
+    let said = ask(&["connection", "load", file])?;
+    if said.contains(file) {
+        return Err(format!("nmcli says {}", quote(said.trim())));
+    }
+    let all = ask(&["-e", "no", "-t", "-f", "FILENAME", "connection", "show"])?;
+    if all.lines().any(|l| l == file) { Ok(()) } else { Err("it has no profile from this file".into()) }
 }
 
 /// Writes the files, each whole or not at all, and has NetworkManager take them: a file that it does
@@ -313,12 +324,13 @@ pub fn write(root: &Path, plan: &Plan, nmcli: Nmcli) -> Result<String, String> {
         }
         let _ = std::fs::File::open(&dir).and_then(|d| d.sync_all()); // without it, a power cut leaves the old one
         let path = file.to_string_lossy();
-        let loaded = matches!(nmcli(&["connection", "load", &path]), Said::Ended(0, _));
-        if !(loaded && has(write, nmcli)) {
+        let taken = load(&path, nmcli);
+        let ours = std::fs::read_to_string(file).is_ok_and(|is| is == *text);
+        if taken.is_err() || !ours {
             // Only a clear answer: with any other the file could be one that is refused.
             if matches!(nmcli(&["-g", "RUNNING", "general"]), Said::Ended(NOT_RUNNING, _) | Said::Absent) {
                 late += 1;
-            } else if !std::fs::read_to_string(file).is_ok_and(|is| is == *text) {
+            } else if !ours {
                 bad.push(format!("{name} was changed by something else at the same time: it stays as it is now"));
                 continue;
             } else {
@@ -329,7 +341,7 @@ pub fn write(root: &Path, plan: &Plan, nmcli: Nmcli) -> Result<String, String> {
                     break;
                 }
                 nmcli(&["connection", "load", &path]);
-                bad.push(format!("NetworkManager has not taken {name}: nothing was changed for it"));
+                bad.push(format!("NetworkManager has not taken {name}: nothing was changed for it ({})", taken.err().unwrap_or_default()));
                 continue;
             }
         }
@@ -433,32 +445,28 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// What NetworkManager has in its memory, by file, and which files it takes. As the real one it
-    /// ends well when it refuses a file and forgets one that is gone.
+    /// What NetworkManager has in its memory, by file, and which files it takes. As with the real one
+    /// `nmcli` ends well when a file is refused, names it, and forgets one that is gone.
     #[derive(Default)]
     struct Manager {
-        has: Vec<(String, String)>,
+        has: Vec<String>,
         refuses: &'static str,
         fails: bool,
     }
     impl Manager {
         fn ask(&mut self, args: &[&str]) -> Said {
-            let said = match args {
+            let said: String = match args {
                 ["connection", "load", file] => {
                     let text = std::fs::read_to_string(file).ok();
-                    if text.is_none() || !self.refuses.is_empty() && text.as_ref().is_some_and(|t| t.contains(self.refuses)) {
-                        self.has.retain(|h| h.0 != *file || text.is_some());
-                        return Said::Ended(i32::from(self.fails), vec![]);
+                    if text.as_ref().is_some_and(|t| !self.refuses.is_empty() && t.contains(self.refuses)) {
+                        return Said::Ended(i32::from(self.fails), format!("Could not load file '{file}'\n").into());
                     }
-                    self.has.retain(|h| h.0 != *file);
-                    self.has.push((file.to_string(), text.unwrap()));
-                    String::new()
+                    self.has.retain(|h| h != file);
+                    self.has.extend(text.map(|_| file.to_string()));
+                    // What it says after an upgrade is no refusal.
+                    "Warning: nmcli (2) and NetworkManager (1) versions don't match.\n".into()
                 }
-                ["-e", "no", "-t", "-f", "UUID,FILENAME", "connection", "show"] => self.has.iter().enumerate().map(|(n, h)| format!("{n}:{}\n", h.0)).collect(),
-                ["-s", "-e", "no", "-g", _, "connection", "show", "uuid", n] => {
-                    let net = Network::of(&self.has[n.parse::<usize>().unwrap()].1, "x").unwrap();
-                    format!("{}\n{}\n", net.kind, net.psk)
-                }
+                ["-e", "no", "-t", "-f", "FILENAME", "connection", "show"] => self.has.iter().map(|h| format!("{h}\n")).collect(),
                 ["-g", "RUNNING", "general"] => "running\n".into(),
                 other => panic!("{other:?}"),
             };
@@ -526,14 +534,14 @@ mod tests {
             m.refuses = "of the vault";
             let (_, yes) = asks(&[kept.clone(), net("New", if fails { "aaaaaaaa" } else { "bbbbbbbb" }), net("Newest", "of the vault")]);
             let e = give(&yes, &mut m).unwrap_err();
-            assert_eq!(e, "NetworkManager has not taken Home: nothing was changed for it; NetworkManager has not taken Newest: nothing was changed for it; written: New");
+            assert!(e.starts_with("NetworkManager has not taken Home: nothing was changed for it (nmcli says \"Could not load file '") && e.contains("; NetworkManager has not taken Newest: nothing") && e.ends_with("; written: New"), "{e}");
             assert_eq!((is("a"), files(), m.has.len()), (home("11111111"), 2, 2));
         }
-        // It took it, says nmcli, and has another passphrase; or it hangs.
+        // It took it, says nmcli, and uses another file for this profile.
         let (_, yes) = asks(&[kept.clone()]);
         let mut m = Manager::default();
-        let e = write(&root, &yes, &mut |args| if args[0] == "-s" { Said::Ended(0, b"wpa-psk\n11111111\n".to_vec()) } else { m.ask(args) }).unwrap_err();
-        assert!(e.ends_with("Home: nothing was changed for it; nothing was written") && is("a") == home("11111111"), "{e}");
+        let e = write(&root, &yes, &mut |args| if args[0] == "-e" { Said::Ended(0, b"/run/x\n".to_vec()) } else { m.ask(args) }).unwrap_err();
+        assert!(e.ends_with("Home: nothing was changed for it (it has no profile from this file); nothing was written") && is("a") == home("11111111"), "{e}");
         // It hangs, or fails and does not say why (1 is a D-Bus that is not there): nobody knows that
         // it does not run. That it does not, or that there is none, is known: the file stays.
         for (said, stays) in [((|| Said::Hangs) as fn() -> Said, false), (|| Said::Ended(1, vec![]), false), (|| Said::Ended(-1, vec![]), false), (|| Said::Ended(0, vec![]), false), (|| Said::Absent, true), (|| Said::Ended(NOT_RUNNING, vec![]), true)] {

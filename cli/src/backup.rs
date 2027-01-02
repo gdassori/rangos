@@ -400,6 +400,12 @@ fn names(pattern: &str, path: &str) -> bool {
     pat.len() <= p.len() && pat.iter().zip(&p).all(|(a, b)| component_matches(a, b))
 }
 
+/// True if `path` belongs to this machine by the built-in `local` rules: what a new machine
+/// has of its own too, installed from the `/etc` of another one (`rebuild`, T11.19).
+pub(crate) fn stays(path: &str) -> bool {
+    parse_rules(DEFAULT_RULES, PRODUCT_ID).is_ok_and(|r| r.machine.iter().any(|l| names(l, path)))
+}
+
 /// True if `path` is a directory above what `pattern` holds.
 fn above(pattern: &str, path: &str) -> bool {
     let (pat, p) = (components(pattern), components(path));
@@ -949,10 +955,12 @@ mod tests {
             "/home/*/.cache/pid/cnf.tsv",
             "/var/log",
             "/var/lib/pid/.first-run",
+            "/var/lib/pid/rollback",
+            "/var/lib/pid/update.begun",
         ] {
             assert!(r.exclude.contains(&e.to_string()), "missing exclude {e}");
         }
-        assert_eq!(r.exclude.len(), 12, "an exclude was added: name it in this test too");
+        assert_eq!(r.exclude.len(), 14, "an exclude was added: name it in this test too");
         assert!(r.machine.contains(&"/etc/fstab".to_string()));
         assert!(r.machine.contains(&"/etc/ssh/ssh_host_*".to_string()));
         // What this machine needs to start (F143): the disk its boot images open, their keys.

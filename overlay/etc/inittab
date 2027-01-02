@@ -6,14 +6,13 @@
 
 # The live medium is the installer (D11.1): the first console starts the wizard, which
 # waits for Enter before it does anything; the second one is a shell (Ctrl-Alt-F2). Both
-# run as root without a password, as the installer must: no account of the live medium has
-# one, and whoever starts a machine from this medium decides about its disks anyway.
+# run as root and ask for no login (-n -l), as the installer must: every account of the live
+# medium is locked, and whoever starts a machine from this medium decides about its disks anyway.
 tty1::respawn:/sbin/getty -n -l /usr/libexec/os/installer-wizard 38400 tty1 linux
 tty2::respawn:/sbin/getty -n -l /usr/libexec/os/shell 38400 tty2 linux
 
-# Serial console (D08.1): autologin.sh gates the passwordless root shell behind the
-# os.test=1 cmdline flag so the test harness (test/run.sh) can run commands; production
-# login is greetd on vt1 (T08.1), out of scope here.
+# Serial console (D08.1): autologin gives the test harness (test/run.sh) a root shell only
+# with os.test=1 on the kernel cmdline; without it there is a login that lets nobody in (F152).
 ttyS0::respawn:/usr/libexec/os/autologin
 
 ::ctrlaltdel:/sbin/reboot

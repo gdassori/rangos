@@ -46,7 +46,7 @@ local-model catalogue (6), networking stack (3).
   | 1 | network | links (`ip -br link`), Wi-Fi list, password form, state | `nmcli`, `installer net-state` | Ethernet connects by itself via DHCP; Wi-Fi via NetworkManager+iwd (area 3); skip is allowed with a warning "no agent, no updates" |
   | 2 | disk | disks from `lsblk -J`, size/model/transport | `installer plan --disk D` prints the plan (what is erased, the layout of area 4) | a disk holding the live media is not listed; typing the disk name is required to continue (below) |
   | 3 | LUKS | passphrase x2, strength note, recovery key shown once | `installer plan --luks` | default on; "off" needs a second confirmation; passphrase never passes on an argv (read from a pipe by the CLI: the form's action is `installer luks-set` which prompts on the TTY itself; area 9 confirms) |
-  | 4 | user | user name, hostname, (optional) SSH public key import | `installer user` | one user (non-goal: multi-user); account password always required (03 D03.4, 08 D08.1 both assume it) |
+  | 4 | user | user name, hostname, time zone (F153, 03 D03.6), (optional) SSH public key import | `installer user` | one user (non-goal: multi-user); account password always required (03 D03.4, 08 D08.1 both assume it) |
   | 5 | agent login | Claude Code device-flow URL and code, status | `claude` `/login` via `installer agent-login` | optional ("later"); credentials land in the new install's `~/.claude` (area 6). **Rewritten by ruling 1.24/X21.6**: `installer agent-login` first `apk add`s Claude Code from Anthropic's apk repository (pinned key, same mechanism as 09 D09.9/D09.13) into the target root if the network is up — there is no `agent` pack any more (X3/X20's pack-based design is retired with the rest of 02 D02.4); without network the step is skipped and Claude Code can be installed later with `ao` |
   | 6 | model offer | RAM detected, recommended model name and download size, free `/data` space | `installer model-plan` (catalogue from area 6) | default "later"; no download without a yes; requires step 1 |
   | 7 | install and done | progress `log` widget, final summary, "remove the stick and reboot" | `installer run` | **Rewritten by ruling 1.24**: partitions the disk, formats LUKS2+ext4 (area 4 D04.12), `apk add --root` the base/variant/desktop package set plus the hardware-picked `linux-firmware-<vendor>` packages (02 R02.7, X21.4), installs and configures systemd-boot and `/usr/libexec/os/boot-image`, which makes the boot image and makes it again after a kernel upgrade (area 2 D02.9, area 9 D09.15), creates the UEFI entry, optional Secure Boot enrolment (area 4/9), seeds `/etc` as a git repo (area 4 D04.14) |
@@ -187,7 +187,7 @@ never asks for root.
 
 ### D11.4 Update flow (client side; hosting in D11.5)
 - **Rewritten by ruling 1.24/X21.5: `rang update` is now a thin wrapper over `apk`, not a manifest-driven A/B updater.**
-  `rang update check|apply|status` (no `rollback`: there is no slot to roll back to, apk's own downgrade is best-effort, 09 R09.10)
+  `rang update check|apply|status` (no `rollback` of its own: there is no slot to roll back to; the packages before an update are a generation of `rang rollback`, D05.12)
   maps to `apk update` + `apk upgrade --simulate` (check) and `apk upgrade` (apply) against the two repositories in
   `/etc/apk/repositories`: Alpine's pinned branch and the project's own repo on whichever channel branch is selected (09 D09.13,
   02 D02.11). A timer (cron, area 3) still runs `check` daily with jitter and only notifies (`rang status`); `apply` is still an
@@ -198,6 +198,49 @@ never asks for root.
 - The client verifies, in order: the apk index signature (09 D09.13/D09.14, the same check `apk` always does for any configured
   repository — no bespoke verification code of ours), then installs. There is no separate manifest, `expires` field, or
   `rollback_index` for the installed system any more; `rang update status` reports what `apk policy` would, formatted.
+- **As built (T11.17, `cli/src/pkg/update.rs`).** It wins over the text above where they differ.
+  - What apk does with a bad index (measured, apk-tools 3.0): `apk update` keeps the last index that was good, warns, and ends
+    with the number of repositories that failed. The `apk upgrade` after it says nothing, installs what the good repositories
+    and the *old* index of the bad one offer, and ends with 0; with nothing newer there it looks up to date. A tampered index,
+    one with an unknown key and one that is missing are the same in this. So the status of `apk upgrade` is worth nothing alone.
+  - Therefore each look fetches every index into an empty directory of its own, where no old one can stand in: then apk itself
+    fails. One bad index of two is no list at all, with an exit status of its own (4), never "up to date", and nothing is
+    installed from the other repository. An empty list of repositories, for which apk ends with 0, is the same error.
+  - `check` needs no root: the directory is the caller's, and the cache and the database of the system are only read. It ends
+    with 1 when there is something to do. It says when each index was made, which is in its signed part: a mirror that keeps
+    handing out an old index is not found by any signature (D09.14), only by a person who sees the date.
+  - `apply` goes through `ao-priv`, so with the lock, the commit (`update: 3 upgraded`) and `world.lock` of `ao`. The root half
+    makes the list again and refuses if it is not the one that was shown. It then installs from the very index files that the
+    list was made from.
+  - Nothing is replaced before every package is downloaded and verified: a missing or a tampered one changes nothing. They are
+    fetched by name and version with `apk fetch`, which verifies them, into the cache of this update. Measured, 3.0.12 and 3.0.15:
+    `--cache-predownload` leaves out a package that is installed again in the same version, which is what a repair is; and `apk
+    cache download` fails for a package that needs something two others provide, whichever is installed. Then the list is made
+    once more without network, where apk leaves out what it has not got: it has to be the same. What changes the system is one
+    transaction without network: `apk upgrade`, or, when something is to be repaired, `apk fix --upgrade --reinstall` with the
+    names of both. `--preupgrade=no`: apk otherwise replaces itself first, in a transaction of its own, before it has downloaded
+    the rest.
+  - apk that stops in the middle: a package it could not write has the new version in its database all the same, and from then
+    on every apk command ends with an error. `apply` names it and records the rest; the next one repairs or upgrades it. As long
+    as something on the list is not done or a package is broken, `apply` ends with 1. Nothing is taken back by itself: the old
+    versions may not be in any repository any more.
+  - A note, `update.begun` in `/var/lib/PRODUCT_ID`, stands from before the first change until the record. After a kill or a
+    power cut `status` and `check` name it and `apply` finishes. It is root's alone and holds what tells whose a change in
+    `/etc` is, once apk's database has forgotten it: the paths that had changes already, the version of every package, and the
+    file names and scripts of the packages on the list; no content of a file. The file and its directory are synced before apk
+    starts, and everything is synced before the note goes. (`write_atomic`, which `ao` uses for keys and repositories, does not
+    sync the directory: nothing there is relied on after a power cut.) A note that cannot be read stops `apply`. One that is
+    damaged does not, but what it leaves unaccounted for in `/etc` is named, not committed, and the end is 1; so it is when the
+    end cannot be written down. The test kills apk, which shows that the note is sufficient; that it survives a power cut rests
+    on the sync calls, and is not tested. Killed alone, `rang` leaves an apk that works on, out of the directory with the
+    packages: `apply` waits for it before it touches that directory, the note or anything it compares with. If that apk has done
+    the whole list by then, it is recorded without another question. What the other operations do meanwhile is in 05 D05.12.
+  - A restart is asked for when the installed kernel is not the running one, or the boot image was made again. A new kernel
+    without a new boot image is an exit status of its own (5): kernel-hooks never fails apk.
+  - `status` works without network and root: the last update, one that was cut off, a restart that is due. Not what `apk policy`
+    says: that needs the indexes, and is `check`.
+  - Not built: the daily timer, and with it a word in `rang status` (a stub until T03.10). Until then nothing looks for updates
+    by itself. The installer does not add the project's repository yet: `rang update` takes whatever `/etc/apk/repositories` names.
 
 ### D11.5 Update hosting: two hosting stories now, ISO releases and the apk repository (rewrite, X21.5)
 - **Rewritten by ruling 1.24/X21.5: there are now two separate hosted things, where there used to be one.** Neither replaces the
@@ -358,6 +401,88 @@ never asks for root.
   managed DB (lock-in, harder to self-host); GitHub issues as the channel (no aggregates).
 - The legal text (privacy notice) on the site lists: what, why, retention, deletion, the operator,
   a contact alias; reviewed before the first public release.
+
+### D11.10 A machine from the `/etc` repository of another one (T11.19, X22)
+- Decided 2026-12-28. `installer run --from <bundle | directory | https address>`; on the medium `rang rebuild`
+  is the same command, on an installed system it only says where it runs. The installer goes its usual way;
+  what differs is the source of the packages' names, and that at the point where `/etc` becomes a repository
+  the one that came is laid over it instead. Reading the repository and writing `/etc` is in
+  `cli/src/rebuild.rs`, what goes around it in `overlay/usr/sbin/installer` (`from_*`), the options in its header.
+- **Git is not on the medium.** It is installed with `apk --root` into a directory in memory (20 MiB) with
+  `rang`, and `rang rebuild look` runs there in a chroot. Rejected: git in the image (the UKI has its limit, and
+  nothing else needs it), and installing it into the running medium (it would exchange libraries under it).
+  The fetch runs as `nobody`, checks every object, takes `refs/heads/main` (of a bundle without it, `HEAD`: that is
+  what `ao-priv etc-bundle` writes), and only the objects are handed on. No ssh address: there is no ssh and
+  no key on the medium; a bundle on a stick does the same.
+- **How far the repository is trusted: not before the person has said yes, and wholly after.** Whoever can write to it
+  decides who is root on the new machine, by a rule of doas, a service, a script, a key of apk. No check can take
+  that away, so none claims to. In this order, all before the disk is touched:
+  1. What is refused whatever the person says: another kind of entry than a file, a program or a link (submodules; git
+     knows no devices and no setuid), a name with `..`, `.git` or control characters, more than 16 MiB in a file,
+     64 MiB or 20 000 files in all; a link where the installation writes; a directory in place of a file that this
+     machine has of its own, or a file in place of a directory (git would make room for it when the disk is erased already); no `/etc` of this system (its world,
+     lock, accounts, `os-greetd`, `priv.policy`); an account whose password field is not `x`, two accounts with one number; a world that is
+     not the lock's. **A secret in any commit** (the files of X22, a token, a private key: the look of `rang remote
+     push`, D09.17) is refused too, by name: who could read the repository has it already.
+  2. What is shown: address, commit, date, subject; the files changed since the first commit, by the repository's own
+     word; every file, by name, that a fresh installation does not have, and every link that leads elsewhere. Last, where
+     no long list pushes it off the screen: what is new, against a fresh installation, among the accounts that can log
+     in or are root, the members of groups, the rules of doas, the lines of `inittab` and of root's crontab, the numbers
+     containers may use (`subuid`), the services that start, the package sources and keys, and `priv.policy`; and files in
+     directories whose files root runs by themselves (`local.d`, `periodic`, `dispatcher.d` and so on).
+     - Fresh is data: `cli/data/fresh/` has the names of all files of a fresh `/etc` (without the desktop, and without the keys of apk, which are compared by content), its accounts, groups,
+       `inittab` and crontab. `test/rebuild.sh` fails when an installation has more, and says what to add.
+     - Whole lines are compared, and only a line whose first character is `#` is a comment. A group goes by its number, over
+       its line and the own group of each account. What two programs could read in two ways is refused: a name or a number
+       that is there twice, a number with a sign or a leading zero, a link in place of a directory of `/etc` or of a file that
+       the review reads.
+     - What is looked at is what is written: `.git/info/attributes` takes away what a `.gitattributes` says (`ident`, `eol`,
+       filters, `working-tree-encoding`), and `rang rebuild lay` compares each file on the disk with its blob.
+     - **Not compared: what is IN scripts and settings** (`init.d`, `conf.d`, `profile`, `pam.d`, `udev`, `sshd_config` and all
+       others). Before the packages are there nothing says what is usual in them, and each of them can make somebody
+       root. The review says so in the same place, and never that all is as in a fresh installation. After the packages are
+       in, and before the first start, the installer names every file that differs: that list needs nobody's word.
+       Rejected: sums of all fresh files in `rang`, which would be out of date with every update of a package.
+  3. The yes is for that commit: typed at the terminal, or `from_commit` with the whole id. A branch that moved in
+     between is refused. **Before it nothing of the repository is used, only read**: its keys and its sources of packages
+     go to `apk`, which runs as root, after the yes. So a lock that is partly gone from the mirror is named after the
+     yes, and still before the disk is touched.
+- **Packages** are pinned by the checksum in the lock, not only by version, and checked with the keys of the medium
+  and those pinned in `rang` for a vendor. A key only the repository brings is a refusal, with `from_keys = "yes"`
+  as the way on: with it, whoever has its other half can install anything. Alpine's mirror keeps only
+  the newest version of a branch, so a lock is often partly gone after some weeks: then the packages are
+  named and nothing is installed. `from_packages = "newest"` installs the same world in the versions of today,
+  and the output and the commit say that `world.lock` is NOT the same. That is claimed only when the two files are equal,
+  byte by byte. The dated snapshots (T09.14) make the exact install possible for longer once T11.18 publishes them:
+  they are then one more source, and nothing here changes. Firmware this machine needs and the other did not have is
+  added, and said. What the installer itself needs and the other machine had removed is installed and taken out again.
+  Their files stay in apk's cache for `rang rollback`, and a disk without the room for them is refused before it is touched, as in
+  any installation (T05.12). The generations of the other machine are in the history too; those with other packages need the network.
+  Without `efibootmgr` among its packages the firmware gets no entry of its own (T02.7), and the fallback path starts the disk.
+- **This machine's own**: the `local` rules of `cli/data/backup.rules` (one list, for a restore and for this) and the
+  host name, which has to be given. Whether there is a desktop is in its world: the answer `desktop` (T08.22) is refused beside `from`. The serial console is by the answers; keyboard and time zone are the repository's
+  unless given. **The kernel's command line is the one the installer of this medium writes**, whole, as in any installation:
+  nothing of `/etc/kernel/cmdline` in the repository is taken, neither words the other machine had added nor fewer
+  hardening words of an older release (T09.5). The old one stays in the history (`git -C /etc show <commit>:kernel/cmdline`),
+  as do further lines of its `fstab`.
+- **Every other file of `/etc` is as in the repository, also where this medium has a newer one.** An `/etc` from before
+  `sysctl.d/60-hardening.conf` (T09.5) gives a machine without that file; the installer names it under "not in the repository,
+  removed". Rejected: files of the medium on top, which would make it another `/etc` than the one asked for. The same
+  question is open for a machine that is only updated, and has to get one answer for both.
+- **Accounts** keep their numbers: `passwd` and `group` are there before the packages, whose scripts then find them.
+  The repository has no password. The person gives one, for the account the login is for; every other account is
+  locked, root as always. To be typed or brought: that password, the passphrase, Wi-Fi (the medium's is carried over),
+  the vault's key (`rang vault import`), the home (`rang backup`).
+- **git keeps no modes and owners.** A file a package brings keeps those of the package; one that only the
+  repository has is `root`'s with mode 644, and the installer names these, so that the person closes what was closed.
+  A file that the repository's `.gitignore` names is in no commit: it stays as this installation has it, and is named.
+  Rejected: 600 for them all, which breaks what services and programs of the user read, without a word.
+- **The login of a private address** is typed at git's own prompt, or is in a file (`from_login_file`) that a
+  credential helper reads: it is in no argument, environment, log or file of the new disk. It goes to that one server;
+  a redirect is not followed. An address with a login in it is refused and not repeated.
+- The history comes along, with one commit on top for what is this machine's own, so that `rang remote push system`
+  can go on with the same remote.
+- `--background` (the wizard) does not take `--from`: a view for it is not part of T11.19.
 
 ## Interfaces
 - Area 1: telemetry fields and retention (D01.9), channels (D01.8), license files (D01.7). Unaffected.

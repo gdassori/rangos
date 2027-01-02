@@ -93,13 +93,18 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Wi-Fi joined on the medium (T11.21): the installer copies NetworkManager's profile
   (`/etc/NetworkManager/system-connections`, 0600) after the install commit, and only a file that
   the `/etc` repository ignores (X22), asked of git for each one. What is at the destination
-  already, or a link on the way, is left as it is and counted as not carried over. Not iwd's file in
-  `/var/lib/iwd`: NetworkManager holds the passphrase and gives it to iwd, which writes its own.
+  already, or a link on the way, is left as it is and counted as not carried over, unless it is the
+  same file, root's and 0600: then an earlier run carried it (F172). iwd's file in
+  `/var/lib/iwd` goes with it, since T03.1 (D03.5). The program for it is `installer-wifi`, a name of
+  `rang` on the medium (`cli/src/installwifi.rs`).
   Only with proof of a join: a time above 0 for the profile, from NetworkManager itself
   (`connection.timestamp`; measured with 1.58: set at once when a connection is up, and in the file
-  `/var/lib/NetworkManager/timestamps` at the same moment) or, if it does not answer, from that
-  file. Unknown means no: a mistyped passphrase leaves a profile as well. Wired profiles stay
-  behind. How many are carried over, not carried over or could not be is said, never a name; none
+  `/var/lib/NetworkManager/timestamps` at the same moment) or, if it does not say, from that
+  file. The file alone carries nothing: the name of iwd's file needs the SSID, which is asked of
+  NetworkManager. If that does not answer at all, a joined network is counted as one that could not be
+  carried over, instead of as never joined.
+  No time means no: a mistyped passphrase leaves a profile as well. Wired profiles stay behind. How many are carried over, not carried over or could not be is said, and
+  how many profiles could not be read, of whatever network; never a name; none
   of it stops the install, which is complete by then.
 - iwd exits at start when the kernel lacks a cipher it uses through AF_ALG, and bluetoothd without
   the Bluetooth core: `recipe/modules-services.list` and `recipe/modules-desktop.list` carry those
@@ -288,14 +293,79 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Captive portals: NM connectivity check (`[connectivity] uri=...`). State `portal` is shown in
   the status line (area 8). `rang net login` opens the portal page: Chromium on desktop, `links`
   (1.4 MiB, text mode) on TTY. Whether the periodic probe is on by default is Q03.1.
+  As built (T08.5, `cli/src/netlogin.rs`): `rang net login` asks by itself and does not wait for NetworkManager to say
+  `portal`. It sends one plain HTTP request, only when it is run, to the first host in `/etc/apk/repositories`, for the first
+  bytes of the package list: the packages come from there, so no other party learns that this machine is there. The list means
+  `open`, any other page or a redirect elsewhere `portal`, no answer `offline`, an error `unclear`. The page opens in chromium
+  or firefox on the desktop or in `links` on a terminal where one is installed (none is in the image), and its address is
+  printed. NetworkManager's own check, and with it the word `portal` in the status line, is not configured yet: Q03.1 says
+  when it is to ask, and it is no part of T08.5.
 - No listening sockets by default: no sshd, no mDNS, no firewall daemon in v1. Rule checked by
   `ss -lntu` (T03.3; core-vm has no `ss`, so the test reads `netstat` there: the Done-check's command would
   print 0 on it whatever listens).
 - Why: NM + iwd is the user's ruling; measured cost (spike S1): +9.87 MB xz in the initrd for NM,
   wifi, cli, iwd, iproute2, eudev, dbus (raw +32.2 MB); built image initrd 16.9 MB vs 7.0 MB.
 - Rejected: connman (ruling); wpa_supplicant backend (+11 MB raw, second Wi-Fi stack); systemd-resolved.
-- Wi-Fi association is NOT yet verified: spike S3 reached hostapd up on hwsim but iwd/NM did not
-  associate (D03.12, T03.1).
+- Wi-Fi association is verified with simulated radios (T03.1, `test/wifi.sh`, 2026-12-27): WPA2 and
+  WPA3, through `nmcli` as the user and through the installer's wizard. Not verified: a real card.
+- **Who joins a network by itself (T03.1).** With NM's default (`wifi.iwd.autoconnect=yes`, kept)
+  iwd does, and only a network it has a file for in `/var/lib/iwd`; NM follows it. NM writes that
+  file when a profile is made or changed, not for a profile it finds at its start: a profile
+  alone, which is what the installer carried over before, never joined. So the installer carries
+  iwd's file too (`installer-wifi carry`): the passphrase is then in two files of the encrypted disk, both root's,
+  mode 0600. A network goes over with both files or not at all, and the install says how many did
+  not: an open network has a file of iwd's too, only a hotspot of the machine itself has none.
+  Rejected: `wifi.iwd.autoconnect=no`, where NM joins by itself: when the first attempt
+  after a lost link meets an access point that is not back yet, NM takes iwd's failure for a wrong
+  passphrase and does not try again until somebody asks.
+- **After a lost link** iwd joins again, about 15 s after the network is back (`test/wifi.sh`), if the last scan
+  was over about 30 s old when the link was lost. Open (F116): if it was not, the network just joined
+  included, the kernel still lists the access point, iwd tries it at once and fails, and NM (1.58.1) mixes
+  this short attempt up with the end of the old connection. It calls it a wrong passphrase, or asks iwd to
+  disconnect at the next one. Then nothing joins until the user does (`nmcli connection up <network>` works).
+  Measured 2026-12-27: of 11 rounds in which iwd made that short attempt, 10 did not join again; in five of
+  the 11 the access point was frozen as well. All 5 rounds with the last scan over 35 s old did. That
+  is in emulation only, so far, where NM is slow; `test/wifi.sh` prints one round as a line `F116  - `.
+  No setting of iwd or NM was found that closes it.
+- **After a refused passphrase** NM keeps a profile with it, and nmcli writes the next one typed
+  behind it at its prompt (`installer-wifi join` empties that line first). The installer (`installer-wifi join`) deletes the profile of its own attempt. It knows it by a random
+  name it gives it (`nmcli ... connect <network> name "<network> <random>"`); when it has joined, the
+  profile gets the plain name of the network (NM keeps the name of its file). "New since the attempt" was no proof: another profile of the
+  same network, made meanwhile, was deleted. If the network has a profile already, nmcli would not use it
+  with a name but make a second one: then it joins without a name and deletes nothing, and says that
+  the user may have to (`nmcli connection delete <network>`), as in a shell.
+- **The name of a network (F172, measured 2027-01-02, NM 1.58.1, iwd 3.12).** It can be any 1 to 32 bytes.
+  iwd drops a network whose name is not UTF-8 from its scans: it is on the air (`iw` shows it), and
+  neither `nmcli`'s list nor the wizard's has it, and `nmcli` finds no such network by any spelling.
+  `nmcli` also takes a name that could be its own option `--ask` or `--show-secrets`, shortened or
+  with one dash (`-a`), for that, wherever it stands. `installer-wifi join` tries neither and the
+  wizard says that no network with such a name can be joined; `installer help network` says it of the
+  list. Every other name that begins with a dash works. The list is asked with `-e no`: with `-t` alone
+  `nmcli` writes `a\:b` for `a:b`, and a network with a colon or a backslash in its name could not be
+  joined from the wizard.
+- **How long joining takes (F172, measured the same day).** `installer-wifi join` sets no limit, because
+  nmcli has its own: with NM hung it ended after 35 s, with iwd hung 90 s after the start, or about as long
+  after the passphrase if iwd hung while it was typed. Ctrl-C ends it at any time. A limit of ours could
+  not tell a hung nmcli from a person who is typing, and would end the prompt under their hands.
+- **The password of a network (F174, measured the same day).** When nmcli asks (`--ask`), its 90 s count the
+  typing. In 5 of 7 rounds it ended by itself about 90 s after its start, with `Timeout 90 sec expired`; in 2 the
+  prompt still stood later. As it ended it wrote what had been typed so far on the screen in clear, and the rest went to
+  the next program. With the echo off before nmcli starts, its prompt is not seen at all. So
+  `installer-wifi join` asks itself: nmcli runs without `--ask` first, which joins an open or a saved network and
+  otherwise says at once that it needs a password; then the password is read, with no limit of time (Enter alone or Ctrl-C
+  leaves), and a second nmcli gets it on its stdin. The echo is off from the start to the end, and what is typed and not read is dropped.
+  A time-out and a network that is not in reach have words of their own. One that has gone since the last scan
+  is refused by NM in the same words as a wrong password. `nmcli --ask` in a shell is as it was.
+- **Two radios** (open, F122, iwd 3.12): iwd deletes the interface the kernel made for a new radio and makes
+  `wlan<number of the radio>` itself. If another radio gets that name in between, or has it, iwd fails
+  ("NEW_INTERFACE failed") and that radio has no interface until iwd is started again. Seen with two
+  simulated radios, 4 of 28 loads with a slowed kernel; with one radio in none of 31. With iwd's
+  `[DriverQuirks] DefaultInterface=` for the driver, 0 of 30 (24 of them slowed).
+- **iwd not on the bus when NM starts** (open): NM (1.58.1) asks for iwd once, when it has a Wi-Fi interface. If
+  iwd is not on the bus then, there is no Wi-Fi until NM is started again; starting iwd again does not help.
+  OpenRC starts iwd first but does not wait for it to be on the bus. Simulated, one radio: 12 of 12 starts
+  in that order were right, 9 of 9 with iwd 1 s late or more were not.
+- `test/wifi.sh` meets neither: its second radio leaves before iwd starts, and NM starts when iwd is on the bus.
 
 ### D03.6 Time
 - Decision: chrony (300 KiB; root delta +0.16 MB xz) with `makestep 1 3`, `rtcsync`, `pool pool.ntp.org iburst`.
@@ -319,9 +389,25 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     the right time to the RTC seconds later, so the next start is right without a network too.
   - core-vm has no chronyd: the clock runs on from the RTC or from the floor, and nothing corrects it.
   - Limit: a certificate younger than the build is refused until chronyd has a server.
-- Timezone: asked by the installer, stored as `/etc/localtime` (symlink target into `tzdata`,
-  441 KiB; superseded path, was `/data/state/localtime` under the RAM-root design, D03.9).
-  Live default UTC.
+- Timezone, as built (F153, 2026-12-28; `test/timezone.sh`, `test/installer-views.sh`): `/etc/localtime`, a link
+  into `/usr/share/zoneinfo`, and `/etc/timezone`, the name; both are in the `/etc` repository. The live medium is
+  on UTC, and so is an installed system whose installer was given no zone: then neither file is there.
+  - Asked in the step "user": a city or a country is typed, in any case (`rome`, `new york`, `italy`), and there is
+    no list to scroll. One zone is taken, of several the names are shown, a place that is not known is refused.
+    `timezone` of the answers file and `--timezone` take the same words, and refuse before the disk is touched. The
+    last step and the output of `installer run` name the zone.
+  - Suggested is the main zone of the country the keyboard layout is called after, and one button takes it. It is
+    never taken by itself: the time zone of a layout is a guess. Nothing is suggested for `us`, `ca` and `latam`. That
+    layout is all the machine knows of its place by itself: the hardware clock says no zone, and nothing is asked
+    for this, of a server or of the networks in the air.
+  - The medium has the names only, with the country of each: 597 lines, 15 kB, made by the build from the pinned
+    package. The core-vm UKI grew by 15 kB, to 24.19 MB of the 25 allowed; all the data would be 79 kB of xz more.
+    The data is the package `tzdata` in the base set of the installed system (441 KiB; 1.5 MiB on the disk), with
+    or without a zone, so that it can be changed later (`docs/administration.md`). No `rang` verb for that: there
+    is none for the settings of the system.
+  - Whoever asks the C library for the time has it: `date`, the status line, cron, the login screen. In a box
+    distrobox puts the file over the box's own `/etc/localtime`. The sandboxes of `ao --sandbox` have an
+    `/etc` of their own and stay on UTC.
 - Why chrony over busybox ntpd: steps and slews, tracks RTC drift, NTS available later
   (`chrony-nts`, +33 KiB). Busybox ntpd has no `makestep` equivalent in a daemon and no RTC support.
 - Rejected: systemd-timesyncd (n/a); ntpd busybox (above).
@@ -734,6 +820,10 @@ with `modprobe mac80211_hwsim radios=2`; hostapd on one radio inside a network n
 (`iw phy phy1 set netns`), iwd/NM on the other; `nmcli -t device` shows `wlan0:wifi:connected` and
 `ip -4 addr show wlan0` shows an address (dnsmasq in the namespace). Out of scope: real hardware.
 Note from spike S3: running iwd and hostapd in one namespace failed (iwd takes all phys).
+As built: `test/wifi.sh`, with an access point of both kinds and what D03.5 says of T03.1. hostapd, dnsmasq
+and iw are pinned in `test/wifi.lock` and reach the guest on a second disk, with the modules the
+image does not have, from the package of its own kernel: mac80211_hwsim, mac80211, libarc4, ccm and gcm. T02.17
+does not change that: it puts the wireless drivers into a pack of their own, not into the image. It covers T10.5 too.
 
 ### T03.2 Boot time budget
 Depends: T03.9. Done-check: 3 boots of each variant, median `OS-READY` time recorded per variant with and
@@ -803,7 +893,8 @@ logic of any individual verb (owned by the tasks listed in D03.14); a GUI.
   linux-lts 7.3.11 has `mac80211_hwsim`, `cfg80211`, `mac80211`. Built an lts variant (`modules.list` + crypto, `hostapd iw`):
   initrd 19.8 MB, 158 modules kept. `modprobe mac80211_hwsim radios=2` gave wlan0, wlan1; hostapd brought wlan0 up as AP.
   NM+iwd association FAILED (iwd restarts took both phys, "No default interface for wiphy"; three
-  attempts, budget spent). Recorded as T03.1 with a netns design. Not verified.
+  attempts, budget spent). Recorded as T03.1 with a netns design. Verified there: the cause was the
+  arrangement of the spike, not the product.
 - **S4 kernel config**: `tar -xzf linux-lts-7.3.11-r0.apk boot/config-7.3.11-0-lts` and grep (values in D03.12).
 - **S5 firmware lists**: `apk fetch` of linux-firmware-intel/-mediatek/-rtw89/-ath12k, `tar -tvzf`: numbers in D03.12.
 - **S6 facts**: `apk info -s/-R` for installed sizes and dependencies (cited per decision).

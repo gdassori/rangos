@@ -34,9 +34,18 @@ pub const DESCRIPTION_MIN: usize = 3;
 
 /// A word inside a name starts after any character that is neither a letter nor a digit.
 fn word_start(name: &str, word: &str) -> Option<usize> {
-    name.match_indices(word)
-        .map(|(i, _)| i)
-        .find(|&i| i > 0 && name[..i].chars().next_back().is_some_and(|c| !c.is_alphanumeric()))
+    let advance = word.chars().next()?.len_utf8();
+    let mut from = 0;
+    while let Some(relative) = name[from..].find(word) {
+        let i = from + relative;
+        if i > 0 && name[..i].chars().next_back().is_some_and(|c| !c.is_alphanumeric()) {
+            return Some(i);
+        }
+        // Resume one character after the rejected start, not after the whole match:
+        // a qualifying word-start occurrence can overlap it.
+        from = i + advance;
+    }
+    None
 }
 
 fn subsequence(name: &str, word: &str) -> bool {
@@ -114,6 +123,31 @@ mod tests {
         assert_eq!(name("caffè-più", "più"), Some(Class::WordStart));
         assert!(Class::Exact < Class::Prefix && Class::Prefix < Class::WordStart);
         assert!(Class::WordStart < Class::Subsequence && Class::Subsequence < Class::Description);
+    }
+
+    #[test]
+    fn overlapping_matches_still_find_a_word_start() {
+        // The first occurrence is inside a word; a later overlapping one starts after a separator.
+        assert_eq!(name("xfoo-foo-foo", "foo-foo"), Some(Class::WordStart));
+        assert_eq!(positions("xfoo-foo-foo", "foo-foo"), [5, 6, 7, 8, 9, 10, 11]);
+        // Select the earliest qualifying occurrence when there is more than one.
+        assert_eq!(positions("xfoo-foo-foo-foo", "foo-foo"), [5, 6, 7, 8, 9, 10, 11]);
+        // Exact and prefix still outrank a word start, and an interior match is a subsequence.
+        assert_eq!(name("foo-foo", "foo-foo"), Some(Class::Exact));
+        assert_eq!(name("foo-foo-foo", "foo-foo"), Some(Class::Prefix));
+        assert_eq!(name("xabababa", "ababa"), Some(Class::Subsequence));
+        assert_eq!(positions("xabababa", "ababa"), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn overlapping_matches_keep_unicode_boundaries_and_character_positions() {
+        // The first letter and the separator are both multibyte characters.
+        assert_eq!(name("xé·é·é", "é·é"), Some(Class::WordStart));
+        assert_eq!(positions("xé·é·é", "é·é"), [3, 4, 5]);
+        // A preceding non-ASCII letter or digit is not a separator.
+        assert_eq!(name("界é", "é"), Some(Class::Subsequence));
+        assert_eq!(name("９é", "é"), Some(Class::Subsequence));
+        assert_eq!(positions("界é", "é"), [1]);
     }
 
     #[test]

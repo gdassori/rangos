@@ -15,13 +15,14 @@
 use crate::vaultd::{public_at, ENTRY, KEEP, WIFI_SAVE};
 use crate::{agent::json_string, privcmd, privd, sub};
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs::{DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{self, BufRead, IsTerminal, Read, Write};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub const HELP: &str = "\
 usage: rang vault [--json] <command>
@@ -31,6 +32,8 @@ usage: rang vault [--json] <command>
   export <copy>    write one more copy of the key, with a passphrase of its own
   add <name>       keep a secret: typed twice, or read from a file or a pipe
   show <name>      print a secret, after a question on console 12 (Ctrl+Alt+F12)
+  copy <name>      its first line in the clipboard of the desktop for 45 s, after the same
+                   question
   rm <name>        remove an entry; git keeps what it was
   list             the names of the entries
   sync             bring in what other machines did, and send what this one did
@@ -39,6 +42,7 @@ usage: rang vault [--json] <command>
   git <operation>  the credential helper: git config --global credential.helper '!rang vault git'
 --replace     (add, wifi-save) put the new secret in the place of the old one
 --pipe        (show) the output is a file or another program
+--briefly     (show) take it off the screen again at a key, or after 45 s
 --same-disk   (init, export) the copy may be on the disk of this machine
 The vault is ~/.passage/store, a git repository; rang remote set vault says where
 its remote is.
@@ -51,7 +55,12 @@ git repository ~/.passage/store. The files are those of \\fBpassage\\fR(1): with
 passphrase, passage reads them on any system.
 .PP
 The key belongs to root. \\fBadd\\fR, \\fBrm\\fR, \\fBlist\\fR and \\fBsync\\fR do not need it and ask nothing. \\fBshow\\fR
-asks on console 12, as \\fBrang priv\\fR does, and names the entry; no answer holds for a second time.
+and \\fBcopy\\fR ask on console 12, as \\fBrang priv\\fR does, and name the entry; no answer holds for a second time.
+.PP
+\\fBcopy\\fR puts the first line of the secret, which is the password by the custom of passage, in the clipboard of the desktop, and
+takes it out after 45 seconds, or earlier when the command is ended (Ctrl+C) or its terminal is closed. What was copied after it stays. Started
+from the launcher, it says in a notification that the line is there. For these seconds every program of the desktop session can read it there. \\fBshow \\-\\-briefly\\fR is for a console, which has no clipboard: the secret is on a
+screen of its own until a key is pressed, for 45 seconds at most.
 .PP
 \\fBinit\\fR makes the key, and a passphrase. The passphrase is shown on console 12, once, to be written on paper and typed
 back; the copy of the key goes to the file that is named, on a medium that is not the disk of
@@ -95,6 +104,10 @@ pub(crate) fn at(path: &Path) -> impl Fn(io::Error) -> Fail + '_ {
     move |e| (1, format!("{}: {e}", path.display()))
 }
 
+/// How long a secret is in the clipboard, or on a screen it is taken off again.
+const BRIEFLY: Duration = Duration::from_secs(45);
+/// `wl-copy` does not say that it has the clipboard, but one that cannot have it ends at once.
+const TAKEN: Duration = Duration::from_millis(300);
 /// The commands that also do without the word that follows.
 const OPTIONAL: &[&str] = &["init", "wifi-save", "wifi-load"];
 /// The commands: how many words follow, and the flag there is.
@@ -103,7 +116,8 @@ const COMMANDS: &[(&str, usize, &str)] = &[
     ("export", 1, "--same-disk"),
     ("import", 1, ""),
     ("add", 1, "--replace"),
-    ("show", 1, "--pipe"),
+    ("show", 1, "--pipe --briefly"),
+    ("copy", 1, ""),
     ("rm", 1, ""),
     ("list", 0, ""),
     ("sync", 0, ""),
@@ -121,7 +135,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let json = flags.contains(&"--json");
     flags.retain(|f| *f != "--json");
     let command = COMMANDS.iter().find(|c| words.first() == Some(&c.0) && (words.len() == c.1 + 1 || words.len() == 1 && OPTIONAL.contains(&c.0)));
-    let Some((command, _, _)) = command.filter(|c| flags.iter().all(|f| *f == c.2) && !(json && ["show", "git"].contains(&c.0))) else {
+    let Some((command, _, _)) = command.filter(|c| flags.iter().all(|f| c.2.split(' ').any(|known| known == *f)) && !(json && ["show", "git"].contains(&c.0))) else {
         let _ = write!(err, "{HELP}");
         return 2;
     };
@@ -136,7 +150,8 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         "export" => vault.copy("vault-export", word, flag, err).map(|_| format!("a copy of the key is in {word}")),
         "import" => vault.import(word, err),
         "add" => vault.add(word, flag),
-        "show" => vault.show(word, flag, out, err).map(|()| String::new()),
+        "show" => vault.show(word, &flags, out, err).map(|()| String::new()),
+        "copy" => vault.to_clipboard(word, err),
         "rm" => vault.rm(word),
         "wifi-save" => vault.wifi_save(words.get(1).copied(), flag, err),
         "wifi-load" => vault.wifi_load(words.get(1).copied(), err),
@@ -483,18 +498,46 @@ impl Vault {
         Ok(format!("{name} is kept{}", if there { "; git has the old one" } else { "" }))
     }
 
-    fn show(&self, name: &str, pipe: bool, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Fail> {
-        let terminal = io::stdout().is_terminal();
-        if !terminal && !pipe {
-            return Err((2, "the output is no terminal: the secret would be in a file or with another program. --pipe if that is meant".into()));
-        }
+    /// A secret, after the question.
+    fn asked(&self, name: &str, err: &mut dyn Write) -> Result<Vec<u8>, Fail> {
         self.own()?;
         let path = self.path(&file(name)?)?;
         let entry = read(File::open(&path), &path)?;
         let entry = ask(&["vault-show", "", name], Some(&entry), err)?;
-        let (secret, _) = split(&entry);
+        Ok(split(&entry).0.to_vec())
+    }
+
+    fn show(&self, name: &str, flags: &[&str], out: &mut dyn Write, err: &mut dyn Write) -> Result<(), Fail> {
+        let terminal = io::stdout().is_terminal();
+        if flags.contains(&"--briefly") {
+            if !terminal || !io::stdin().is_terminal() || std::env::var("TERM").map_or(true, |t| t.is_empty() || t == "dumb") {
+                return Err((2, "this is no terminal that can take the secret off its screen again: rang vault show, without --briefly".into()));
+            }
+            let tty = io::stdin().as_fd().try_clone_to_owned().map_err(|e| (1, e.to_string()))?;
+            return briefly(&tty.into(), &self.asked(name, err)?, out);
+        }
+        if !terminal && !flags.contains(&"--pipe") {
+            return Err((2, "the output is no terminal: the secret would be in a file or with another program. --pipe if that is meant".into()));
+        }
+        let secret = self.asked(name, err)?;
         let end: &[u8] = if terminal && !secret.ends_with(b"\n") { b"\n" } else { b"" };
-        out.write_all(secret).and_then(|()| out.write_all(end)).and_then(|()| out.flush()).map_err(|e| (1, e.to_string()))
+        out.write_all(&secret).and_then(|()| out.write_all(end)).and_then(|()| out.flush()).map_err(|e| (1, e.to_string()))
+    }
+
+    /// The first line of a secret, in the clipboard for `BRIEFLY`.
+    fn to_clipboard(&self, name: &str, err: &mut dyn Write) -> Result<String, Fail> {
+        let set = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty());
+        let (Some(_), Some(dir)) = (set("WAYLAND_DISPLAY"), set("XDG_RUNTIME_DIR")) else {
+            return no("there is no clipboard here, outside the desktop: rang vault show");
+        };
+        let (seen, mut said) = (io::stderr().is_terminal(), Vec::new());
+        let secret = self.asked(name, if seen { &mut *err } else { &mut said });
+        let _ = err.write_all(&said);
+        let done = secret.and_then(|secret| first_line_held(&secret, name, &dir, !seen, err));
+        if let (Err((_, why)), false) = (&done, seen) {
+            on_the_desktop(&format!("{}{why}", String::from_utf8_lossy(&said)));
+        }
+        done
     }
 
     fn rm(&self, name: &str) -> Result<String, Fail> {
@@ -770,13 +813,96 @@ fn in_memory(mountinfo: &str, dev: u64) -> bool {
     mountinfo.lines().filter(|l| l.split(' ').nth(2) == Some(&number)).any(|l| l.split(" - ").nth(1).is_some_and(|k| k.starts_with("tmpfs ") || k.starts_with("ramfs ")))
 }
 
+/// The first line of a secret, in the clipboard for `BRIEFLY`.
+/// `tell`: nobody reads what is written here, so a notification of the desktop says it.
+fn first_line_held(secret: &[u8], name: &str, runtime: &OsStr, tell: bool, err: &mut dyn Write) -> Result<String, Fail> {
+    let first = secret.split(|b| *b == b'\n').next().unwrap_or_default();
+    let first = first.strip_suffix(b"\r").unwrap_or(first);
+    if first.is_empty() {
+        return no(format!("the first line of {name} is empty: rang vault show"));
+    }
+    // It keeps what it is given in a file, which it removes before it gives it to anybody: in
+    // memory, not on the disk.
+    let mut c = Command::new("wl-copy");
+    c.args(["--foreground", "--sensitive", "--type", "text/plain"]).env("TMPDIR", runtime);
+    let _ = writeln!(err, "rang vault: the first line of {name} goes to the clipboard, for {} s", BRIEFLY.as_secs());
+    let copied = || {
+        if tell {
+            let _ = Command::new("notify-send").args(["--app-name", "rang", "--", &format!("{name}: copied, for {} s", BRIEFLY.as_secs())]).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+        }
+    };
+    Ok(if held(c, first, TAKEN, BRIEFLY, copied)? { "it is out of the clipboard again" } else { "something else was copied" }.into())
+}
+
+/// Says why there is nothing in the clipboard, over the windows: the launcher that asked is gone, and
+/// Enter would seem to do nothing. A no of just now needs no words.
+fn on_the_desktop(why: &str) {
+    let last = why.lines().last().unwrap_or_default();
+    let (why, Ok(settings)) = (last.strip_prefix("rang vault: ").unwrap_or(last), crate::theme::config_dir()) else { return };
+    if why != "denied" {
+        let _ = Command::new("swaynag").arg("-c").arg(settings.join("theme/swaynag.conf")).args(["-m", &format!("rang vault: {why}"), "-s", "Close"]).spawn();
+    }
+}
+
+/// Has `c`, which gets `line` on its stdin, hold the clipboard. It ends by itself when something else
+/// is copied, and only it is ended here: what came after it is never taken away. `copied` is called
+/// once, when it has the line and is still there after `taken`. Returns whether it was there until `limit`.
+fn held(mut c: Command, line: &[u8], taken: Duration, limit: Duration, copied: impl FnOnce()) -> Result<bool, Fail> {
+    sub::ends_with_us(&mut c);
+    let failed = |e: io::Error| (1, format!("wl-copy: {e}"));
+    let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().map_err(failed)?;
+    let given = child.stdin.take().map_or(Ok(()), |mut to| to.write_all(line));
+    let (start, mut copied) = (Instant::now(), Some(copied));
+    while given.is_ok() && start.elapsed() < limit {
+        // The time first: then the answer below is from after it.
+        let long_enough = start.elapsed() >= taken;
+        match child.try_wait().map_err(failed)? {
+            Some(status) if status.success() => return Ok(false),
+            Some(_) => return no("wl-copy ended: the clipboard did not take it, or the desktop has ended"),
+            None if long_enough => copied.take().into_iter().for_each(|say| say()),
+            None => {}
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    given.map(|()| true).map_err(failed)
+}
+
+/// `stty` on a terminal; what it says.
+fn stty(tty: impl Into<Stdio>, args: &[&str]) -> Option<Vec<u8>> {
+    Command::new("stty").args(args).stdin(tty).output().ok().filter(|o| o.status.success()).map(|o| o.stdout)
+}
+
+extern "C" {
+    fn tcflush(fd: i32, queue: i32) -> i32;
+}
+const TCIFLUSH: i32 = 0;
+
+/// The secret on a screen of its own, or on the only one a console has, until a key or for `BRIEFLY`.
+fn briefly(mut tty: &File, secret: &[u8], out: &mut dyn Write) -> Result<(), Fail> {
+    let stty = |args: &[&str]| stty(tty.try_clone().ok()?, args);
+    // No key ends the program with the secret on the screen, and none is waited for more than 1 s.
+    let quiet = ["-echo", "-isig", "-icanon", "min", "0", "time", "10"];
+    let Some(was) = stty(&["-g"]).filter(|_| stty(&quiet).is_some()) else { return no("the terminal cannot be told to wait for a key") };
+    let shown = [b"\x1b[?1049h\x1b[H\x1b[2J", secret, format!("\n\n[any key, or {} s: it goes away]", BRIEFLY.as_secs()).as_bytes()].concat();
+    // What was typed ahead goes; every key from here on takes the secret away, also the first moment.
+    // SAFETY: tcflush takes no pointer, and the descriptor is open.
+    unsafe { tcflush(tty.as_raw_fd(), TCIFLUSH) };
+    let shown = out.write_all(&shown).and_then(|()| out.flush());
+    let start = Instant::now();
+    while shown.is_ok() && start.elapsed() < BRIEFLY && matches!(tty.read(&mut [0; 64]), Ok(0)) {}
+    let gone = out.write_all(b"\x1b[H\x1b[2J\x1b[?1049l").and_then(|()| out.flush());
+    stty(&[String::from_utf8_lossy(&was).trim()]);
+    shown.and(gone).map_err(|e| (1, e.to_string()))
+}
+
 /// The secret: typed twice without being shown, or all there is on a stdin that is no terminal.
 fn secret() -> Result<Vec<u8>, Fail> {
     let stdin = io::stdin();
     let secret = if stdin.is_terminal() {
-        let stty = |args: &[&str]| Command::new("stty").args(args).stdin(Stdio::inherit()).output().ok().filter(|o| o.status.success()).map(|o| o.stdout);
         // Ctrl+C ends the line and is its last byte: the terminal is put right whatever is typed.
-        let Some(was) = stty(&["-g"]).filter(|_| stty(&["-echo", "-isig", "eol", "^C"]).is_some()) else { return no("the terminal cannot be told not to show what is typed") };
+        let Some(was) = stty(Stdio::inherit(), &["-g"]).filter(|_| stty(Stdio::inherit(), &["-echo", "-isig", "eol", "^C"]).is_some()) else { return no("the terminal cannot be told not to show what is typed") };
         let line = |what: &str| -> io::Result<Vec<u8>> {
             let _ = write!(io::stderr(), "{what}");
             let mut from = stdin.lock();
@@ -786,7 +912,7 @@ fn secret() -> Result<Vec<u8>, Fail> {
             Ok(line)
         };
         let typed = line("The secret (not shown): ").and_then(|one| if one.ends_with(b"\n") && one.len() > 1 { Ok((line("Once more: ")?, one)) } else { Ok((Vec::new(), one)) });
-        stty(&[String::from_utf8_lossy(&was).trim()]);
+        stty(Stdio::inherit(), &[String::from_utf8_lossy(&was).trim()]);
         let (two, mut one) = typed.map_err(|e| (1, e.to_string()))?;
         if one != two {
             return no("not the same twice, or none; nothing was kept");
@@ -816,6 +942,32 @@ mod tests {
         let none = Command::new("git").arg("--version").output().is_err();
         let _ = writeln!(io::stderr(), "vault test {test}: {}", if none { "SKIPPED, no git" } else { "ran, with git" });
         none
+    }
+    /// Stand-ins for `wl-copy`: one that keeps the clipboard, one that is replaced, one that fails.
+    #[test]
+    fn the_clipboard_is_held_for_a_while_and_what_came_after_is_left_alone() {
+        let d = dir("held");
+        let run = |script: &str, taken: u64, limit: u64| {
+            let mut c = Command::new("sh");
+            c.args(["-c", script, "sh"]).arg(d.join("got"));
+            let start = Instant::now();
+            let mut told = 0;
+            (held(c, b"a secret", Duration::from_millis(taken), Duration::from_millis(limit), || told += 1), start.elapsed(), told)
+        };
+        // Time enough for a slow machine to start a shell that writes two lines.
+        let (done, took, told) = run("cat > \"$1\"; echo $$ >> \"$1\"; exec sleep 60", 0, 3_000);
+        assert!(done == Ok(true) && took >= Duration::from_secs(3) && took < Duration::from_secs(30), "{done:?} {took:?}");
+        assert_eq!(told, 1, "said once that it is copied");
+        let got = std::fs::read_to_string(d.join("got")).unwrap();
+        let pid = got.strip_prefix("a secret").unwrap().trim();
+        assert!(!Path::new("/proc").join(pid).exists(), "{got}");
+        let (done, took, _) = run("cat > \"$1\"", 0, 60_000);
+        assert!(done == Ok(false) && took < Duration::from_secs(30), "{done:?} {took:?}");
+        // However slow this machine is, the end comes before `taken` is over.
+        let (done, _, told) = run("cat > \"$1\"; exit 1", 60_000, 60_000);
+        assert_eq!((done.unwrap_err().0, told), (1, 0), "a clipboard that did not take it is not called copied");
+        assert_eq!(held(Command::new("/nonexistent/wl-copy"), b"x", Duration::ZERO, Duration::ZERO, || ()).unwrap_err().0, 1);
+        std::fs::remove_dir_all(&d).unwrap();
     }
     fn dir(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("vault-{name}-{}", std::process::id()));
@@ -1012,6 +1164,41 @@ mod tests {
     }
 
     #[test]
+    fn a_key_typed_ahead_does_not_take_the_secret_away_and_the_first_one_after_it_does() {
+        /// The screen: the key comes from it, in the very moment that the secret is there.
+        struct Screen<'a>(&'a File, bool, Option<Instant>);
+        impl Write for Screen<'_> {
+            fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+                if b.windows(6).any(|w| w == b"secret") {
+                    self.2 = Some(Instant::now());
+                    if self.1 {
+                        self.0.write_all(b"x")?;
+                    }
+                }
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+        for at_once in [true, false] {
+            let (mut person, program) = crate::privtty::terminal();
+            person.write_all(b"ahead\n").unwrap();
+            let mut late = person.try_clone().unwrap();
+            let mut screen = Screen(&person, at_once, None);
+            // The one that comes later is there for the case that nothing else ends it.
+            let key = std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_secs(3));
+                let _ = late.write_all(b"y");
+            });
+            briefly(&program, b"secret", &mut screen).unwrap();
+            let shown = screen.2.unwrap().elapsed();
+            assert_eq!(shown < Duration::from_secs(1), at_once, "{shown:?}");
+            key.join().unwrap();
+        }
+    }
+
+    #[test]
     fn a_command_that_was_stopped_is_finished_or_undone_by_the_next() {
         if no_git("a_command_that_was_stopped") {
             return;
@@ -1070,7 +1257,7 @@ mod tests {
         for name in ["link", "dir/mine"] {
             let f = file(name).unwrap();
             assert!(b.put(&f, b"x", true).unwrap_err().1.contains("is a link"));
-            assert!(b.rm(name).unwrap_err().1.contains("is a link") && b.show(name, true, &mut Vec::new(), &mut Vec::new()).unwrap_err().1.contains("is a link"));
+            assert!(b.rm(name).unwrap_err().1.contains("is a link") && b.show(name, &["--pipe"], &mut Vec::new(), &mut Vec::new()).unwrap_err().1.contains("is a link"));
         }
         b.put(Path::new("bank.age"), b"new", true).unwrap();
         assert_eq!(std::fs::read_to_string(home.join("mine.age")).unwrap(), "mine");

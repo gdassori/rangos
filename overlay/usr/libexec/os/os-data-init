@@ -7,6 +7,7 @@
 # Usage: os-data-init [--yes] [--answers <file>] --passphrase-file <file|->
 #                      [--recovery-key-file <file>] [--target <dir>] <disk>
 #        os-data-init --is-boot-medium <disk>
+#        os-data-init --check <disk>
 #
 #   --yes                    required to actually erase <disk>; without it (and without
 #                            --answers) the erase plan is printed and nothing is touched.
@@ -29,6 +30,11 @@
 #                            does not, 2 if that cannot be told, with the reason on stderr
 #                            (T11.3: the installer lists a disk only on 1, and only on 1 does
 #                            this script itself go on to erase one).
+#   --check                  only answers a question as well: exit status 0 if <disk> may be
+#                            erased, 1 with the reason if not (it is in use, it is the boot
+#                            medium, or that cannot be told): the refusals every run begins
+#                            with (T05.12: the installer asks before it looks at the size of
+#                            the disk).
 #
 # When the EFI variable LoaderDevicePartUUID names the partition this system was booted from, 2
 # means that a partition table cannot be read. Without it (started as a CD, or by a firmware
@@ -66,7 +72,8 @@ while [ $# -gt 0 ]; do
 		--passphrase-file) [ $# -ge 2 ] || die "--passphrase-file needs a file"; PASSFILE=$2; shift 2 ;;
 		--recovery-key-file) [ $# -ge 2 ] || die "--recovery-key-file needs a file"; RECFILE=$2; shift 2 ;;
 		--target) [ $# -ge 2 ] || die "--target needs a directory"; TARGET=$2; shift 2 ;;
-		--is-boot-medium) QUERY=1; shift ;;
+		--is-boot-medium) QUERY=medium; shift ;;
+		--check) QUERY=check; shift ;;
 		--) shift; break ;;
 		-*) die "unknown option: $1" ;;
 		*) break ;;
@@ -238,12 +245,14 @@ is_boot_medium() {
 }
 
 rc=0
-if [ -n "$QUERY" ]; then
+if [ "$QUERY" = medium ]; then
 	is_boot_medium "$DISK" || rc=$?
 	case $rc in 0 | 1) exit "$rc" ;; esac
 	die "it cannot be told whether $DISK is the boot medium: ${reason:-status $rc}"
 fi
 
+# From here on a refusal has the same status, 1, for --check and for a run that erases.
+check=$QUERY QUERY=
 in_use "$DISK" && die "refusing: $DISK (or a partition of it) is mounted or in use"
 is_boot_medium "$DISK" || rc=$?
 case $rc in
@@ -251,6 +260,7 @@ case $rc in
 	1) ;;
 	*) die "refusing: it cannot be told whether $DISK is the boot medium: ${reason:-status $rc}; nothing was changed" ;;
 esac
+[ -z "$check" ] || exit 0
 
 case "$DISK" in
 	*[0-9]) ESP=${DISK}p1; ROOTPART=${DISK}p2 ;;

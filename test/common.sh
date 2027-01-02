@@ -11,6 +11,8 @@
 # needs out/kernel/vmlinuz and out/initrd.img (built by ./build.sh rootfs). The harness
 # explicitly supplies os.test=1 in this mode; an actual UEFI boot uses its UKI cmdline.
 # NET=1 (env var, optional, T03.12): user-mode (slirp) virtio-net NIC instead of no NIC.
+# NET_MODEL=<QEMU's name of a card> (env var, optional, with NET=1, T02.17): e1000e, igb,
+# rtl8139, vmxnet3 or usb-net (a USB adapter) instead of virtio-net.
 # LIVE_FIRST=1 (env var, optional, T10.11): the firmware boots the live image whatever
 # EXTRA_DISK holds. Needed as soon as that disk has a boot loader of its own (an installed
 # disk): without it the firmware chooses between the two.
@@ -54,6 +56,12 @@ work_path() {
     "$wp_root"/*) echo "/work/${wp_file#"$wp_root"/}" ;;
     *) echo "not inside $wp_root (the container cannot read it): $1" >&2; return 1 ;;
   esac
+}
+
+# guest_check: builds test/guest-check, which the machines of some tests run (qemu.py), into
+# out/test. Says what went wrong if it fails.
+guest_check() {
+  gc_said=$("$ROOT/build.sh" guest-check 2>&1) || { printf '%s\n' "$gc_said" | tail -n 40; return 1; }
 }
 
 # F33(e): a subshell keeps the container's cleanup traps and temporary variables
@@ -119,6 +127,7 @@ qemu_py() (
     -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" \
     -e ISO_AS_DISK="${ISO_AS_DISK:-}" \
     -e LIVE_FIRST="${LIVE_FIRST:-}" -e DISK_BUS="${DISK_BUS:-}" -e RTC="${RTC:-}" \
+    -e NET_MODEL="${NET_MODEL:-}" \
     -e CMDLINE="$CMDLINE os.test=1" \
     -e PASSPHRASE_FILE="$passphrase_file" \
     -e LOGIN_USER="${LOGIN_USER:-}" -e LOGIN_PASS_FILE="$login_pass_file" \

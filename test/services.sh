@@ -148,7 +148,7 @@ echo "== in the table of D03.1 and not in the image"
 echo "skip - greetd is not started (T08.1: login)"
 echo "skip - os-fwtrace (T03.7 decides whether it can work)"
 echo "skip - os-state (D03.9: no task yet)"
-echo "skip - os-locale: time zone and regulatory domain (no task yet; T04.11 reads the regulatory domain)"
+echo "skip - os-locale: regulatory domain (no task yet; T04.11 reads it). The time zone is a link in /etc (F153): test/installer-views.sh"
 
 [ "$fail" -eq 0 ] && echo "PASS - services" || echo "FAIL - services"
 exit $fail

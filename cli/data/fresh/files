@@ -1,0 +1,357 @@
+.gitignore
+@PRODUCT_ID@/priv.policy
+NetworkManager/conf.d/10-os.conf
+acpi/PWRF/00000080
+alpine-release
+apk/arch
+apk/cache -> /var/cache/apk
+apk/repositories
+apk/world
+apk/world.lock
+bash/bashrc
+bash/cnf.sh
+busybox-paths.d/busybox
+chrony/chrony.conf
+claude-code/.claude/skills/os-commands -> /usr/share/@PRODUCT_ID@/agent/skills/os-commands
+claude-code/.claude/skills/os-etc-git -> /usr/share/@PRODUCT_ID@/agent/skills/os-etc-git
+claude-code/.claude/skills/os-network -> /usr/share/@PRODUCT_ID@/agent/skills/os-network
+claude-code/.claude/skills/os-priv -> /usr/share/@PRODUCT_ID@/agent/skills/os-priv
+claude-code/.claude/skills/os-software -> /usr/share/@PRODUCT_ID@/agent/skills/os-software
+claude-code/.claude/skills/os-troubleshoot -> /usr/share/@PRODUCT_ID@/agent/skills/os-troubleshoot
+claude-code/.claude/skills/os-views -> /usr/share/@PRODUCT_ID@/agent/skills/os-views
+claude-code/CLAUDE.md
+conf.d/bootmisc
+conf.d/chronyd
+conf.d/consolefont
+conf.d/crond
+conf.d/dbus
+conf.d/devfs
+conf.d/dmcrypt
+conf.d/dmesg
+conf.d/fsck
+conf.d/greetd
+conf.d/hwclock
+conf.d/iwd
+conf.d/killprocs
+conf.d/klogd
+conf.d/loadkmap
+conf.d/localmount
+conf.d/modloop
+conf.d/modules
+conf.d/mtab
+conf.d/net-online
+conf.d/netmount
+conf.d/networkmanager
+conf.d/ntpd
+conf.d/os-greetd
+conf.d/podman
+conf.d/rdate
+conf.d/seedrng
+conf.d/staticroute
+conf.d/swap
+conf.d/swclock
+conf.d/syslog
+conf.d/udev
+conf.d/udev-settle
+conf.d/udev-trigger
+conf.d/watchdog
+containers/containers.conf
+containers/policy.json
+containers/registries.conf
+containers/registries.conf.d/00-shortnames.conf
+containers/registries.d/default.yaml
+containers/seccomp.json
+containers/storage.conf
+crontabs/root
+dbus-1/session.conf
+dbus-1/system.conf
+doas.conf
+doas.d/10-wheel.conf
+doas.d/ao.conf
+doas.d/power.conf
+e2scrub.conf
+elogind/logind.conf
+fstab
+group
+group-
+hostname
+hosts
+init.d/acpid
+init.d/backlight
+init.d/binfmt
+init.d/bootmisc
+init.d/cgroups
+init.d/chronyd
+init.d/consolefont
+init.d/crond
+init.d/dbus
+init.d/devfs
+init.d/dmcrypt
+init.d/dmesg
+init.d/elogind
+init.d/firstboot
+init.d/fsck
+init.d/functions.sh -> /usr/libexec/rc/sh/functions.sh
+init.d/greetd
+init.d/hostname
+init.d/hwclock
+init.d/hwdrivers
+init.d/iwd
+init.d/killprocs
+init.d/klogd
+init.d/loadkmap
+init.d/local
+init.d/localmount
+init.d/loopback
+init.d/machine-id
+init.d/mdev
+init.d/modloop
+init.d/modules
+init.d/mount-ro
+init.d/mtab
+init.d/net-online
+init.d/netmount
+init.d/networking
+init.d/networkmanager
+init.d/networkmanager-dispatcher
+init.d/ntpd
+init.d/numlock
+init.d/os-agent-state
+init.d/os-esp-check
+init.d/os-netstate
+init.d/os-privd
+init.d/os-try-gc
+init.d/os-zram
+init.d/osclock
+init.d/podman
+init.d/procfs
+init.d/rdate
+init.d/root
+init.d/runsvdir
+init.d/s6-svscan
+init.d/save-keymaps
+init.d/save-termencoding
+init.d/savecache
+init.d/seedrng
+init.d/staticroute
+init.d/swap
+init.d/swclock
+init.d/sysctl
+init.d/sysfs
+init.d/sysfsconf
+init.d/syslog
+init.d/sysv-initctl
+init.d/termencoding
+init.d/udev
+init.d/udev-postmount
+init.d/udev-settle
+init.d/udev-trigger
+init.d/user
+init.d/watchdog
+inittab
+inputrc
+issue
+iwd/main.conf
+kernel-hooks.d/50-boot-image.hook -> /usr/libexec/os/boot-image
+kernel-hooks.d/README
+kernel/cmdline
+lbu/lbu.conf
+local.d/README
+login.defs
+logrotate.d/acpid
+logrotate.d/chrony
+logrotate.d/openrc
+mdev.conf
+mke2fs.conf
+mkinitfs/features.d/9p.modules
+mkinitfs/features.d/aoe.modules
+mkinitfs/features.d/ata.modules
+mkinitfs/features.d/base.files
+mkinitfs/features.d/base.modules
+mkinitfs/features.d/bootchart.files
+mkinitfs/features.d/btrfs.files
+mkinitfs/features.d/btrfs.modules
+mkinitfs/features.d/cdrom.modules
+mkinitfs/features.d/cramfs.modules
+mkinitfs/features.d/cryptkey.files
+mkinitfs/features.d/cryptsetup.files
+mkinitfs/features.d/cryptsetup.modules
+mkinitfs/features.d/dasd_mod.modules
+mkinitfs/features.d/dhcp.files
+mkinitfs/features.d/dhcp.modules
+mkinitfs/features.d/ena.modules
+mkinitfs/features.d/ext2.modules
+mkinitfs/features.d/ext3.modules
+mkinitfs/features.d/ext4.modules
+mkinitfs/features.d/f2fs.modules
+mkinitfs/features.d/floppy.modules
+mkinitfs/features.d/gfs2.modules
+mkinitfs/features.d/https.files
+mkinitfs/features.d/jfs.modules
+mkinitfs/features.d/keymap.files
+mkinitfs/features.d/kms.modules
+mkinitfs/features.d/lvm-thin.files
+mkinitfs/features.d/lvm.files
+mkinitfs/features.d/lvm.modules
+mkinitfs/features.d/memdisk.files
+mkinitfs/features.d/memdisk.modules
+mkinitfs/features.d/mmc.modules
+mkinitfs/features.d/nbd.files
+mkinitfs/features.d/nbd.modules
+mkinitfs/features.d/network.files
+mkinitfs/features.d/network.modules
+mkinitfs/features.d/nfit.modules
+mkinitfs/features.d/nvme.modules
+mkinitfs/features.d/ocfs2.modules
+mkinitfs/features.d/phy.modules
+mkinitfs/features.d/qeth.modules
+mkinitfs/features.d/raid.files
+mkinitfs/features.d/raid.modules
+mkinitfs/features.d/reiserfs.modules
+mkinitfs/features.d/rockchip.modules
+mkinitfs/features.d/scsi.modules
+mkinitfs/features.d/squashfs.modules
+mkinitfs/features.d/ubifs.modules
+mkinitfs/features.d/usb.modules
+mkinitfs/features.d/vfat.modules
+mkinitfs/features.d/virtio.modules
+mkinitfs/features.d/wireguard.files
+mkinitfs/features.d/wireguard.modules
+mkinitfs/features.d/xenpci.modules
+mkinitfs/features.d/xfs.files
+mkinitfs/features.d/xfs.modules
+mkinitfs/features.d/zfcp.modules
+mkinitfs/features.d/zfs.files
+mkinitfs/features.d/zfs.modules
+mkinitfs/mdev.conf
+mkinitfs/mkinitfs.conf
+modprobe.d/aliases.conf
+modprobe.d/blacklist.conf
+modprobe.d/i386.conf
+modules
+modules-load.d/boxes.conf
+motd
+mtab -> ../proc/mounts
+network/if-post-down.d/bridge -> ../if-pre-up.d/bridge
+network/if-pre-up.d/bridge
+network/if-up.d/dad
+network/interfaces
+nsswitch.conf
+openldap/ldap.conf
+os-release -> ../usr/lib/os-release
+pam.d/chfn -> shadow-utils
+pam.d/chpasswd -> shadow-utils
+pam.d/chsh
+pam.d/groupmems -> shadow-utils
+pam.d/newusers -> shadow-utils
+pam.d/shadow-utils
+passwd
+passwd-
+pkcs11/pkcs11.conf.example
+profile
+profile.d/00-bashrc.sh
+profile.d/20locale.sh
+profile.d/README
+profile.d/cnf.sh
+profile.d/color_prompt.sh.disabled
+profile.d/diskwatch.sh
+profile.d/keyboard.sh
+profile.d/mise.sh
+profile.d/zz-boxes.sh
+protocols
+rc.conf
+runlevels/boot/bootmisc -> /etc/init.d/bootmisc
+runlevels/boot/hostname -> /etc/init.d/hostname
+runlevels/boot/hwclock -> /etc/init.d/hwclock
+runlevels/boot/loadkmap -> /etc/init.d/loadkmap
+runlevels/boot/modules -> /etc/init.d/modules
+runlevels/boot/os-agent-state -> /etc/init.d/os-agent-state
+runlevels/boot/os-esp-check -> /etc/init.d/os-esp-check
+runlevels/boot/os-zram -> /etc/init.d/os-zram
+runlevels/boot/seedrng -> /etc/init.d/seedrng
+runlevels/boot/sysctl -> /etc/init.d/sysctl
+runlevels/default/chronyd -> /etc/init.d/chronyd
+runlevels/default/crond -> /etc/init.d/crond
+runlevels/default/dbus -> /etc/init.d/dbus
+runlevels/default/elogind -> /etc/init.d/elogind
+runlevels/default/iwd -> /etc/init.d/iwd
+runlevels/default/klogd -> /etc/init.d/klogd
+runlevels/default/local -> /etc/init.d/local
+runlevels/default/networkmanager -> /etc/init.d/networkmanager
+runlevels/default/os-netstate -> /etc/init.d/os-netstate
+runlevels/default/os-privd -> /etc/init.d/os-privd
+runlevels/default/os-try-gc -> /etc/init.d/os-try-gc
+runlevels/default/syslog -> /etc/init.d/syslog
+runlevels/shutdown/killprocs -> /etc/init.d/killprocs
+runlevels/shutdown/mount-ro -> /etc/init.d/mount-ro
+runlevels/shutdown/savecache -> /etc/init.d/savecache
+runlevels/sysinit/devfs -> /etc/init.d/devfs
+runlevels/sysinit/dmesg -> /etc/init.d/dmesg
+runlevels/sysinit/udev -> /etc/init.d/udev
+runlevels/sysinit/udev-trigger -> /etc/init.d/udev-trigger
+secfixes.d/alpine
+securetty
+services
+shells
+slsh.rc
+ssl/cert.pem -> certs/ca-certificates.crt
+ssl/certs/ca-certificates.crt
+ssl/ct_log_list.cnf
+ssl/ct_log_list.cnf.dist
+ssl/openssl.cnf
+ssl/openssl.cnf.dist
+ssl1.1/cert.pem -> /etc/ssl/cert.pem
+ssl1.1/certs -> /etc/ssl/certs
+subgid
+subuid
+sysctl.conf
+sysctl.d/50-os.conf
+sysctl.d/60-hardening.conf
+sysctl.d/README
+terminfo/a/alacritty
+terminfo/a/ansi
+terminfo/d/dumb
+terminfo/g/gnome
+terminfo/g/gnome-256color
+terminfo/k/konsole
+terminfo/k/konsole-256color
+terminfo/k/konsole-linux
+terminfo/l/linux
+terminfo/p/putty
+terminfo/p/putty-256color
+terminfo/r/rxvt
+terminfo/r/rxvt-256color
+terminfo/s/screen
+terminfo/s/screen-256color
+terminfo/s/st-0.6
+terminfo/s/st-0.7
+terminfo/s/st-0.8
+terminfo/s/st-0.8.5
+terminfo/s/st-0.9.2
+terminfo/s/st-16color
+terminfo/s/st-256color
+terminfo/s/st-direct
+terminfo/s/sun
+terminfo/t/terminator
+terminfo/t/terminology
+terminfo/t/terminology-0.6.1
+terminfo/t/terminology-1.0.0
+terminfo/t/terminology-1.8.1
+terminfo/t/tmux
+terminfo/t/tmux-256color
+terminfo/v/vt100
+terminfo/v/vt102
+terminfo/v/vt200 -> vt220
+terminfo/v/vt220
+terminfo/v/vt52
+terminfo/v/vte
+terminfo/v/vte-256color
+terminfo/x/xterm
+terminfo/x/xterm-256color
+terminfo/x/xterm-color
+terminfo/x/xterm-xfree86
+udev/rules.d/90-os-power.rules
+udev/udev.conf
+udhcpc/udhcpc.conf
+user/conf.d/dbus
+user/init.d/dbus

@@ -38,6 +38,21 @@ uncommitted states rather than guessing how to proceed. It is not a
 filesystem restore or a guarantee of the exact earlier set of package
 versions. Consult the matching `rang(1)` manual before using it.
 
+## Change the time zone
+
+The installer asks for it. Later it is two files in `/etc`, a link and a
+name; the names are the files below `/usr/share/zoneinfo`:
+
+```sh
+doas ln -sf /usr/share/zoneinfo/Europe/Rome /etc/localtime
+echo Europe/Rome | doas tee /etc/timezone
+doas git -C /etc add localtime timezone
+doas git -C /etc commit -m "time zone: Europe/Rome" localtime timezone
+```
+
+A program that already runs keeps the zone it started with: restart the
+machine to change all of them.
+
 ## Back up independently
 
 An encrypted disk protects data at rest; it does not protect you from losing
@@ -173,12 +188,22 @@ verification key through an independently established project source.
 Do not accept a checksum or a public key bundled alongside an untrusted
 image as the only basis of trust.
 
-The apk-based update interface is under development. The planned operations
-are `rang update check`, `rang update apply`, and `rang update status`.
-Check the source revision, release notes and test evidence for your installed
-version before relying on them: a successful `rang update --help` alone
-does not establish implementation. The design is not an ISO slot upgrade:
-there is no automatic rollback to an older package set. The ISO and repository signing flows are distinct; see
+An installed system is updated package by package, from the repositories in
+`/etc/apk/repositories`:
+
+```sh
+rang update check     # what is there; needs no root and changes nothing
+rang update apply     # shows the list, asks, and does it
+rang update status    # the last update, and whether one was cut off or a restart is due
+```
+
+`apply` downloads and verifies every package before it replaces the first one,
+and records what changed as one commit of the `/etc` repository. If it was
+interrupted, `rang update apply` again finishes it. This is not an ISO slot
+upgrade: nothing goes back to the older package set by itself. `rang rollback`
+does it on request, for as long as the older packages are kept on the disk
+(`rang generations` shows that). It is no replacement for a backup. Nothing updates the system by itself. The ISO and
+repository signing flows are distinct; see
 [Releasing the ISO](release.md) and [Signed package repository](apk-repository.md).
 
 ## Recover a damaged installation

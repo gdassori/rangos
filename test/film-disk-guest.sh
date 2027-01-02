@@ -1,15 +1,12 @@
 # Not run by itself: the part of the DESKTOP=1 test disk (test/mkinstalled.sh) that the film
 # of a run needs (F80, test/film_record.py). Runs in the live guest that has just installed
-# the disk, with its root at /mnt, as root; film_views (the directory of the user's views, below
-# /mnt) is set.
+# the disk, with its root at /mnt, as root.
 #
 # The desktop is the one of an installation (T08.22): its session, keys, colours and launcher
 # are not touched. What this writes is on this disk only, and the page of a run says so:
 #   - the browser is not in the image yet (D02.5): the test installs it, and tells it to ask
-#     nothing at its first start;
-#   - two views in the directory of the user's views, copied there by test/mkinstalled.sh:
-#     the system ships none yet.
-mkdir -p "$film_views" /mnt/etc/chromium
+#     nothing at its first start.
+mkdir -p /mnt/etc/chromium
 # No first-run page and no question about the default browser.
 echo 'CHROMIUM_FLAGS="$CHROMIUM_FLAGS --ozone-platform=wayland --no-first-run --no-default-browser-check"' \
 	> /mnt/etc/chromium/film.conf

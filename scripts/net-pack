@@ -1,0 +1,154 @@
+#!/bin/sh
+# Usage: scripts/net-pack <rootfs> <firmware dir> <pack dir> <image> <product id>
+# Makes the network pack of the live medium (T02.17, D02.4). build.sh runs it, in the build
+# container.
+#   <rootfs>        the image's root: its modules, and the firmware it carries itself
+#   <firmware dir>  the unpacked firmware packages (lib/firmware/) and packages, their
+#                   "name version sha256" lines
+#   <pack dir>      what goes into the pack; modules/ is there already (prune_modules)
+#   <image>         the file to write
+# Standard output: the configuration of overlay-hw/usr/libexec/os/net-pack (FILE, the name on
+# the medium; ROOT_HASH and HASH_OFFSET, for dm-verity). Messages go to standard error.
+#
+# Which firmware: what the network modules (drivers/net, net) of the root and of the pack name
+# (`modinfo -F firmware`) and recipe/firmware-net.list, without what recipe/firmware-net.except leaves out. A name
+# with a file in the root is not repeated. It stops on a name that has no file and no
+# exception, and on a line of the two lists that no longer stands for anything.
+#
+# Licences: the firmware may be passed on as long as its licence goes with it. The packages
+# do not hold the licences, so recipe/firmware-licences/ does. The pack has those of its files
+# in licences/, with FILES, which names the licence of every file, and PACKAGES; the root has
+# those of its own in /usr/share/licenses/linux-firmware, because a UKI can be passed on alone.
+# A file of no known licence stops the build.
+#
+# The image is squashfs with a dm-verity hash tree behind it. Same input, same bytes: every
+# time in it is 0, and neither the salt nor the UUID of the tree is random.
+set -eu
+LC_ALL=C; export LC_ALL
+umask 022
+
+[ $# -eq 5 ] || { echo "usage: scripts/net-pack <rootfs> <firmware dir> <pack dir> <image> <product id>" >&2; exit 2; }
+root=$1 fw=$2/lib/firmware packages=$2/packages pack=$3 image=$4 id=$5
+here=$(cd "$(dirname "$0")/.." && pwd)
+lists=$here/recipe
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+die() { echo "net-pack: $*" >&2; exit 1; }
+
+# files <dir>: the files under it, by the name the kernel asks for (the packages compress them).
+files() { [ ! -d "$1" ] || (cd "$1" && find . ! -type d | sed -e 's|^\./||' -e 's/\.zst$//' | sort -u); }
+# list <file>: its patterns, without the reasons.
+list() { sed -e 's/[[:space:]]*#.*//' -e '/^[[:space:]]*$/d' "$1"; }
+
+files "$fw" > "$tmp/files"
+files "$root/lib/firmware" > "$tmp/have"
+list "$lists/firmware-net.list" > "$tmp/extra"
+list "$lists/firmware-net.except" > "$tmp/except"
+# The same as `modinfo -F firmware`: the entries of the .modinfo section, one string each.
+find "$root/lib/modules" "$pack/modules" -name '*.ko' \( -path '*/drivers/net/*' -o -path '*/kernel/net/*' \) \
+	| sort | while IFS= read -r m; do
+	n=${m##*/}
+	tr '\000' '\n' < "$m" | sed -n "s/^firmware=/${n%.ko}	/p"
+done | sort -u > "$tmp/asked"
+[ -s "$tmp/files" ] && [ -s "$tmp/asked" ] || die "no firmware packages, or no module that names firmware"
+
+awk -v files="$tmp/files" -v have="$tmp/have" -v extra="$tmp/extra" -v except="$tmp/except" '
+	# rx(glob): the regular expression of a glob.
+	function rx(g) {
+		gsub(/[.+()]/, "[&]", g); gsub(/[*]/, ".*", g); gsub(/[?]/, ".", g)
+		return "^" g "$"
+	}
+	function load(f, a,   n, l) { while ((getline l < f) > 0) a[++n] = l; close(f); return n + 0 }
+	# excepted(name): is there an exception for it? Notes the exceptions that were of use.
+	function excepted(n,   i, hit) {
+		for (i = 1; i <= ne; i++) if (n ~ erx[i]) { eused[i] = 1; hit = 1 }
+		return hit
+	}
+	# take(glob): choose the files that match; returns how many files there are for it.
+	function take(g,   i, r, n) {
+		if (g !~ /[*?[]/) {
+			if (g in inroot) return 1
+			if (!(g in isfile)) return 0
+			if (excepted(g)) return 0
+			chosen[g] = 1
+			return 1
+		}
+		r = rx(g)
+		for (i = 1; i <= nh; i++) if (h[i] ~ r) n++
+		for (i = 1; i <= nf; i++) if (f[i] ~ r && !excepted(f[i])) { chosen[f[i]] = 1; n++ }
+		return n + 0
+	}
+	BEGIN {
+		nf = load(files, f); for (i = 1; i <= nf; i++) isfile[f[i]] = 1
+		nh = load(have, h); for (i = 1; i <= nh; i++) inroot[h[i]] = 1
+		ne = load(except, e); for (i = 1; i <= ne; i++) erx[i] = rx(e[i])
+		nx = load(extra, x)
+		FS = "\t"
+	}
+	{
+		n = take($2)
+		if (!n && !excepted($2)) {
+			print "net-pack: " $1 " asks for " $2 ": no package has it and recipe/firmware-net.except does not say why" > "/dev/stderr"
+			bad = 1
+		}
+	}
+	END {
+		for (i = 1; i <= nx; i++) if (!take(x[i])) {
+			print "net-pack: recipe/firmware-net.list: nothing matches " x[i] > "/dev/stderr"; bad = 1
+		}
+		for (i = 1; i <= ne; i++) if (!(i in eused)) {
+			print "net-pack: recipe/firmware-net.except: no driver asks for " e[i] > "/dev/stderr"; bad = 1
+		}
+		if (bad) exit 1
+		for (c in chosen) print c
+	}' "$tmp/asked" > "$tmp/chosen" || die "the firmware lists do not fit the modules and the packages"
+sort -o "$tmp/chosen" "$tmp/chosen"
+
+# Links are followed: some lead to files that are not chosen. squashfs stores the same
+# content once.
+while IFS= read -r f; do
+	src=$fw/$f; [ -e "$src" ] || src=$src.zst
+	mkdir -p "$pack/firmware/$(dirname "$f")"
+	cp -L "$src" "$pack/firmware/$(dirname "$f")/$(basename "$src")"
+done < "$tmp/chosen"
+
+# licences <list of files> <dir>: the licences of these files, and FILES. INDEX is
+# "<glob> <licence file>..." lines; the first line that matches a file counts.
+list "$lists/firmware-licences/INDEX" > "$tmp/index"
+licences() {
+	mkdir -p "$2"
+	awk -v index_file="$tmp/index" '
+		function rx(g) { gsub(/[.+()]/, "[&]", g); gsub(/[*]/, ".*", g); return "^" g "$" }
+		BEGIN { while ((getline l < index_file) > 0) { n++; split(l, w, /[ \t]+/); r[n] = rx(w[1]); sub(/^[^ \t]+[ \t]+/, "", l); t[n] = l } }
+		{
+			for (i = 1; i <= n; i++) if ($0 ~ r[i]) { print $0 "\t" t[i]; next }
+			print "net-pack: no licence known for " $0 " (recipe/firmware-licences/INDEX)" > "/dev/stderr"; bad = 1
+		}
+		END { exit bad }' "$1" > "$2/FILES" || die "firmware without a licence"
+	for l in README $(cut -f2 "$2/FILES" | tr ' ' '\n' | sort -u); do
+		cp "$lists/firmware-licences/$l" "$2/$l" || die "no licence text $l"
+		chmod 644 "$2/$l"
+	done
+	chmod 644 "$2/FILES"
+}
+licences "$tmp/chosen" "$pack/licences"
+cp "$packages" "$pack/licences/PACKAGES"
+licences "$tmp/have" "$root/usr/share/licenses/linux-firmware"
+
+chown -R 0:0 "$pack"
+find "$pack" -type d -exec chmod 755 {} +
+find "$pack" -type f -exec chmod 644 {} +
+rm -f "$image"
+env -u SOURCE_DATE_EPOCH mksquashfs "$pack" "$image" -noappend -no-progress -quiet \
+	-comp xz -b 1M -all-time 0 -mkfs-time 0 >&2 || die "mksquashfs failed"
+size=$(stat -c %s "$image")
+[ $((size % 4096)) -eq 0 ] || die "$image: $size bytes, not a multiple of 4096"
+uuid=$(sha256sum < "$image" | sed 's/^\(.\{8\}\)\(.\{4\}\)\(.\{4\}\)\(.\{4\}\)\(.\{12\}\).*/\1-\2-\3-\4-\5/')
+hash=$(veritysetup format "$image" "$image" --data-blocks=$((size / 4096)) --hash-offset="$size" \
+	--salt=- --uuid="$uuid" | sed -n 's/^Root hash:[[:space:]]*//p')
+[ "${#hash}" -eq 64 ] || die "veritysetup gave no root hash"
+
+echo "net-pack: $(wc -l < "$tmp/chosen") firmware files, $(find "$pack/modules" -name '*.ko' | wc -l) modules, $(stat -c %s "$image") bytes" >&2
+echo "FILE=$id/net-$(printf %.16s "$hash").img"
+echo "ROOT_HASH=$hash"
+echo "HASH_OFFSET=$size"

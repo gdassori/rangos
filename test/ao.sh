@@ -499,7 +499,7 @@ waiting() { grep -qs 'waiting for it' "$d"/a.log "$d"/b.log; }
 case " $* " in
 *" update-index "*)
 	"$real" "$@"; rc=$?
-	case "${GIT_INDEX_FILE:-}" in */index.pending) exit "$rc" ;; esac
+	case "${GIT_INDEX_FILE:-}" in */index.pending.*) exit "$rc" ;; esac
 	if mkdir "$d/first" 2>/dev/null; then
 		i=0; until [ -e "$d/second" ] || waiting || [ "$i" -ge 600 ]; do i=$((i + 1)); sleep 0.1; done
 	else

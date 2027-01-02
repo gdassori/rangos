@@ -156,7 +156,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
 // --- an address, and who can read what is there ----------------------------------------------
 
 #[derive(Debug, PartialEq)]
-enum Address {
+pub(crate) enum Address {
     /// A directory of this machine, or of a stick: no server gives it to anybody.
     Path,
     Https,
@@ -165,7 +165,7 @@ enum Address {
 }
 
 /// What kind of address this is. The message of an error never has the address in it.
-fn address(url: &str) -> Result<Address, String> {
+pub(crate) fn address(url: &str) -> Result<Address, String> {
     if tokens::find(url.as_bytes()).is_some() {
         return Err(LOGIN_IN_IT.into());
     }

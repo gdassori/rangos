@@ -5,17 +5,16 @@
 # captures in the guest (test/showcase-guest.sh):
 #   - what `vw run` draws for five views, as terminal screens: typed into a tmux terminal
 #     in the guest, driven with keys, and captured with colours once the data of the view
-#     is on the screen (rows in the shape of the source, never a label). Three are example
-#     views (views/examples: services, syslog, disk), two are written for the showcase
-#     (test/fixtures/showcase: packages, processes) with the tools of the base image.
+#     is on the screen (rows in the shape of the source, never a label). Four are views
+#     of the image (views/examples: services, processes, syslog, disk), one is written for the
+#     showcase (test/fixtures/showcase: packages) with the tools of the base image.
 #     Together: a table and its selection, the filter, text + chart + table in one view,
 #     a stream and a form, the confirmation of an action with its argv;
 #   - `vw check` on a broken view, as a terminal screen;
 #   - `installer plan --disk /dev/vda --dry-run` and the help of `rang`, `ao` and
 #     `installer`, as plain text.
 # Not shown: views/examples/wifi.view (the virtual machine has no wireless device and the
-# image no `nmcli`: the view would be its empty state), views/examples/processes.view (it
-# asks `ps` for `pcpu`, which the `ps` of the base image does not have).
+# image no `nmcli`: the view would be its empty state).
 # test/showcase.py then checks every capture (expected status, not empty, the content it
 # is meant to show; a view must not be an empty frame) and writes those that pass, with
 # their index.json, to $SHOWCASE_OUT (default out/ci/showcase; the workflow copies it to
@@ -42,7 +41,7 @@ export EXTRA_DISK="$disk"
 own="$TESTDIR/fixtures/showcase"
 GUEST_FILES=""
 for view in "$examples/services.view" "$examples/syslog.view" "$examples/disk.view" \
-	"$own/packages.view" "$own/processes.view" "$examples/broken/unknown-field.view"; do
+	"$examples/processes.view" "$own/packages.view" "$examples/broken/unknown-field.view"; do
 	GUEST_FILES="$GUEST_FILES $view:/tmp/$(basename "$view")"
 done
 export GUEST_FILES

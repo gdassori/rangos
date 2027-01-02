@@ -23,12 +23,23 @@ use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_ba
 
 /// A scale of 1, in the unit of the fractional scale protocol.
 const ONE: u32 = 120;
+/// How many pictures may be with the compositor at once. A frame callback already paces the
+/// ordinary case to one at a time; the limit is only there so that a compositor that does not
+/// release old buffers cannot make the window grow without bound.
+const MAX_BUSY: usize = 6;
 /// The left button (linux/input-event-codes.h).
 const BTN_LEFT: u32 = 0x110;
 /// What a notch of a mouse wheel is in the unit of `wl_pointer.axis`. A finger goes further for
 /// the same: it moves what is on the screen, and three rows are this many times higher.
 const NOTCH: f64 = 15.0;
 const FINGER: f64 = 5.0;
+
+/// Whether the compositor has use for another picture: all submitted pictures have been shown
+/// (D07.4: a window that is not shown gets no request for the next one, and its sources rest),
+/// and it does not hold on to too many buffers.
+fn ready(frames: usize, busy: usize) -> bool {
+    frames == 0 && busy < MAX_BUSY
+}
 
 /// What came in, in its order.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -106,8 +117,12 @@ struct State {
     next: (u32, u32),
     scale: u32,
     configured: bool,
-    /// A picture was handed over and the compositor has not asked for another one.
-    waiting: bool,
+    /// The callbacks of the pictures handed over whose presentation is still waited on, each
+    /// with the number of its submission and when it was sent. Until they come, the model rests
+    /// and no new picture is requested (D07.4): a hidden window gets no callback and no request.
+    frames: Vec<(usize, Instant)>,
+    /// The number of the last picture submitted, so each callback names its own picture.
+    frame_id: usize,
     pictures: Vec<Picture>,
     keymap: Option<Result<LookupTable, String>>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -182,10 +197,10 @@ impl Window {
         self.state.scale as f32 / ONE as f32
     }
 
-    /// Whether the compositor has use for a picture now: it has shown the last one, and does
-    /// not hold on to all it was given.
+    /// Whether the compositor has use for a picture now: it has shown the last one (its callback
+    /// came), and does not hold on to too many.
     pub fn ready(&self) -> bool {
-        !self.state.waiting && self.state.pictures.iter().filter(|p| p.busy).count() < 3
+        self.state.ready()
     }
 
     /// Waits until something comes, `most` at the longest, and returns what came. `Err`: the
@@ -260,9 +275,11 @@ impl Window {
         }
         self.surface.attach(Some(&picture.buffer), 0, 0);
         self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        self.surface.frame(&qh, ());
+        self.state.frame_id += 1;
+        let id = self.state.frame_id;
+        self.surface.frame(&qh, id);
         self.surface.commit();
-        self.state.waiting = true;
+        self.state.frames.push((id, Instant::now()));
         let _ = self.conn.flush();
         Ok(())
     }
@@ -289,6 +306,18 @@ fn key_of(sym: Keysym, letter: Option<char>) -> Option<Key> {
 }
 
 impl State {
+    /// Whether the compositor has use for another picture: all the ones handed over have been
+    /// shown (D07.4: a window that is not shown gets no request for the next one, and its sources
+    /// rest), and it does not hold on to too many buffers.
+    fn ready(&self) -> bool {
+        ready(self.frames.len(), self.pictures.iter().filter(|p| p.busy).count())
+    }
+
+    /// The callback of one submission came; another picture's callback does not count for it.
+    fn frame_done(&mut self, id: usize) {
+        self.frames.retain(|(n, _)| *n != id);
+    }
+
     fn key(&mut self, code: u32, again: bool) {
         let Some(Ok(keymap)) = &self.keymap else { return };
         // Alt and a letter, or the key of the desktop and a letter, are no text and no key of a view.
@@ -302,6 +331,15 @@ impl State {
                 let key = if key == Key::Tab && shift { Key::BackTab } else { key };
                 self.came.push(In::Key { key, ctrl, shift, again });
             }
+        }
+    }
+
+    /// A scale the compositor asks for: only a new one changes how the view is laid out.
+    fn preferred_scale(&mut self, scale: u32) {
+        let scale = scale.max(1);
+        if scale != self.scale {
+            self.scale = scale;
+            self.came.push(In::Resized);
         }
     }
 
@@ -337,7 +375,7 @@ macro_rules! on {
 
 on! {
     wl_registry::WlRegistry, GlobalListContents: |_s, _on, _event, _data, _qh| {}
-    wl_callback::WlCallback, (): |state, _on, _event, _data, _qh| { state.waiting = false; }
+    wl_callback::WlCallback, usize: |state, _on, _event, id, _qh| { state.frame_done(*id); }
     wl_buffer::WlBuffer, usize: |state, _on, event, id, _qh| {
         if let wl_buffer::Event::Release = event {
             state.pictures.iter_mut().filter(|p| p.id == *id).for_each(|p| p.busy = false);
@@ -368,8 +406,7 @@ on! {
     }
     wp_fractional_scale_v1::WpFractionalScaleV1, (): |state, _on, event, _data, _qh| {
         if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
-            state.scale = scale.max(1);
-            state.came.push(In::Resized);
+            state.preferred_scale(scale);
         }
     }
     wl_seat::WlSeat, (): |state, seat, event, _data, qh| {
@@ -524,5 +561,52 @@ mod tests {
         let memory = Memory::new(4).unwrap();
         assert!(read_keymap(memory.fd.try_clone().unwrap(), 16).is_err());
         assert!(read_keymap(memory.fd.try_clone().unwrap(), 17).is_err());
+    }
+
+    #[test]
+    fn a_window_without_a_callback_rests() {
+        // A hidden window gets no frame callback; time passing does not make it advance.
+        assert!(!ready(1, 0));
+        assert!(!ready(3, 0));
+        let old = Instant::now() - Duration::from_secs(60);
+        let mut state = State { frames: vec![(1, old)], ..State::default() };
+        assert!(!state.ready());
+        state.frame_done(1);
+        assert!(state.ready());
+        // The number of pictures with the compositor stays bounded even once it has released all callbacks.
+        assert!(!ready(0, MAX_BUSY));
+        assert!(ready(0, MAX_BUSY - 1));
+    }
+
+    #[test]
+    fn an_older_callback_does_not_clear_a_later_picture() {
+        let now = Instant::now();
+        // Submission 1 is still outstanding when submission 2 is sent; 1's callback arrives last.
+        let mut state = State { frames: vec![(1, now - Duration::from_secs(2)), (2, now)], ..State::default() };
+        assert!(!state.ready());
+        state.frame_done(1);
+        assert_eq!(state.frames.iter().map(|(id, _)| *id).collect::<Vec<_>>(), [2]);
+        assert!(!state.ready(), "the newer picture is still waiting for its own callback");
+        state.frame_done(2);
+        assert!(state.ready());
+        // The other arrival order, and an id that belongs to no pending picture.
+        let mut state = State { frames: vec![(1, now), (2, now)], ..State::default() };
+        state.frame_done(3);
+        assert_eq!(state.frames.len(), 2);
+        state.frame_done(2);
+        assert!(!state.ready());
+        state.frame_done(1);
+        assert!(state.ready());
+    }
+
+    #[test]
+    fn a_scale_that_did_not_change_is_no_resize() {
+        let mut state = State { scale: ONE, ..State::default() };
+        state.preferred_scale(ONE);
+        assert_eq!(state.came, []);
+        assert_eq!(state.scale, ONE);
+        state.preferred_scale(ONE * 3 / 2);
+        assert_eq!(state.came, [In::Resized]);
+        assert_eq!(state.scale, ONE * 3 / 2);
     }
 }

@@ -20,15 +20,12 @@ i=0
 until ip -4 addr show eth0 2> /dev/null | grep -q 'inet ' || [ "$i" -ge 30 ]; do i=$((i + 1)); sleep 1; done
 echo "NET-ADDR: [$(ip -4 addr show eth0 2> /dev/null | awk '/inet / {print $2}')]"
 
-# --- the fixtures, root's ---------------------------------------------------------------------
-echo "SHIPPED-VIEWS: $(ls "/usr/share/$PRODUCT_ID/views" 2> /dev/null | grep -c '\.view$')"
-printf '%s\n' "$view_src" > /tmp/disk.view
+# --- the fixture, root's ----------------------------------------------------------------------
 doas sh -s "$PRODUCT_ID" <<'ROOTSH'
-mkdir -p "/usr/share/$1/views" "/etc/$1/commands" &&
-	install -m 644 -o root -g root /tmp/disk.view "/usr/share/$1/views/disk.view" &&
+mkdir -p "/etc/$1/commands" &&
 	echo 'boxdemo apk chromium @box "A browser"' > "/etc/$1/commands/demo.cmd"
 ROOTSH
-if [ $? = 0 ]; then ok "the fixtures are in place"; else bad "the fixtures are in place"; fi
+if [ $? = 0 ]; then ok "the fixture is in place"; else bad "the fixture is in place"; fi
 
 # --- query --json ------------------------------------------------------------------------------
 if installed htop; then bad "htop is not installed at the start"; else ok "htop is not installed at the start (apk info -e htop fails)"; fi
@@ -72,7 +69,6 @@ sys() { # <name> <argv and the rest, as JSON, up to the match class>
 	esac
 }
 runs() { echo "\"argv\":[$1],\"action\":\"run\",\"terminal\":true,\"confirm\":${2:-false}"; }
-waits() { echo "\"argv\":[\"/usr/bin/rang\",$1],\"action\":\"none\",\"confirm\":$2,\"error\":\"rang $3 does nothing in this version: nothing was run\""; }
 none='"action":"none","error":"no command is defined for this row yet"'
 sys_bad=
 sys shell "$(runs "\"$shell\",\"-l\"")"
@@ -93,8 +89,8 @@ for name in poweroff halt shutdown; do first "$name" 'power off'; done
 [ -z "$sys_bad" ] && ok "query --json: reboot, poweroff, halt and shutdown are the system's row first, and /sbin/reboot is the row after it" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
 sys keys "$(runs '"/usr/bin/rang","keys"')"
-sys update "$(waits '"update"' false update)"
-[ -z "$sys_bad" ] && ok "query --json: keys runs rang keys; update has the argv of D08.10, and says that the verb does nothing in this version" || bad "query --json: not as expected:$sys_bad"
+sys update "$(runs '"/usr/bin/rang","update","check"')"
+[ -z "$sys_bad" ] && ok "query --json: keys runs rang keys, and update runs rang update check" || bad "query --json: not as expected:$sys_bad"
 sys_bad=
 for name in lock display network; do sys "$name" "$none"; done
 [ -z "$sys_bad" ] && ok "query --json: lock, display and network, for which no verb is named, run nothing and say so" || bad "query --json: not as expected:$sys_bad"

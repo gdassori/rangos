@@ -1,8 +1,9 @@
 #!/bin/sh
 # Serial console login (D08.1). This is the test harness's only entry point (greetd, T08.1,
 # owns the real per-user login on vt1); it stays a root, no-password autologin only when the
-# kernel cmdline carries os.test=1 (closes F4 otherwise: DEFAULT_USER's password is locked
-# pre-installer, D03.4, so a normal getty prompt below never succeeds).
+# kernel cmdline carries os.test=1 (F4). Otherwise the prompt of getty below lets nobody in:
+# build.sh locks the password of every account of the medium, root's too (F152,
+# test/release_login.py). Who sits at the machine has the consoles of the screen.
 if grep -Eq '(^|[[:space:]])os[.]test=1([[:space:]]|$)' /proc/cmdline 2>/dev/null; then
 	exec /sbin/getty -n -l /usr/libexec/os/shell -L 115200 ttyS0 vt100
 fi

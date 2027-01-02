@@ -36,7 +36,9 @@ mkdir -p "$ROOT/out/test"
 cleanup() { rm -f "$img" "$passf" "$userpassf" "$patterns"; }
 trap cleanup EXIT
 cleanup
-dd if=/dev/zero of="$img" bs=1M count=0 seek=1280 2>/dev/null
+# 2560 MiB: the installer asks for 2037 (T05.12, with the firmware of this machine): 339 of
+# packages, 233 of their files, kept for `rang rollback`, and what boot-image may need in /tmp.
+dd if=/dev/zero of="$img" bs=1M count=0 seek=2560 2>/dev/null
 gen_secret() { (umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$1"); }
 gen_secret "$passf"
 gen_secret "$userpassf"

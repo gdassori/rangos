@@ -73,6 +73,7 @@ impl Fx {
             passwd: Some(d.join("etc/passwd")),
             uid: Some(FX_UID),
             agent: vec![d.join("home/.config/prod/agent"), d.join("run/os/agent.state")],
+            vault: Some(d.join("home/.passage/store")),
         }
     }
 
@@ -327,8 +328,8 @@ fn rank_shows_eight_rows_at_most() {
 #[test]
 fn rank_the_name_of_a_system_action_is_that_action_first() {
     let fx = Fx::new("actions");
-    let twins = ["session", "shell", "agent", "suspend", "reboot", "poweroff", "halt", "shutdown", "logout"];
-    fx.programs(&["rang", "any-shell", "lock", "keys", "display", "network", "update", "rebooter", "tmux", "sleep"]);
+    let twins = ["session", "shell", "agent", "suspend", "reboot", "poweroff", "halt", "shutdown", "logout", "update"];
+    fx.programs(&["rang", "any-shell", "lock", "keys", "display", "network", "rebooter", "tmux", "sleep"]);
     fx.login_shell("usr/bin/any-shell");
     fx.programs(&twins);
     for name in twins {
@@ -350,6 +351,7 @@ fn rank_the_name_of_a_system_action_is_that_action_first() {
         ("halt", "power off"),
         ("shutdown", "power off"),
         ("logout", "log out"),
+        ("update", "update"),
     ] {
         let program = line.trim().to_lowercase();
         // The program of the system and that of the user stay, right below it.
@@ -360,7 +362,7 @@ fn rank_the_name_of_a_system_action_is_that_action_first() {
     let row = out.lines().next().unwrap();
     assert!(row.starts_with("[{\"kind\":\"system\",\"name\":\"power off\",") && row.contains("\"confirm\":true,\"match\":\"exact\"") && row.contains("\"default\":0"), "{out}");
     // An action that does nothing in this version is not put before a program that does.
-    for name in ["lock", "display", "network", "update"] {
+    for name in ["lock", "display", "network"] {
         assert_eq!(first(name, 2), [(name.to_string(), Kind::Program), (name.to_string(), Kind::System)]);
     }
     // Part of a name, a longer one, one with arguments, and any other name: as they were.
@@ -504,15 +506,13 @@ fn system_rows() {
     };
     assert_eq!(argv(&index, "agent", 0), [rang.clone(), "agent".into(), "start".into()]);
     assert_eq!(action("session"), Ok(Action::Run { argv: vec![rang.clone(), "session".into()], terminal: true, confirm: false }));
+    assert_eq!(argv(&index, "update", 0), [rang.clone(), "update".into(), "check".into()]);
     // A verb that does nothing yet: the argv is known, and it is not a command to run.
-    for (line, words, confirm) in [("update", &["update"][..], false)] {
-        let argv: Vec<String> = std::iter::once(rang.clone()).chain(words.iter().map(|w| w.to_string())).collect();
-        assert_eq!(action(line), Ok(Action::NotBuilt { argv: argv.clone(), confirm }), "{line}");
-        let out = json::rows(&cli::answer(&index, line)[..1], &mut |_| None);
-        let list = argv.iter().map(|w| format!("\"{w}\"")).collect::<Vec<_>>().join(",");
-        let want = format!("[{{\"kind\":\"system\",\"name\":\"{line}\",\"argv\":[{list}],\"action\":\"none\",\"confirm\":{confirm},\"error\":\"rang {} does nothing in this version: nothing was run\",", words[0]);
-        assert!(out.starts_with(&want), "{out}");
-    }
+    let mut later = rank::rank(&index, &query::parse("update"))[0].row.clone();
+    later.target = Target::System { argv: Some(&["rang", "later"]), built: false, confirm: false };
+    let not_built = resolve::resolve(&index, &later, &query::parse("update")).unwrap();
+    assert_eq!(not_built, Action::NotBuilt { argv: vec![rang.clone(), "later".into()], confirm: false });
+    assert_eq!(not_built.why_not().as_deref(), Some("rang later does nothing in this version: nothing was run"));
     // The three power rows run their verb and ask first, and no other row does.
     for (line, word) in [("suspend", "suspend"), ("reboot", "reboot"), ("power off", "off")] {
         assert_eq!(action(line), Ok(Action::Run { argv: vec![rang.clone(), "power".into(), word.into()], terminal: true, confirm: true }), "{line}");
@@ -613,6 +613,47 @@ fn a_path_being_typed() {
     assert!(names(&index, "/no/such/dir/x").is_empty());
 }
 
+/// The entries of the vault are rows by their names alone. What Enter runs has the name and nothing
+/// else, no history and no pin brings them up, and choosing one is not written down.
+#[test]
+fn the_entries_of_the_vault() {
+    let fx = Fx::new("vault");
+    fx.programs(&["rang", "bank"]);
+    for name in ["bank/card", "bank/my key", "wifi/caf\u{e9}", ".git/x", "-x", "bank/.hidden", "bad\u{1b}name"] {
+        fx.file(&format!("home/.passage/store/{name}.age"), "sealed");
+    }
+    fx.file("home/.passage/store/notes.txt", "x");
+    fx.file("home/outside/o.age", "x");
+    std::os::unix::fs::symlink(fx.dir.join("home/outside"), fx.dir.join("home/.passage/store/link")).unwrap();
+    std::os::unix::fs::symlink(fx.dir.join("home/outside/o.age"), fx.dir.join("home/.passage/store/one.age")).unwrap();
+    let rang = fx.path("usr/bin/rang");
+    let history = History::parse(&format!("{}\tvault\tbank/card\tcard\n", NOW - 60));
+    for (graphical, does) in [(true, &["copy"][..]), (false, &["show", "--briefly"])] {
+        let mut index = Index::build(&fx.sources(graphical));
+        index.apply(&history, &Settings::parse("pin = vault bank/card\n"), NOW);
+        let mut names: Vec<_> = index.rows.iter().filter(|r| r.kind == Kind::Vault).map(|r| r.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, ["bank/card", "bank/my key", "wifi/caf\u{e9}"]);
+        assert!(!rank::rank(&index, &query::parse("")).iter().any(|h| h.row.kind == Kind::Vault));
+        for (line, name) in [("card", "bank/card"), ("bank/my key", "bank/my key"), ("caf\u{e9}", "wifi/caf\u{e9}")] {
+            let q = query::parse(line);
+            let hit = &rank::rank(&index, &q)[0];
+            assert_eq!((hit.row.kind, hit.row.name.as_str()), (Kind::Vault, name), "{line}");
+            let argv: Vec<String> = [&rang, "vault"].into_iter().chain(does.iter().copied()).chain([name]).map(String::from).collect();
+            assert_eq!(resolve::resolve(&index, &hit.row, &q), Ok(Action::Run { argv, terminal: !graphical, confirm: false }));
+        }
+        // A program comes first, and no entry is found by what every row of them says.
+        assert_eq!(rank::rank(&index, &query::parse("bank"))[0].row.kind, Kind::Program);
+        assert!(!rank::rank(&index, &query::parse("secret")).iter().any(|h| h.row.kind == Kind::Vault));
+    }
+    let setup = fx.setup();
+    let of = |kind: Kind| crate::state::Request { argv: vec![], kind: kind.as_str(), key: "bank/card".into(), line: "card".into(), then: None };
+    crate::session::record(&setup, &of(Kind::Vault));
+    assert!(!setup.history.as_ref().unwrap().exists());
+    crate::session::record(&setup, &of(Kind::Program));
+    assert!(setup.history.as_ref().unwrap().exists());
+}
+
 /// A system with programs and nothing else (an installed disk today: no applications
 /// directory, no views, no commands database, no package index, no history, no settings):
 /// the rows are the programs and the system actions, and a query is not an error.
@@ -634,6 +675,7 @@ fn sources_that_are_not_there_are_empty_not_errors() {
         passwd: Some(gone.join("passwd")),
         uid: Some(FX_UID),
         agent: vec![],
+        vault: None,
     };
     let setup = Setup { sources, settings: Some(gone.join("settings")), history: Some(gone.join("history.tsv")), now: NOW };
     let index = setup.index();

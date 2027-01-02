@@ -58,21 +58,23 @@ html.navy {
   background: var(--rang-card);
   margin: 0.5rem 0 2.4rem;
 }
-.rang-hero .rang-fin {
+/* The raft lies in the upper right corner, beside the text and never under it. */
+.rang-hero .rang-raft {
   position: absolute;
-  inset: 0;
-  width: 100%;
+  top: 0;
+  right: 0;
+  width: 30%;
   height: 100%;
   max-width: none;
-  object-fit: cover;
-  opacity: 0.55;
+  object-fit: contain;
+  object-position: right top;
   z-index: -1;
   pointer-events: none;
 }
-.rang-fin--dark, .rang-fin--light { display: none; }
-html.light .rang-fin--light, html.navy .rang-fin--dark { display: block; }
+.rang-raft--dark, .rang-raft--light { display: none; }
+html.light .rang-raft--light, html.navy .rang-raft--dark { display: block; }
 .rang-hero .rang-hero-copy {
-  max-width: 56ch;
+  max-width: min(56ch, 64%);
   padding: 0.2em 0.55em;
 }
 .content main .rang-hero h2 {
@@ -142,16 +144,18 @@ html.light .rang-fin--light, html.navy .rang-fin--dark { display: block; }
 .rang-stack li span { color: var(--rang-muted); }
 @media (max-width: 600px) {
   .rang-stack li { grid-template-columns: 1fr; gap: 0.3rem; }
-  .rang-hero .rang-hero-copy { padding: 0; }
-  .rang-hero .rang-fin { opacity: 0.2; }
+  /* No room beside the text: the raft gets a band of its own above it. */
+  .content main .rang-hero { padding-top: 9.5rem; }
+  .rang-hero .rang-hero-copy { max-width: none; padding: 0; }
+  .rang-hero .rang-raft { width: auto; height: 8.5rem; }
 }
 @media print {
-  .rang-hero .rang-fin { display: none !important; }
+  .rang-hero .rang-raft { display: none !important; }
   .rang-grid, .rang-stack { display: block; }
   .rang-card, .rang-stack li { break-inside: avoid; margin-bottom: 0.8em; }
   .rang-button--primary { color: inherit !important; background: transparent !important; }
 }
 @media (forced-colors: active) {
-  .rang-fin { display: none !important; }
+  .rang-raft { display: none !important; }
   .rang-card, .rang-stack li, .rang-hero, .rang-button { border-color: CanvasText; }
 }

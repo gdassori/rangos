@@ -12,7 +12,7 @@
 # whose data does not come within $WAIT seconds is a failed step and leaves no picture.
 # On the console: SMOKE-STEP terminal ok|fail <uptime> for the size of the window, then one
 # line per view, SMOKE-STEP view-<name> ok|fail <uptime>.
-VIEWS=/usr/local/share/smoke-views
+VIEWS=$(dirname /usr/share/*/views/disk.view) # the views of the product
 T="tmux -u -L smoke -f /dev/null"
 PANE=views
 # The font of the window, by name (the disk's `font-dejavu`; it has the box-drawing
@@ -100,7 +100,7 @@ shot_view services 04-vw-services.png services.view \
 	'keys:j j' \
 	'wait:awk /^│   name +state/ { h = NR } h && NR == h + 3 && /^│ █ / { ok = 1 } END { exit !ok }'
 
-# Text, a chart of at least eight values, one a second, a table, buttons.
+# Text, a chart of at least eight values, one every two seconds, a table, buttons.
 shot_view processes 05-vw-processes.png processes.view \
 	'wait:5 ^│ (█|>| ) [0-9]+ +[^ ]+ +[0-9][0-9.]*[kmg]? +[^ ]' \
 	'wait:1 last ([89]|[1-9][0-9]) values '

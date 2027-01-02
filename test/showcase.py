@@ -7,7 +7,7 @@ Writes one file per capture to <out_dir> (the bytes the guest produced: plain te
 command's output, text with escape sequences for a terminal screen) and <out_dir>/index.json,
 which lists them in display order: {"format": 2, "product", "vw_mode", "captures": [{"id",
 "title", "note", "command", "keys", "kind" ("screen" or "text"), "shows", "file",
-"exit_status"}]} (site/lib.py describes the fields). site/build.py renders them.
+"exit_status"}]} (site/lib.py describes the fields). site/pages renders them.
 
 Every capture is checked before it is recorded: present, expected status, not empty, and
 holding what its title says it shows. A view drawn by `vw run` must show the data of its
@@ -106,12 +106,12 @@ def processes(lines):
         ("the line of text from `uname -sr`", bool(re.search(r"^  Kernel: \S+ \S+$", text, re.M))),
         ("the line of text from /proc/loadavg", bool(re.search(r"^  Load: \d+\.\d+ +\d+\.\d+ +\d+\.\d+ ", text, re.M))),
         ("the heading of the chart shows its latest value", bool(chart) and float(chart.group(1)) > 0),
-        ("the chart has at least 8 values, one a second", bool(chart) and int(chart.group(3)) >= 8),
+        ("the chart has at least 8 values, one every two seconds", bool(chart) and int(chart.group(3)) >= 8),
         ("the chart is a line on a scale with both its ends",
          len(matching(lines, r" +[0-9.]+ [KMG]iB ┤.*")) == 2 and bool(matching(lines, r" +(│|[0-9.]+ [KMG]iB ┤).*─{8,}.*"))),
-        rows_check(lines, PROCESS_ROW, 5, "`ps -o pid,user,vsz,comm`"),
-        ("the first process is the selected row", bool(under(lines, r"  pid +user +vsz +command")[:1])
-         and under(lines, r"  pid +user +vsz +command")[0].startswith("█ ")),
+        rows_check(lines, PROCESS_ROW, 5, "`ps -e -o pid,user,rss,comm`"),
+        ("the first process is the selected row", bool(under(lines, r"  pid +user +memory +command")[:1])
+         and under(lines, r"  pid +user +memory +command")[0].startswith("█ ")),
     ]
 
 
@@ -164,9 +164,9 @@ def specs(disk_bytes):
                  "counts them against all the rows."},
         {"id": "vw-processes", "title": "vw: text, a chart, a table and buttons in one view",
          "command": "vw run processes.view", "keys": [], "shows": "data", "checks": processes,
-         "note": "Two lines of text (uname -sr, /proc/loadavg), a chart that gains one value a second "
-                 "(the memory available, flat on an idle machine), the processes, two buttons (a view "
-                 "written for the showcase, with the tools of the base image). No key was pressed."},
+         "note": f"{examples}/processes.view: two lines of text (uname -sr, /proc/loadavg), a chart that gains one value every two seconds "
+                 "(the memory available, flat on an idle machine), the processes, two buttons. "
+                 "No key was pressed."},
         {"id": "vw-form", "title": "vw: a stream and a form", "command": "vw run syslog.view",
          "keys": ["Tab", "sent from the form of this view", "Enter", "typed, not sent"],
          "shows": "data", "checks": form,
