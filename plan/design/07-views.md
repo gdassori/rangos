@@ -427,16 +427,21 @@ already use for their own `/data/*` paths:
   or puts it back; a source begins or stops having rows. Rows that only change in number move no tile. While the
   pointer or a key is in use, what data alone would move waits. While a question is open everything stands still.
 - **How they move.** From where they are to where they belong, all at once, without a jump when the next change comes
-  before the end. The numbers are in the drawing (`motion.md` of T07.10, taken in here with the build) and follow
-  `motion_ms` of `rang theme --json`: with motion off a tile is at its place at once. A button that has not arrived
+  before the end. First what left the view fades, then the others go, each a little after the one before it,
+  then what is new appears. The numbers are in `plan/notes/vw-motion.md`, the drawing that moves in
+  `vw-motion.html` next to it; all are multiples of `motion_ms` of `rang theme --json`: with motion off a tile is at its place at once. A button that has not arrived
   cannot be pressed.
 - **Live file.** An open view looks at its file four times a second. A new text that passes `check` takes the place of
   the old one; what is the same widget keeps its rows, selection, filter, scroll and values. One that does
-  not pass changes nothing, and the line at the bottom says why. While a question is open or an action runs it waits.
+  not pass changes nothing, and the line at the bottom says why. While a question is open, an action runs, something is typed or a
+  key or click was less than a second ago, it waits.
 - **A new command needs a yes.** Opening a view is the consent to what its file says. A program that may write the file
   but not run commands (an agent in its sandbox) would otherwise run them through an open view. So a text whose
   commands are not all in the one that was accepted, sources and actions, with their `confirm` and `root`, is shown
-  as a question that lists the new ones; until the yes the old view stays. Changes of order, title and labels need none.
+  as a question that lists the new ones; until the yes the old view stays. Yes counts when all of them have been on the screen, and no key counts in the
+  first second: the question comes by itself. What a button or a field of a form is called belongs to the
+  command: a known `rm` under a new label is asked about. Changes of order, title, and the labels of what only shows need none. After a no the same commands are not asked about again until the view is
+  opened anew, and an imported view (D07.11) stays one while it is open.
 - Rejected: places or sizes in the file (agents get them wrong, and they fit one window only); the
   compositor moving real windows (sway has no motion, and a view is one window); inotify (one more way to fail for a
   file that is looked at four times a second).

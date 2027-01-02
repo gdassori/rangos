@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use view_core::model::{Event, Grid, Key, Modal, Model, Reading, State};
 use view_core::ui::{bar_ends, hints, over_time, range, share, state, unit, Scale, Tone, HELP};
-use view_core::{runtime, sanitize, Kind};
+use view_core::{sanitize, Kind};
 
 /// The smallest window that shows a view: a confirmation fits, with two lines of its command.
 pub const LEAST: (f32, f32) = (250.0, 240.0);
@@ -826,14 +826,13 @@ impl Ui {
         }
         match &mut m.modal {
             Modal::None => {}
-            Modal::Confirm { widget, label, argv, yes, read } => {
-                let root = m.view.widgets[*widget].action.as_ref().is_some_and(|a| a.root);
+            Modal::Confirm { ask, label, yes, read } => {
                 // Heights: the question; around the command; the buttons and what is over them.
                 const ASK: f32 = 30.0;
                 const FRAME: f32 = 20.0;
                 let w = window.width().min(680.0) - 16.0;
                 let cols = (w - 40.0 - 28.0).floor();
-                let mut job = LayoutJob::simple(sanitize::line(&runtime::display(argv)), mono(14.0), t.foreground, cols);
+                let mut job = LayoutJob::simple(ask.text(), mono(14.0), t.foreground, cols);
                 job.sections[0].format.line_height = Some(20.0);
                 // As it is: at any character, and no blank at the end of a line is dropped.
                 job.wrap.break_anywhere = true;
@@ -861,8 +860,7 @@ impl Ui {
                 read.complete = read.complete || read.shown >= lines;
                 let (top, complete, more) = (read.top, read.complete, lines > page);
 
-                let ask = if root { "Run this command as root?" } else { "Run this command?" };
-                pen.put(inner.min + vec2(0.0, 12.0), ask, text(), t.foreground, inner.width());
+                pen.put(inner.min + vec2(0.0, 12.0), ask.question(&m.view), text(), t.foreground, inner.width());
                 let frame = Rect::from_min_size(inner.min + vec2(0.0, ASK), vec2(inner.width(), page as f32 * high + FRAME));
                 pen.p.rect(frame, 7.0, t.background, Stroke::new(1.0, t.box_line), StrokeKind::Inside);
                 for (n, row) in command.rows.iter().skip(top).take(page).enumerate() {
@@ -887,11 +885,11 @@ impl Ui {
                 pen.button(self.no, "No", !*yes, over(self.no), true);
                 pen.button(self.yes, "Yes", *yes, over(self.yes), complete);
                 let keys = match (complete, more) {
-                    (false, _) => "j/k read to the end  n/Esc cancel",
-                    (true, true) => "y run  n/Esc cancel  j/k scroll",
-                    (true, false) => "y run  n/Esc cancel",
+                    (false, _) => "j/k read to the end  n/Esc cancel".to_string(),
+                    (true, true) => format!("y {}  n/Esc cancel  j/k scroll", ask.yes()),
+                    (true, false) => format!("y {}  n/Esc cancel", ask.yes()),
                 };
-                pen.keys(inner.min.x, self.no.min.x - 12.0, self.no.center().y, Align::Min, keys);
+                pen.keys(inner.min.x, self.no.min.x - 12.0, self.no.center().y, Align::Min, &keys);
             }
             Modal::Help => {
                 let size = vec2(620.0, 48.0 + 24.0 + HELP.len() as f32 * 26.0);

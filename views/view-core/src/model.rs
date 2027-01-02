@@ -15,6 +15,8 @@ pub const LOG_LINES: usize = 2000;
 pub const CHART_VALUES: usize = 60;
 /// How long the result of an action stays in the status bar.
 pub const STATUS_TIME: Duration = Duration::from_secs(10);
+/// How long a question that came by itself takes no key.
+pub const SETTLE: Duration = Duration::from_secs(1);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(60);
 const ACTION_OUTPUT: usize = 64 << 10;
 const SOURCE_STDOUT: usize = 1 << 20;
@@ -231,14 +233,52 @@ impl Reading {
     }
 }
 
+/// What a confirmation is about.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Ask {
+    /// Before an action runs: its exact argv.
+    Action { widget: usize, argv: Vec<String> },
+    /// Before a changed file takes the place of the one that was opened: the commands it has that
+    /// were not in that one, as the file says them (D07.12, `live`).
+    File(Vec<String>),
+}
+
+impl Ask {
+    /// The line over the text.
+    pub fn question(&self, view: &View) -> &'static str {
+        match self {
+            Ask::Action { widget, .. } if view.widgets[*widget].action.as_ref().is_some_and(|a| a.root) => {
+                "Run this command as root?"
+            }
+            Ask::Action { .. } => "Run this command?",
+            Ask::File(_) => "Take the new commands of this file?",
+        }
+    }
+
+    /// What is asked about, fit to be shown: a line for an action, one for each command of a file.
+    pub fn text(&self) -> String {
+        match self {
+            Ask::Action { argv, .. } => sanitize::line(&runtime::display(argv)),
+            Ask::File(new) => new.iter().map(|c| sanitize::line(c)).collect::<Vec<_>>().join("\n"),
+        }
+    }
+
+    /// What `y` does, for the line of keys.
+    pub fn yes(&self) -> &'static str {
+        match self {
+            Ask::Action { .. } => "run",
+            Ask::File(_) => "take them",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Modal {
     None,
-    /// Ask before running: the exact argv, focus on "No" until the user moves it.
+    /// Ask before running: focus on "No" until the user moves it.
     Confirm {
-        widget: usize,
+        ask: Ask,
         label: String,
-        argv: Vec<String>,
         yes: bool,
         read: Reading,
     },
@@ -305,8 +345,17 @@ pub struct Model {
     pub origin: String,
     /// The socket of the broker.
     pub broker: PathBuf,
+    /// What the person said to `Ask::File`; `live` takes it.
+    pub(crate) answer: Option<bool>,
+    /// When `Ask::File` was put on the screen: it comes by itself, so what was typed for something
+    /// else is no answer to it.
+    asked: Option<Instant>,
+    /// The last key, click or turn of the wheel.
+    touched: Option<Instant>,
     busy: bool,
     pending_slider: Option<usize>,
+    /// Views that this one took the place of, whose commands are being ended.
+    leaving: Vec<std::thread::JoinHandle<()>>,
     tx: SyncSender<Msg>,
     rx: Receiver<Msg>,
     procs: exec::Procs,
@@ -391,8 +440,12 @@ impl Model {
             confirm_all: false,
             origin: String::new(),
             broker: broker::SOCKET.into(),
+            answer: None,
+            asked: None,
+            touched: None,
             busy: false,
             pending_slider: None,
+            leaving: vec![],
             tx,
             rx,
             procs: exec::Procs::new(),
@@ -506,7 +559,7 @@ impl Model {
             Ok(argv) if action.confirm || self.confirm_all => {
                 let read = Reading::default();
                 self.modal_gen += 1;
-                self.modal = Modal::Confirm { widget: w, label: self.label(w), argv, yes: false, read };
+                self.modal = Modal::Confirm { ask: Ask::Action { widget: w, argv }, label: self.label(w), yes: false, read };
             }
             Ok(argv) => self.run_action(w, argv),
         }
@@ -800,6 +853,7 @@ impl Model {
     }
 
     pub fn handle(&mut self, ev: Event, now: Instant) {
+        self.touched = Some(now);
         if self.obscured {
             // What a key would answer or press is not visible. Quitting stays possible:
             // Ctrl-c anywhere, q and Esc where they mean quit (no modal, no text entry).
@@ -857,7 +911,9 @@ impl Model {
         // A modal takes every key.
         match self.modal.clone() {
             Modal::None => {}
-            Modal::Confirm { widget, argv, yes, label, mut read } => {
+            Modal::Confirm { ask: Ask::File(_), .. }
+                if self.asked.is_some_and(|t| now.saturating_duration_since(t) < SETTLE) => return,
+            Modal::Confirm { ask, yes, label, mut read } => {
                 let page = read.page.max(1) as isize;
                 let run = match key {
                     Char('y' | 'Y') if !ctrl => Some(true),
@@ -865,7 +921,7 @@ impl Model {
                     Esc => Some(false),
                     Enter => Some(yes),
                     Tab | BackTab | Left | Right | Char('h' | 'l') => {
-                        self.modal = Modal::Confirm { widget, label, argv, yes: !yes, read };
+                        self.modal = Modal::Confirm { ask, label, yes: !yes, read };
                         return;
                     }
                     // A command longer than the modal is read by scrolling.
@@ -876,7 +932,7 @@ impl Model {
                             PageUp => -page,
                             _ => page,
                         });
-                        self.modal = Modal::Confirm { widget, label, argv, yes, read };
+                        self.modal = Modal::Confirm { ask, label, yes, read };
                         return;
                     }
                     _ => return,
@@ -886,9 +942,10 @@ impl Model {
                     return;
                 }
                 self.modal = Modal::None;
-                match run {
-                    Some(true) => self.run_action(widget, argv),
-                    _ => self.set_status(widget, "not run: cancelled".into(), false),
+                match (ask, run) {
+                    (Ask::Action { widget, argv }, Some(true)) => self.run_action(widget, argv),
+                    (Ask::Action { widget, .. }, _) => self.set_status(widget, "not run: cancelled".into(), false),
+                    (Ask::File(_), run) => self.answer = Some(run == Some(true)),
                 }
                 return;
             }
@@ -1072,6 +1129,71 @@ impl Model {
         })
     }
 
+    /// Nobody has pressed, clicked or turned anything for that long: what moves by itself may move.
+    pub fn untouched(&self, now: Instant, long: Duration) -> bool {
+        self.touched.is_none_or(|t| now.saturating_duration_since(t) >= long)
+    }
+
+    /// Put the question on the screen that `live` needs an answer to.
+    pub(crate) fn ask_file(&mut self, new: Vec<String>, label: String, now: Instant) {
+        self.modal_gen += 1;
+        (self.asked, self.answer) = (Some(now), None);
+        self.modal = Modal::Confirm { ask: Ask::File(new), label, yes: false, read: Reading::default() };
+    }
+
+    /// Something about the view as a whole, in the line of results.
+    pub(crate) fn say(&mut self, label: &str, text: String, now: Instant) {
+        self.status = Some(StatusLine { label: label.into(), text: sanitize::line(&text), at: now, running: false, ran: false });
+    }
+
+    /// Another version of the same view takes the place of this one (D07.12). What is the same
+    /// widget keeps what it shows and where the person was in it; every source runs again at once. Not
+    /// while an action runs or something is asked.
+    pub(crate) fn replace(&mut self, mut new: Model, now: Instant) {
+        debug_assert!(!self.busy && self.modal == Modal::None);
+        let same = |a: &Widget, b: &Widget| {
+            let name = |w: &Widget| w.id.clone().or_else(|| w.label.clone());
+            a.kind == b.kind && name(a) == name(b) && a.range == b.range && a.form == b.form
+        };
+        let mut free: Vec<usize> = (0..self.w.len()).collect();
+        let mut focus = None;
+        for (i, wd) in new.view.widgets.iter().enumerate() {
+            let Some(at) = free.iter().position(|&o| same(&self.view.widgets[o], wd)) else { continue };
+            let o = free.remove(at);
+            if self.focus == Some(o) {
+                focus = Some(i);
+            }
+            // Rows of another command, or with other columns, are not those of this one.
+            let was = &self.view.widgets[o].source;
+            let kept = match (was, &wd.source) {
+                (Some(a), Some(b)) => a.cmd.same(&b.cmd) && a.stages == b.stages,
+                (None, None) => true,
+                _ => false,
+            };
+            if !kept {
+                continue;
+            }
+            new.w[i].state = std::mem::replace(&mut self.w[o].state, State::None);
+            if let (Some(n), Some(o)) = (&mut new.w[i].src, &mut self.w[o].src) {
+                (n.loaded, n.last_ok, n.stale, n.note) = (o.loaded, o.last_ok, o.stale.take(), o.note.take());
+            }
+        }
+        new.focus = focus.or(new.focus);
+        // An imported view stays one while it is open, whatever its file says now (D07.11).
+        new.confirm_all |= self.confirm_all;
+        (new.obscured, new.modal_gen, new.touched) = (self.obscured, self.modal_gen, self.touched);
+        (new.status, new.output) = (self.status.take(), self.output.take());
+        new.broker = std::mem::take(&mut self.broker);
+        new.leaving = std::mem::take(&mut self.leaving);
+        new.leaving.retain(|t| !t.is_finished());
+        let started = self.started;
+        let mut old = std::mem::replace(self, new);
+        self.leaving.push(std::thread::spawn(move || old.end_commands()));
+        if started {
+            self.start(now);
+        }
+    }
+
     /// An action is running.
     pub fn busy(&self) -> bool {
         self.busy
@@ -1085,6 +1207,13 @@ impl Model {
     /// Stop every command that is still running (the view exits): SIGTERM, then SIGKILL
     /// after 2 s (D07.2). Returns when they are gone.
     pub fn stop(&mut self) {
+        self.end_commands();
+        for t in self.leaving.drain(..) {
+            let _ = t.join();
+        }
+    }
+
+    fn end_commands(&mut self) {
         self.stopping = true;
         let procs = self.procs.clone();
         let t = std::thread::spawn(move || procs.kill_all());
