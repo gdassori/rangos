@@ -6,7 +6,8 @@ has one:
 
   reviewed/*.cat          written for this project.
   the commands database   the descriptions of commands/generated/ in the source tree. They
-                          are tldr-pages text, under the terms given below.
+                          are tldr-pages text or, where that has none, text of the mise
+                          registry, each under the terms given below.
                           Changes made here, on top of those listed below: a description
                           is cut to at most 12 words and 80 characters, and a final full
                           stop is dropped.
