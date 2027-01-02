@@ -9,6 +9,12 @@ ROOT=$(dirname "$TESTDIR")
 cd "$ROOT" || exit 1
 [ $# -eq 0 ] || { echo "usage: $0" >&2; exit 2; }
 mkdir -p out/test
+rustc --edition 2021 --test "$TESTDIR/launcher_surface.rs" -o out/test/launcher_surface_tests || {
+	echo "FAIL - the unit tests of the Rust acceptance harness compile" >&2
+	exit 1
+}
+./out/test/launcher_surface_tests || exit 1
+echo "ok   - ran the unit tests of test/launcher_surface.rs"
 rustc --edition 2021 -O "$TESTDIR/launcher_surface.rs" -o out/test/launcher_surface || {
 	echo "FAIL - the Rust acceptance harness compiles" >&2
 	exit 1
