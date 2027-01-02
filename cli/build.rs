@@ -20,6 +20,11 @@ fn main() {
     assert!(valid, "{}: no usable PRODUCT_ID= line", recipe.display());
     println!("cargo:rustc-env=RANG_PRODUCT_ID={id}");
 
+    // `RANG_PRODUCT_VERSION`: what `rang --version` says (F146). build.sh checks its form.
+    let version = text.lines().find_map(|l| l.trim().strip_prefix("PRODUCT_VERSION=")).map(str::trim).unwrap_or_default();
+    assert!(!version.is_empty(), "{}: no usable PRODUCT_VERSION= line", recipe.display());
+    println!("cargo:rustc-env=RANG_PRODUCT_VERSION={version}");
+
     // `RANG_ROOT_KEY`: the public root key of the releases (D09.3), the second line of its
     // file, for `rang usb write`. Empty as long as the project has none (docs/release.md).
     let keys = Path::new(&dir).join("../keys");

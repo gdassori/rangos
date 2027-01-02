@@ -345,10 +345,10 @@ fn word_score(e: &Entry, q: &str) -> u32 {
     }
 }
 
-/// The entries that match at least one of the words, best first. An entry whose name is
-/// one of the words comes first; then the entries that match more of the words; then the
-/// better places (name, summary, subcommands, other lines); then the shorter name (the
-/// everyday commands have the short names), then the name.
+/// The entries that match at least one query argument or token, best first. A literal
+/// command name comes first, then an exact name match on a token. The remaining
+/// tie-breakers are the number of matching tokens, their scores (name, summary,
+/// subcommands, other lines), shorter names, and name order.
 pub fn find<'a>(entries: &'a [Entry], words: &[String]) -> Vec<&'a Entry> {
     let mut query: Vec<String> = vec![];
     for t in words.iter().flat_map(|w| tokens(w)) {
@@ -356,18 +356,24 @@ pub fn find<'a>(entries: &'a [Entry], words: &[String]) -> Vec<&'a Entry> {
             query.push(t);
         }
     }
-    let mut ranked: Vec<(bool, usize, u32, &Entry)> = entries
+    let mut ranked: Vec<_> = entries
         .iter()
         .filter_map(|e| {
+            let literal_name = words.iter().any(|w| e.name.eq_ignore_ascii_case(w));
             let scores: Vec<u32> = query.iter().map(|q| word_score(e, q)).collect();
             let matched = scores.iter().filter(|s| **s > 0).count();
-            (matched > 0).then(|| (scores.contains(&32), matched, scores.iter().sum(), e))
+            (literal_name || matched > 0).then(|| {
+                let score: u32 = scores.iter().sum();
+                ((literal_name, scores.contains(&32), matched, score), e)
+            })
         })
         .collect();
-    ranked.sort_by(|a, b| {
-        (b.0, b.1, b.2).cmp(&(a.0, a.1, a.2)).then_with(|| (a.3.name.len(), &a.3.name).cmp(&(b.3.name.len(), &b.3.name)))
+    ranked.sort_by(|(rank_a, a), (rank_b, b)| {
+        rank_b
+            .cmp(rank_a)
+            .then_with(|| (a.name.len(), &a.name).cmp(&(b.name.len(), &b.name)))
     });
-    ranked.into_iter().map(|r| r.3).collect()
+    ranked.into_iter().map(|(_, entry)| entry).collect()
 }
 
 // --- what the builder reads ----------------------------------------------------------------
@@ -704,6 +710,41 @@ mod tests {
         assert_eq!(found(&e, "li"), [] as [&str; 0]);
         assert_eq!(found(&e, "nothing-like-this"), [] as [&str; 0]);
         assert_eq!(found(&e, ""), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn find_ranks_literal_names_with_punctuation_first() {
+        let e = cat("service \"Manage services\"\n\
+            rc-service \"Manage an OpenRC service\"\n\
+            mkfs \"Build a filesystem\"\n\
+            mkfs.ext4 \"Build an ext4 filesystem\"\n\
+            clang \"Compile C\"\n\
+            clang++ \"Compile C++\"\n");
+        let queries = [
+            "rc-service",
+            "RC-SERVICE",
+            "mkfs.ext4",
+            "clang++",
+            "rc service",
+        ];
+        assert_eq!(
+            queries.map(|q| found(&e, q)),
+            [
+                ["rc-service", "service"],
+                ["rc-service", "service"],
+                ["mkfs.ext4", "mkfs"],
+                ["clang++", "clang"],
+                ["service", "rc-service"],
+            ]
+        );
+    }
+
+    #[test]
+    fn find_matches_literal_names_without_alphanumeric_tokens() {
+        let e = cat("[ \"Test a condition\"\n\
+            test \"Test a condition\"\n");
+        assert_eq!(found(&e, "["), ["["]);
+        assert!(found(&e, "]").is_empty());
     }
 
     #[test]

@@ -5,7 +5,7 @@
 # image, as root (what the first console runs it as).
 #
 # One boot of out/<PRODUCT_ID>.efi with the network and two blank disks attached: the
-# target (1280 MiB) and a decoy (48 MiB of random bytes) that nothing may touch. The
+# target (1536 MiB) and a decoy (48 MiB of random bytes) that nothing may touch. The
 # scenario (the second half of this file, sent to the guest as test/vw-run.sh does):
 #   - `vw check` on the seven shipped views exits 0, and each of their commands is the
 #     installer CLI;
@@ -22,7 +22,8 @@
 #   - the decoy is byte for byte what it was (checksum before and after, in the guest and
 #     of the image file here).
 # Then the installed disk boots alone (test/installer.sh's way: qemu.py diskboot), the
-# passphrase typed at the wizard unlocks it and the account of the answers file logs in.
+# passphrase typed at the wizard unlocks it and the account of the answers file logs in; the
+# clocks there are in the time zone typed in the user step (F153).
 #
 # Secrets (F30, F40): the passphrase and the account password are random, generated into
 # mode-600 files under out/test, copied into the guest as files (GUEST_FILES) and never on
@@ -59,7 +60,7 @@ if [ -z "${INSTALLER_VIEWS_SCENARIO:-}" ]; then
 	cleanup
 
 	# The sizes are how the scenario tells the disks apart; it never assumes a device name.
-	dd if=/dev/zero of="$img" bs=1M count=0 seek=1280 2>/dev/null
+	dd if=/dev/zero of="$img" bs=1M count=0 seek=1536 2>/dev/null
 	head -c $((48 * 1024 * 1024)) /dev/urandom > "$decoy"
 
 	gen_secret() { (umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$1"); }
@@ -144,6 +145,15 @@ awk '$2=="/" {print "ROOT:", $1, $3}' /proc/mounts
 echo "HOSTNAME: $(hostname)"
 echo "ID: $(id)"
 echo "KEYBOARD: $(/usr/libexec/os/keyboard show)"
+# The time zone (F153). The hour there, by the rule itself and not by the zone's file.
+hour() { TZ=EST5EDT,M3.2.0,M11.1.0 date +%H; }
+i=0; until [ -s /run/zone-cron ] && [ -s /run/zone-screen ] || [ $i -ge 100 ]; do sleep 1; i=$((i + 1)); done
+echo "ZONE: $(cat /etc/timezone) $(readlink /etc/localtime)"
+echo "ZONE-GIT: $(cat /run/zone-git)"
+echo "ZONE-DATE: $([ "$(date +%H)" = "$(hour)" ]; echo $?) $(date '+%H:%M %Z')"
+echo "ZONE-STATUS: $([ "$(/usr/libexec/os/os-status --plain | sed -n 's/.* \([0-9]*\):[0-9]*$/\1/p')" = "$(hour)" ]; echo $?) $(/usr/libexec/os/os-status --plain)"
+echo "ZONE-CRON: $(cat /run/zone-cron)"
+echo "ZONE-SCREEN: $(cat /run/zone-screen)"
 GUEST
 )
 	set +e
@@ -160,6 +170,12 @@ GUEST
 	check "its root is /dev/mapper/${PRODUCT_ID}-root ext4" line "$out" "ROOT: /dev/mapper/${PRODUCT_ID}-root ext4"
 	check "its hostname is the one typed in the user step ($TESTHOST)" line "$out" "HOSTNAME: $TESTHOST"
 	check "its keyboard layout is the one chosen on the first screen" line "$out" "KEYBOARD: it"
+	check "its time zone is the one typed in the user step: /etc/localtime and /etc/timezone" line "$out" "ZONE: America/New_York /usr/share/zoneinfo/America/New_York"
+	check "both are in the /etc repository" line "$out" "ZONE-GIT: localtime timezone "
+	check "date in the session has the time of that place" has "$out" "ZONE-DATE: 0 "
+	check "so has the status line" has "$out" "ZONE-STATUS: 0 "
+	check "and cron" line "$out" "ZONE-CRON: 0"
+	check "and the first console, with the login screen or the session" has "$out" "ZONE-SCREEN: 0 "
 	if printf '%s\n' "$out" | grep -q "^ID: uid=[0-9]*($TESTUSER) .*(wheel)"; then
 		ok "$TESTUSER, the user of the answers file, is a member of wheel"
 	else
@@ -326,7 +342,7 @@ target="" decoy="" live=""
 for b in /sys/block/vd*; do
 	n=${b##*/}
 	case $(cat "$b/size") in
-		$((1280 * 2048))) target=$n ;;
+		$((1536 * 2048))) target=$n ;;
 		$((48 * 2048))) decoy=$n ;;
 		*) live="$live$n" ;;
 	esac
@@ -489,6 +505,22 @@ focus "█   Hostname:"
 text "$TESTHOST"
 key Enter
 expect "a hostname typed in the form is recorded" 10 "Recorded: user $TESTUSER, hostname $TESTHOST, password recorded"
+# The time zone (F153): the keyboard chosen on the first screen suggests one.
+expect "the time zone is UTC until one is chosen, with what the keyboard layout suggests" 10 "Time zone: UTC, none is chosen (the keyboard suggests Europe/Rome)"
+press "Use the suggested time zone"
+expect "one button takes that" 10 "Time zone: Europe/Rome"
+focus "█   City or country:"
+text "germany"
+key Enter
+expect "a country with several is refused, with their names" 10 "refused: type the city; 'germany' has 2 time zones: Europe/Berlin, Europe/Busingen"
+key C-u
+text "nowhere"
+key Enter
+expect "a place that is not known is refused" 10 "refused: no time zone 'nowhere'; type a country or a big city"
+key C-u
+text "new york"
+key Enter
+expect "a city typed in small letters is found" 10 "Time zone: America/New_York"
 show
 press "Next: agent"
 
@@ -509,6 +541,7 @@ else
 	show
 fi
 expect "nothing has started" 10 "Install: not started"
+expect "the time zone is named before the install" 10 "Time zone: America/New_York"
 press "With the desktop"
 expect "the button With the desktop is an answer, and the step shows it" 30 "Desktop: yes"
 # Until apk has answered no other button does anything.
@@ -616,8 +649,21 @@ expect "Ctrl-c leaves the wizard: exit status 130" 10 "WIZARD_RC=130"
 	cryptsetup luksOpen --key-file "$PASS" "$rootpart" itest
 	mount /dev/mapper/itest /mnt
 	[ "$(cat "/mnt/var/lib/$ID/priv/words")" = "$words" ]
-	printf '%s\n' '#!/bin/sh' '# Test scaffolding only, not part of the product: never installed by the installer.' \
-		'echo ROOT-READY > /dev/console' > /mnt/etc/local.d/report.start
+	# For the time zone (F153): what cron and the first console say the hour is, and what of it git has.
+	cat > /mnt/etc/local.d/report.start <<'REPORT'
+#!/bin/sh
+# Test scaffolding only, not part of the product: never installed by the installer.
+hour() { TZ=EST5EDT,M3.2.0,M11.1.0 date +%H; }
+if [ "${1:-}" = cron ]; then [ "$(date +%H)" = "$(hour)" ]; echo $? > /run/zone-cron; exit; fi
+HOME=/root git -C /etc ls-files localtime timezone | tr '\n' ' ' > /run/zone-git
+(
+	n=0 rc=0
+	until screen=$(tr -c ' -~' ' ' < /dev/vcs1) && printf '%s ' "$screen" | grep -q " $(hour):[0-5][0-9] "; do n=$((n + 1)); [ $n -lt 90 ] || { rc=1; break; }; sleep 1; done
+	echo "$rc" "$(printf '%s' "$screen" | tr -s ' ' | tail -c 300)" > /run/zone-screen
+) &
+echo ROOT-READY > /dev/console
+REPORT
+	echo '* * * * * /etc/local.d/report.start cron' >> /mnt/etc/crontabs/root
 	chmod +x /mnt/etc/local.d/report.start
 	umount /mnt
 	cryptsetup luksClose itest

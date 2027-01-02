@@ -396,6 +396,8 @@ by itself and the document says so.
 7. **Environment scrub** by `os-agent-run`: no `WAYLAND_DISPLAY`, `SWAYSOCK`,
    `DBUS_SESSION_BUS_ADDRESS` (D08.5), no `SSH_AUTH_SOCK` unless granted, no `ANTHROPIC_API_KEY`
    (D06.2), no cloud tokens; `PATH` fixed.
+   The one door out of a sandbox is `/run/os/priv.sock` (T08.5): whatever T06.5 confines, it has to let the agent connect to
+   that socket, by which it asks for what is done as root and for the desktop (`rang priv`, `shot`, `win`, `open`, `clip`).
 8. **Local model mode is stricter**: the offline shell (`smith`) has tools `read`, `ls`, `grep`
    and `Rang OS ... --json` only; a write or a command needs a typed confirmation per call (small models
    are easier to steer and have weaker injection resistance).
@@ -518,8 +520,10 @@ by itself and the document says so.
 - **As built (T06.2).** It wins over the text above where they differ. `cli/src/privd.rs` is the daemon,
   `privtty.rs` the question, `privcmd.rs` the client: three names of `rang`, no new crate, no dependency.
   - Built: `pkg-add`, `pkg-del`, `service start|stop|restart`, `etc-commit`, `exec`, and `forget`; `rules` and
-    `audit` only read. `pkg-upgrade`, `rollback`, `net`, `mount`, `repo-trust` and `key-use` answer "not built yet" with
-    their task. Packages and `/etc` go through `ao-priv`, so with the lock, the commit and the records of `ao`.
+    `audit` only read. `pkg-upgrade`, `rollback`, `net`, `mount`, `repo-trust` and `key-use` answer "not built yet", with
+    their task if they have one. `pkg-upgrade` has none: `rang update check` (T11.17) needs no root, so an agent can look
+    and tell, and the update is for the person to start, with the list on their own terminal (`rang update apply`). `exec --
+    rang update apply --yes` can be asked for as any command can; the question then shows the command and not the list. Packages and `/etc` go through `ao-priv`, so with the lock, the commit and the records of `ao`.
   - What stands against each attack of a program that has the uid of the account:
 
     | It could | What is done | What remains |
@@ -532,9 +536,30 @@ by itself and the document says so.
     | lie about who asks | uid and pid from the kernel, the files of the processes from `/proc`; names a program gives itself are not used | a chain can be hidden (a parent that ended, an interpreter for a script, a pid used again); it is information, nothing is decided by it |
     | wear the person down | one question at a time, 3 more wait, 20 a minute; after a no the account waits 5 s, doubled up to 10 min, a yes ends it | one bad program keeps a good one of the same account from asking; the message and `rang priv rules` name who caused it |
     | wait for the person to be away, kill, or sleep | 120 s, then no; asker or daemon gone, machine asleep, console resized: no | |
+    | end its question in the middle of the password, whose rest then goes to the window in front, its own | a question that ends by itself keeps the console from the first key on, see below (F161) | who types without looking, and begins more than 2 s after the end |
 
-  - The lock of the console never outlives the question: the question gives it back, the daemon does when the question
-    has ended in whatever way, and so does the service at its start and stop. `test/priv.sh` kills each with `kill -9`.
+  - The lock of the console never outlives the question: the question gives it back; the daemon does when the question
+    has ended without that, and so does the service at its start and stop. A living question has a lock (`flock`) on
+    `/dev/tty12`, and nobody gives the console back over its head. `test/priv.sh` kills each with `kill -9`.
+  - **A question that ends by itself (F161, 2026-12-28).** The time is up, the asker or the daemon is gone, three passwords were
+    wrong, the machine slept: before, the person was back on their window at once, and what they still typed of the
+    password went there. Now:
+    - The answer goes out at once and is a no for good; the asker and the log have it while the console still stands.
+    - If any key was pressed since the question was shown, console 12 stays, switching locked, says why it is over, and drops every
+      key. Escape leads back; Enter does not, since it is the end of a password. An `a` counts as a key: who has pressed it is
+      about to type the password.
+    - If none was, the person is back by themselves after 2 s in which the same is on the screen. A key in these 2 s counts: a program
+      chooses when it ends, and would choose the moment before the first key.
+    - An arrow, a function key or a key with Alt begins with the byte of Escape. It is no Escape, and does nothing (F168, 2027-01-01):
+      before, one pressed by mistake in the middle of the password was a no, and the rest went to the window.
+    - What bounds it: one key of the person, or no key for five times as long as a question stands (10 minutes). Both are up to the
+      keyboard alone, which no program of the account has; without a key a question that comes and goes holds the screen for its 2 s,
+      and after each the account waits twice as long, up to 10 minutes. Not for ever, because the requests behind it wait too,
+      those that a rule allows as well.
+    - The next question does not come up before the console is free, whichever daemon started the one before: the daemon asks the
+      lock, so one that was started anew waits for the question of the last one, and does not take it away.
+    - What remains: a question that is itself killed (by root, or by the kernel when there is no memory) cannot hold anything, and the
+      console goes back at once, as it has to. After 10 minutes without a key the rest of a password would go to the window.
   - Under sway with elogind (X10, R06.3), tried once by hand in a VM with an emulated screen (2026-12-27): at the switch
     elogind takes the card away from sway, the question is readable on the screen, and after the answer sway has the card
     and its picture again. No test in CI does this, and no real graphics card has been tried. `test/priv.sh` has the case of a
@@ -571,6 +596,8 @@ by itself and the document says so.
     what was answered; a line `rule` after it says whether the rule was kept, and who asked is told if not: then the
     request is asked again next time, and an approved one is done this once.
   - Serial console only, or a console under 80x24: refused, never asked elsewhere (R06.3 wanted it there; not built).
+  - `os-privd` also sees to it that the desktop has its keyboard back after a change of console (F149, D08.3): it sends a
+    uevent after each opening of an input device. That has nothing to do with a request, and no request can ask for it.
   - The managed settings of Claude Code above are not part of T06.2 as built; nothing here depends on them.
 
 ### D06.9 Privacy: what leaves the machine

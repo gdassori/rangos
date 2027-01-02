@@ -216,10 +216,7 @@ Built by T07.7 (`views/vw-gui`), after a spike whose numbers are below.
   view, which shows the view or says why not.
 - **Only in `desktop`.** The other variants neither build nor fetch it; the installer copies it from a
   medium that has it. A desktop installed from another medium opens views in foot.
-- **Not there yet.** No image has the views of `views/examples` in `/usr/share/PRODUCT_ID/views`, so
-  the launcher has rows for the account's own views only; and the example `processes` asks `ps` for a
-  column the image's does not have (F65). `test/vw-gui.sh` saves the views for the account first, and
-  shows the `processes` of `test/fixtures/showcase`. Its pictures: `plan/notes/vw-gui-*.png`.
+- `test/vw-gui.sh` shows the views of the image (D07.10). Its pictures: `plan/notes/vw-gui-*.png`.
 - Rejected: webview/browser (token cost, weight, D7); GTK/Qt (heavy); Slint (extra DSL);
   libxkbcommon for the keymap (a C library to link; `kbvm` reads the same keymaps).
 
@@ -387,6 +384,19 @@ already use for their own `/data/*` paths:
   `net` (links, routes, addresses: `ip -j`), `updates` (channel, pending; no slots, ruling 1.24), `telemetry`,
   `power` (battery), `audio` and `bluetooth` (desktop). The installer views live in the installer
   package (D11.1), not in the launcher.
+- **The first five (F65, F162)** are `views/examples`, copied to `/usr/share/PRODUCT_ID/views` of every
+  image and by the installer. Each has to have its data for the account without root, on a live medium
+  and on an installed system; what needs root goes to the broker (`root`, D07.9). For that:
+  - `processes` has no column for the use of the processor: the `ps` of busybox has none, and the one
+    of a full `ps` is the mean since the process began, not what it uses now. It has the memory (`rss`),
+    and `ps -e`, without which a full `ps` lists one terminal only.
+  - `syslog` reads `/var/log/messages` (installed) or, where there is no such file, the log in memory
+    (`logread`, live media). This choice needs the one `sh -c` of the five; nothing is put into it, and
+    the lint below has to let such a fixed line pass.
+  - `wifi` says whether there is a card, and names `nmtui` for a network that is new: a passphrase on
+    the command line of `nmcli` can be read by every program. Names come unescaped (`-e no`). Where
+    there is no `nmcli` (the live medium `core-vm`) the view says that the command is not found.
+  - A signal to a process of somebody else is refused by the system, and the view shows that.
 - `vw lint --policy` (CI and gallery): fails on `sh|bash -c`, `curl|wget` in actions, any literal
   `sudo|doas`, a source with `every` < 2s, a file over 80
   lines, a missing `#! vw` for views using 1.1 syntax.

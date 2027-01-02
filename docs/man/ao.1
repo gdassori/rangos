@@ -3,6 +3,8 @@
 ao \- Rang OS command
 .SH SYNOPSIS
 .B ao \fIverb\fR [\-\-json] [args...]
+.SH OPTIONS
+\fB\-\-help\fR lists the verbs, and after a verb says what it does; \fB\-\-man\fR prints this page; \fB\-\-version\fR prints the version ao was built as, with the commit where that is known.
 .SH VERBS
 .TP
 .B add
@@ -35,11 +37,11 @@ show package information (owned by T05.2).
 .B which
 say what a command that was not found is and how to get it (owned by T05.6).
 .SH PACKAGE SHORTHAND
-A bare word that matches no verb and is not a flag is a package name for \fBao add\fR: \(lqao htop\(rq is short for \(lqao add htop\(rq. Only an unrecognized leading flag is a usage error.
+A bare word that matches no verb and is not a flag is a package name for \fBao add\fR: \(lqao htop\(rq is short for \(lqao add htop\(rq. Only an unrecognized leading flag is a usage error. The flags \-\-yes, \-y and \-\-json may also stand before a verb: \(lqao \-\-yes add htop\(rq is \(lqao add \-\-yes htop\(rq. After \-\-core only \fBadd\fR, \fBtry\fR and \fBrm\fR are verbs; any other word is a package name.
 .SH PACKAGES
 \fBadd\fR, \fBtry\fR and \fBrm\fR take one or more package names and the flags \-\-yes (do not ask; required where there is no terminal) and \-\-json. They print the route and the plan, ask, and then run as root: directly when called by root, otherwise through doas, which asks for the account password. \fBadd\fR and \fBrm\fR record the change as one commit in the /etc git repository (\(lqadd: htop\(rq, \(lqrm: htop\(rq). \fBtry\fR makes no commit: the package is removed when the session that tried it ends (that session's tries only), by the service os\-try\-gc at the next boot, or by \(lqrc\-service os\-try\-gc start\(rq (everything still being tried); \(lqao try \-\-promote htop\(rq or \(lqao htop\(rq keeps it instead. A package recorded in /etc is never removed by that cleanup, which removes nothing at all when the record cannot be read.
 .PP
-Each of those commits also holds /etc/apk/world.lock, the exact installed set, written under the same lock and put back with the change when it cannot be recorded (a file that cannot be put back is named); a package that is only being tried is never in it (see \fBrang\fR(1), APPLY). A lock file that is there and cannot be read as one stops \fBadd\fR, \fBtry\fR and \fBrm\fR with exit status 1 before anything is changed. So does, for \fBadd\fR, \fBrm\fR and \fBtry \-\-promote\fR, a last commit of /etc that holds a file no commit may hold (password hashes, keys, the machine id): the message names it and says what to do (see \fBrang\fR(1), SECRETS IN THE HISTORY).
+Each of those commits also holds /etc/apk/world.lock, the exact installed set, written under the same lock and put back with the change when it cannot be recorded (a file that cannot be put back is named); a package that is only being tried is never in it (see \fBrang\fR(1), APPLY). A lock file that is there and cannot be read as one stops \fBadd\fR, \fBtry\fR and \fBrm\fR with exit status 1 before anything is changed. So does, for \fBadd\fR, \fBrm\fR and \fBtry \-\-promote\fR, a last commit of /etc that holds a file no commit may hold (password hashes, keys, the machine id): the message names it and says what to do (see \fBrang\fR(1), SECRETS IN THE HISTORY). So do a rollback that is not finished, and an update that was cut off as long as something it changed is not recorded: the message names the command that finishes it. The packages of the last generations stay in /var/cache/apk, so that \fBrang rollback\fR brings them back without a network (see \fBrang\fR(1), ROLLBACK).
 .PP
 \(lqao add \fIproduct id\fR\-desktop\(rq installs the desktop on a system that has none: the name stands for the packages it is made of (/usr/share/\fIproduct id\fR/desktop.packages), which the route line, the plan and the commit name one by one, some 300 MiB on the disk. The next login on the first console starts it; its session files are part of every system. \(lqao rm \fIproduct id\fR\-desktop\(rq removes those of them that /etc/apk/world lists, also one that was once installed by its own name (the file does not tell the two apart; to keep one, name the others), and the next login is the text session again. \fBrm\fR refuses to remove sway, by this name or its own, while a desktop is running: log out of it, then log in on a text console (Ctrl+Alt+F2) and remove it there.
 .PP
@@ -86,3 +88,4 @@ A name that nothing above knows is one line on stderr, and exit status 1. Only o
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS
 0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.
+\fBadd\fR, \fBtry\fR and \fBrm\fR of packages also exit with 5: the change is done and recorded, but the boot image could not be made for the kernel it installed, and the machine still starts the kernel it had. When what boot\-image reported is put right, \fBrang apply\fR makes the image again.

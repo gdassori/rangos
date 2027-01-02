@@ -1,5 +1,9 @@
+# What runs on this machine, and what it takes. Without `-e` a full `ps` lists only what runs
+# in this terminal; the `ps` of busybox lists everything, and takes the option.
 view "Processes"
-chart load <- cat /proc/loadavg | sep ws | cols one,rest  every 2s
-table ps <- ps -o pid,user,pcpu,comm | skip 1 | sep ws | cols pid,user,cpu,cmd  every 2s
+text kernel "Kernel" <- uname -sr
+text load "Load" <- cat /proc/loadavg  every 2s
+chart mem "Memory available, kB" <- awk '/^MemAvailable:/ {{print $2}}' /proc/meminfo  every 2s
+table ps "Processes" <- ps -e -o pid,user,rss,comm | skip 1 | sep ws | cols pid,user,memory,command  every 2s
 button "Terminate" -> kill -- {ps.pid!}  confirm
 button "Kill" -> kill -9 -- {ps.pid!}  confirm

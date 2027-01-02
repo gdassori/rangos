@@ -107,7 +107,7 @@ view vw-filter /tmp/packages.view \
 	'wait:1 ^├─█ Packages [0-9]+/[0-9]+ rows  /lib_ '
 
 # Several widgets in one view: two lines of text, a chart of at least eight
-# values, one a second, a table.
+# values, one every two seconds, a table.
 view vw-processes /tmp/processes.view \
 	'wait:5 ^│ (█|>| ) [0-9]+ +[^ ]+ +[0-9][0-9.]*[kmg]? +[^ ]' \
 	'wait:1 last ([89]|[1-9][0-9]) values '

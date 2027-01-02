@@ -1,4 +1,4 @@
-"""T07.7, D07.4: the shipped views in windows of their own on the desktop. Run by test/vw-gui.sh in
+"""T07.7, F162, D07.4: the shipped views in windows of their own on the desktop. Run by test/vw-gui.sh in
 the QEMU container (test/qemu.py drive /image/<uki> ...); the machine, which has no GPU, and the
 login are those of test/desktop.py.
 
@@ -21,18 +21,17 @@ check_png = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check_png)
 
 VIEWS = ("disk", "processes", "services", "syslog", "wifi")
-# Of views/examples, but for `processes`: the one there asks `ps` for a column that the `ps` of the
-# image does not have (F65), so this is the one that the other pictures of the project show.
-FILES = {v: f"/work/views/examples/{v}.view" for v in VIEWS} | {"processes": "/work/test/fixtures/showcase/processes.view"}
+TEXTS_FIRST = ("processes", "wifi")  # their table is not the first card
 # Of views/vw-gui/src/draw.rs, in points; the output has a scale of 1.
 TITLE, GAP, HEAD, ROW, COLS, LINE, FOOT, WIDEST = 48, 12, 40, 27, 26, 19, 40, 1100
 
 # What the views show on a machine that has none of it, and a process to end.
-# This machine has no radio. The networks are of this list; what else is asked is written down.
+# This machine has no radio. The networks are of this list; what is done is written down.
 PREPARE = r"""cat > /usr/local/bin/nmcli <<'F'
 #!/bin/sh
 case "$*" in
-*"-f signal,ssid dev wifi") printf '82:Blue house 5G\n77:Guest\n64:printer-setup\n40:\033]0;pwn\007$(id); x\n' ;;
+"-t -e no -f in-use,signal,security,ssid dev wifi") printf '*:82:WPA2:Blue house 5G\n :77::Guest: ask inside\n :64:WPA2 WPA3:printer-setup\n :40::\033]0;pwn\007$(id); x\n' ;;
+"-g WIFI-HW radio" | "radio wifi") echo enabled ;;
 *) for a in "$@"; do echo "[$a]"; done > /tmp/nmcli-asked ;;
 esac
 F
@@ -42,7 +41,7 @@ cat > /usr/local/bin/victim <<'F'
 while :; do sleep 1; done
 F
 chmod 755 /usr/local/bin/victim
-# On this medium the log is in memory; an installed system has the file that the view reads.
+# On this medium the log is in memory; from here on it is the file of an installed system.
 # (Not the lines of `su`, one for each thing that this test asks.)
 rc-service -q syslog stop
 syslogd -O /tmp/all-messages
@@ -128,7 +127,7 @@ def shown(desc, good, picture, looked):
 
 
 def main(q, image):
-    d = desktop.Desktop(q, image, extra=["-device", "virtio-tablet-pci"])  # the mouse
+    d = desktop.Desktop(q, image, extra=["-device", "virtio-tablet-pci", *q.GUEST_CHECK])  # the mouse
     product = desktop.recipe("PRODUCT_ID")
     colours = palette("os-dark")
 
@@ -154,6 +153,7 @@ def main(q, image):
 
     def click(window, x, y):
         """The left button of the mouse, at a place of the picture of a window."""
+        window = next((w for w in d.windows() if w["id"] == window["id"]), window)
         r, i = window["rect"], window["window_rect"]
         at = {"x": (r["x"] + i["x"] + x, 1280), "y": (r["y"] + i["y"] + y, 800)}  # of the screen
         d.qmp("input-send-event", events=[{"type": "abs", "data": {"axis": k, "value": n * 32767 // of}} for k, (n, of) in at.items()])
@@ -179,11 +179,11 @@ def main(q, image):
         return int(out) if out.isdigit() else -1
 
     # The rows a view should show: at most what the picture has room for.
-    lists = {"disk": "df -P -h | tail -n +2", "services": "rc-status -s", "wifi": "nmcli -t -f signal,ssid dev wifi", "processes": "ps -o pid | tail -n +2"}
+    lists = {"disk": "df -P -h | tail -n +2", "services": "rc-status -s", "wifi": "nmcli -t -e no -f in-use,signal,security,ssid dev wifi", "processes": "ps -e -o pid | tail -n +2"}
 
     def shows(view, picture):
         """What is wrong with the picture of a view that was just opened, or nothing."""
-        at = picture.focused() if view == "processes" else TITLE  # it is not the first card there
+        at = picture.focused() if view in TEXTS_FIRST else TITLE
         wrong = picture.frame(at)
         if view == "syslog":
             n = picture.lines(at + HEAD, LINE)
@@ -221,14 +221,10 @@ def main(q, image):
     try:
         if not check("the desktop image boots", d.boot(), d.vm.text()[-1500:]):
             return 1
+        check("test/guest-check views-image ran to its end with every check passing (F162)", q.guest_check(d.vm, "views-image", d.user, 180))
         d.root(PREPARE)
         if not check("a login of the account reaches sway", d.login(), d.why()):
             return 1
-        # No image has the five views: they are saved here as the account's own.
-        saved = f"/home/{d.user}/.local/share/{product}/views"
-        for view in VIEWS:
-            with open(FILES[view], encoding="utf-8") as f:
-                d.in_session(f"mkdir -p {saved}; cat > {saved}/{view}.view <<'@@VIEW@@'\n{f.read()}\n@@VIEW@@")
         d.window(r"\.launcher$")
         d.in_session("rang launcher hide; swaymsg 'input type:keyboard repeat_delay 5000'")  # a slow machine is no held key
         size = d.root("stat -c %s /usr/bin/vw-gui")
@@ -257,7 +253,7 @@ def main(q, image):
             shown("Done-check: grim shows it: the colours of the theme at their places, and what its command prints", not wrong, picture, "\n".join(wrong))
             if not picture:
                 continue
-            first = (picture.focused() if view == "processes" else TITLE) + HEAD + COLS
+            first = (picture.focused() if view in TEXTS_FIRST else TITLE) + HEAD + COLS
             if view == "disk":
                 d.key("down")
                 p = settled("view", window, lambda p: p.selected(first) == 1)
@@ -367,6 +363,7 @@ done""", timeout=120)
         check("a vw-gui that cannot start opens the view in a window of foot", foot and running, f"{d.windows()}\n{d.root('cat /tmp/vw-gui.log')}")
         d.root("mv /tmp/DejaVuSans-Bold.ttf /usr/share/fonts/dejavu/")
         d.in_session("swaymsg '[app_id=\"^foot$\"] kill'")
+        check("test/guest-check views-session ran to its end with every check passing (F65, F162)", q.guest_check(d.vm, "views-session", d.user, 180))
 
         # The light theme: what is opened after the change has it.
         said = d.in_session("rang theme os-light && swaymsg reload")

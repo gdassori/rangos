@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify}
+# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
@@ -27,11 +27,15 @@ export TEST_IMAGE
 #   - the build tools below, all they depend on and the packages the container image came
 #     with in TOOLS_LOCK, one file for every variant. They decide bytes of the image too: the EFI stub and ukify (the UKI), rust
 #     and cargo (rang, ao, vw), cpio and xz (the initramfs), busybox (its depmod writes
-#     the module indexes, and its sed, awk and find run all through this script).
-# `./build.sh lock` writes both. The downloaded .apk files are kept in APK_CACHE, shared by
-# the variants; a file there is used only if its SHA-256 is the lock's.
-BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio dosfstools minisign mtools rust systemd-efistub tar ukify xorriso xz zstd"
+#     the module indexes, and its sed, awk and find run all through this script),
+#     squashfs-tools and cryptsetup (its veritysetup; the network pack).
+# `./build.sh lock` writes both, and WIFI_TEST_LOCK: the access point of test/wifi.sh, which no
+# image holds. The downloaded .apk files are kept in APK_CACHE, shared by the variants; a file
+# there is used only if its SHA-256 is the lock's.
+BUILD_TOOLS="abuild apk-tools-static busybox cargo cpio cryptsetup dosfstools minisign mtools rust squashfs-tools systemd-efistub tar ukify xorriso xz zstd"
 TOOLS_LOCK=recipe/tools.lock
+WIFI_TEST_PACKAGES="hostapd dnsmasq iw"
+WIFI_TEST_LOCK=test/wifi.lock
 APK_CACHE=out/.cache/apk
 
 in_alpine() { [ -f /etc/alpine-release ]; }
@@ -74,8 +78,8 @@ verify_alpine_keys() {
 # does not read yet (and LOCK_FILE, which has a default). VARIANT_KEYS are the keys a variant
 # may replace with KEY_<variant> in recipe.conf; PACKAGES_<variant> is added to PACKAGES.
 RECIPE_REQUIRED="PRODUCT_NAME PRODUCT_ID PRODUCT_VERSION CHANNEL PRODUCT_CODENAME DEFAULT_USER ALPINE_BRANCH ALPINE_MIRROR ARCH VARIANTS VARIANT KERNEL_FLAVOR HOSTNAME PACKAGES SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT CMDLINE MODULES_LIST OVERLAYS INITRD_COMPRESS"
-RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES IMAGE_SERIAL LOCK_FILE"
-VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT INITRD_COMPRESS"
+RECIPE_OPTIONAL="FIRMWARE_GROUPS BOOT_TRIES IMAGE_SERIAL LOCK_FILE NET_PACK_MODULES NET_PACK_PACKAGES NET_PACK_LOCK"
+VARIANT_KEYS="KERNEL_FLAVOR MODULES_LIST OVERLAYS LOCK_FILE SERVICES_SYSINIT SERVICES_BOOT SERVICES_DEFAULT INITRD_COMPRESS NET_PACK_MODULES NET_PACK_PACKAGES NET_PACK_LOCK"
 USER_KEYS="PACKAGES_ADD PACKAGES_DEL APPS DEBS MISE REPOS"
 # D01.8, D02.8 (docs/versions.md): the release channels. PRODUCT_VERSION is X.Y.Z, or
 # X.Y.0-beta.N, which only the beta channel may carry.
@@ -98,6 +102,23 @@ enable() {
   [ -e "$OUT/rootfs/etc/init.d/$2" ] || { echo "build.sh: warning: no service $2" >&2; return 0; }
   mkdir -p "$OUT/rootfs/etc/runlevels/$1"
   ln -sf "/etc/init.d/$2" "$OUT/rootfs/etc/runlevels/$1/$2"
+}
+
+# zone_names <zoneinfo directory>: every time zone, a line each: name, a tab, the code of its
+# country, a tab, the country; the two are empty for a name that is another one's or no country's.
+# In the order of zone.tab, which puts the main zone of nearly every country first.
+zone_names() {
+  [ -s "$1/zone.tab" ] && [ -s "$1/iso3166.tab" ] && [ -f "$1/UTC" ] || return 1
+  (cd "$1" && find . -type f -o -type l) | sed -n 's|^\./\([A-Z].*\)$|\1|p' | grep -vx Factory | LC_ALL=C sort |
+    awk -F '\t' '
+      /^#/ { next }
+      FILENAME ~ /iso3166/ { name[$1] = $2; next }
+      FILENAME ~ /zone\.tab$/ { row[++n] = $3; code[$3] = $1; next }
+      { there[$1]; other[++m] = $1 }
+      END {
+        for (i = 1; i <= n; i++) if (row[i] in there) print row[i] "\t" code[row[i]] "\t" name[code[row[i]]]
+        for (i = 1; i <= m; i++) if (!(other[i] in code)) print other[i] "\t\t"
+      }' "$1/iso3166.tab" "$1/zone.tab" -
 }
 
 # desktop_packages: what an installed system needs for the desktop (T08.22), a package per line:
@@ -468,9 +489,10 @@ write_lock() {
   echo "wrote $2 ($(wc -l < "$1") packages)"
 }
 
-# lock: write the two lock files of this variant's build (D02.6) from what the pinned
-# branch resolves to today: TOOLS_LOCK for BUILD_TOOLS, and the variant's lock for $PACKAGES
-# + the initramfs stub + the kernel. Sorted, one "name version sha256" line per package.
+# lock: write the lock files of this variant's build (D02.6) from what the pinned
+# branch resolves to today: TOOLS_LOCK for BUILD_TOOLS, WIFI_TEST_LOCK for WIFI_TEST_PACKAGES,
+# and the variant's lock for $PACKAGES + the initramfs stub + the kernel. Sorted, one
+# "name version sha256" line per package.
 # This is the only command that writes a lock file, and the only one that lets the mirror
 # decide a version: every other command installs what the lock files say or stops.
 lock() {
@@ -486,6 +508,8 @@ lock() {
   resolve apk "$ALPINE_KEYS_DIR" "$setfile" "" $BUILD_TOOLS $image_pkgs
   write_lock "$setfile" "$TOOLS_LOCK" tools.lock
   install_tools
+  resolve "$APK" "$ALPINE_KEYS_DIR" "$setfile" "" $WIFI_TEST_PACKAGES
+  write_lock "$setfile" "$WIFI_TEST_LOCK" wifi.lock
   # The image: linux-* needs the stub, so the solver sees it in a local repository.
   build_stub "$OUT/.stub"
   make_repo "$PWD/$OUT/.repo" "$STUB_APK"
@@ -493,6 +517,14 @@ lock() {
   resolve "$APK" "$PWD/$OUT/.repo/keys" "$setfile" "$PWD/$OUT/.repo" \
     $PACKAGES "$PRODUCT_ID-initramfs-stub" "linux-$KERNEL_FLAVOR"
   write_lock "$setfile" "${LOCK_FILE:-recipe.lock}" recipe.lock
+  # The packages the network pack is made from (T02.17): not installed, so a lock of their own.
+  if has_net_pack; then
+    resolve "$APK" "$ALPINE_KEYS_DIR" "$setfile" "" $NET_PACK_PACKAGES
+    # Only the firmware: a package's install script wants a shell, and none is run.
+    grep '^linux-firmware-' "$setfile" > "$setfile.fw" || die "no firmware package among $NET_PACK_PACKAGES"
+    mv "$setfile.fw" "$setfile"
+    write_lock "$setfile" "$NET_PACK_LOCK" net-pack.lock
+  fi
   rm -rf "$setfile" "$OUT/.stub" "$OUT/.repo"
 }
 
@@ -535,6 +567,12 @@ iso() {
   # xorriso makes from SOURCE_DATE_EPOCH (F136, test/usb-stick.sh).
   tree=$OUT/.isotree; rm -rf "$tree"; mkdir -p "$tree"
   mkdir -p "$tree/EFI"; cp "$esp" "$tree/EFI/esp.img"
+  # The network pack (T02.17), under the name the UKI looks for.
+  if has_net_pack; then
+    pack=$(sed -n 's/^FILE=//p' "$OUT/rootfs/etc/os/net-pack.conf")
+    [ -n "$pack" ] && mkdir -p "$tree/${pack%/*}" && cp "$OUT/net-pack.img" "$tree/$pack" \
+      || die "no network pack for the ISO"
+  fi
   # xorriso records the times of the files it is given: the epoch, not when they were made.
   find "$tree" -exec touch -h -d "@$EPOCH" {} + || die "cannot set the times of $tree"
   xorriso -as mkisofs -V "$label" -o "$OUT/$PRODUCT_ID.iso" \
@@ -650,15 +688,70 @@ os_verify() {
   echo "built out/bin/os-verify"
 }
 
-# prune_modules <rootfs> <kver>: keep only the modules matching the globs of the files
-# $MODULES_LIST names (plus their modules.dep dependencies), store them decompressed,
-# regenerate the module indexes.
-prune_modules() {
-  md=$1/lib/modules/$2; keepf=$PWD/$OUT/.mod.keep
+# guest-check: run the unit tests, then build the static musl program that some tests run in
+# their guest (guest_check of test/common.sh and of test/qemu.py). It goes to out/test, which no
+# image, package or packed artifact is made from, and `all` does not build it. As in os_verify
+# every step is checked by hand, and a failed build leaves no earlier program behind.
+guest_check() {
+  rm -f out/test/guest-check || return 1
+  install_tools || return 1
+  export CARGO_TARGET_DIR=/tmp/guest-check-target RUSTFLAGS="-C target-feature=+crt-static"
+  (cd test/guest-check && cargo test --release --locked && cargo build --release --locked) || return 1
+  mkdir -p out/test || return 1
+  if ! install -m 755 "$CARGO_TARGET_DIR/release/guest-check" out/test/guest-check; then
+    rm -f out/test/guest-check
+    return 1
+  fi
+  echo "built out/test/guest-check"
+}
+
+# rollback-check: run the unit tests, then build the static musl program that test/update.sh runs
+# in its guest (T05.12). A test's own: it goes to out/test, which no image, package or packed
+# artifact is made from, and `all` does not build it. As in os_verify every step is checked by
+# hand, and a failed build leaves no earlier program behind.
+rollback_check() {
+  rm -f out/test/rollback-check || return 1
+  install_tools || return 1
+  export CARGO_TARGET_DIR=/tmp/rollback-check-target RUSTFLAGS="-C target-feature=+crt-static"
+  (cd test/rollback-check && cargo test --release --locked && cargo build --release --locked) || return 1
+  mkdir -p out/test || return 1
+  if ! install -m 755 "$CARGO_TARGET_DIR/release/rollback-check" out/test/rollback-check; then
+    rm -f out/test/rollback-check
+    return 1
+  fi
+  echo "built out/test/rollback-check"
+}
+
+# has_net_pack: does this variant's medium carry a network pack (T02.17)?
+has_net_pack() { [ -n "${NET_PACK_PACKAGES:-}" ]; }
+
+# net_pack <rootfs>: the network pack of the medium (T02.17, D02.4): the wireless drivers
+# prune_modules left in $OUT/net-pack/modules and the firmware the drivers ask for, taken
+# from the packages of NET_PACK_LOCK, as one squashfs image, $OUT/net-pack.img. The root gets
+# the image's name and dm-verity root hash, with which overlay-hw/usr/libexec/os/net-pack
+# finds and checks it on the medium. scripts/net-pack makes the image.
+net_pack() {
+  fwd=$OUT/.net-pack.fw; rm -rf "$fwd"; mkdir -p "$fwd"
+  for p in $NET_PACK_PACKAGES; do
+    lock_entries "$NET_PACK_LOCK" | grep -q "^$p " || die "$NET_PACK_LOCK does not name $p; ./build.sh lock writes a new one"
+  done
+  for f in $(lock_files "$NET_PACK_LOCK"); do
+    tar -xzf "$f" -C "$fwd" lib/firmware || die "cannot unpack $f"
+  done
+  lock_entries "$NET_PACK_LOCK" > "$fwd/packages" || die "cannot read $NET_PACK_LOCK"
+  mkdir -p "$1/etc/os"
+  sh scripts/net-pack "$1" "$fwd" "$OUT/net-pack" "$OUT/net-pack.img" "$PRODUCT_ID" > "$1/etc/os/net-pack.conf" \
+    || die "cannot make the network pack"
+  rm -rf "$fwd"
+}
+
+# module_set <module directory> <out-file> <list file>...: the modules matching the globs of
+# the list files and their modules.dep dependencies, as sorted paths in the directory.
+module_set() {
+  msd=$1 msf=$2; shift 2
   # Globs -> awk regexes over the module name ('-' and '_' equivalent).
-  sed -e 's/[[:space:]]*#.*//' -e '/^[[:space:]]*$/d' $MODULES_LIST \
+  sed -e 's/[[:space:]]*#.*//' -e '/^[[:space:]]*$/d' "$@" \
     | tr - _ | sed -e 's/[.]/[.]/g' -e 's/[*]/.*/g' -e 's/?/./g' -e 's/^/^(/' -e 's/$/)$/' > "$OUT/.mod.pat"
-  total=$(wc -l < "$md/modules.dep")
   awk -v patf="$OUT/.mod.pat" '
     BEGIN { while ((getline l < patf) > 0) pat[++np] = l }
     { sub(/:$/, "", $1); f = $1; n = f; sub(/.*\//, "", n); sub(/[.]ko.*/, "", n); gsub(/-/, "_", n)
@@ -671,7 +764,27 @@ prune_modules() {
           for (k = 1; k <= m; k++) if (!(d[k] in keep)) { keep[d[k]] = 1; ch = 1 } }
       } while (ch)
       for (f in keep) print f
-    }' "$md/modules.dep" | sort > "$keepf"
+    }' "$msd/modules.dep" | sort > "$msf"
+  rm -f "$OUT/.mod.pat"
+}
+
+# prune_modules <rootfs> <kver>: keep only the modules matching the globs of the files
+# $MODULES_LIST names (plus their modules.dep dependencies), store them decompressed,
+# regenerate the module indexes. With a network pack, what $NET_PACK_MODULES adds to that set
+# goes to $OUT/net-pack/modules: the indexes name it too, under pack/, which in the image is a
+# link to where the pack is mounted.
+prune_modules() {
+  md=$1/lib/modules/$2; keepf=$PWD/$OUT/.mod.keep; packf=$PWD/$OUT/.mod.pack
+  module_set "$md" "$keepf" $MODULES_LIST
+  total=$(wc -l < "$md/modules.dep")
+  : > "$packf"
+  if has_net_pack; then
+    module_set "$md" "$packf.all" $MODULES_LIST $NET_PACK_MODULES
+    comm -13 "$keepf" "$packf.all" > "$packf"
+    (cd "$md" && while read -r f; do
+       mkdir -p "pack/${f%/*}" && gzip -dc "$f" > "pack/${f%.gz}" || exit 1
+     done < "$packf") || die "cannot take the modules of the network pack"
+  fi
   (cd "$md" && find kernel -type f -name '*.ko*' | sort | comm -23 - "$keepf" | xargs rm -f)
   (cd "$md" && for f in $(cat "$keepf"); do
      case $f in *.gz) gzip -dc "$f" > "${f%.gz}" && rm -f "$f" ;; esac; done)
@@ -686,8 +799,14 @@ prune_modules() {
   for f in modules.dep modules.alias modules.symbols; do
     LC_ALL=C sort "$md/$f" > "$md/$f.sorted" && mv "$md/$f.sorted" "$md/$f" || die "cannot sort $md/$f"
   done
+  if has_net_pack; then
+    rm -rf "$OUT/net-pack"; mkdir -p "$OUT/net-pack"
+    mv "$md/pack" "$OUT/net-pack/modules" && ln -s /run/net-pack/fs/modules "$md/pack" \
+      || die "cannot move the modules of the network pack"
+    echo "modules: $(wc -l < "$packf") more for the network pack ($(du -sm "$OUT/net-pack/modules" | cut -f1) MB)"
+  fi
   echo "modules: kept $(wc -l < "$keepf") of $total ($(du -sm "$md" | cut -f1) MB)"
-  rm -f "$OUT/.mod.pat" "$keepf"
+  rm -f "$keepf" "$packf" "$packf.all"
 }
 
 # build_stub <dir>: write the initramfs stub, a tiny apk package that is empty except for
@@ -752,11 +871,11 @@ rootfs() {
   mkdir -p "$OUT"
   need_epoch
   verify_alpine_keys
-  for f in $MODULES_LIST; do [ -r "$f" ] || die "no module list $f (MODULES_LIST of $VARIANT)"; done
+  for f in $MODULES_LIST ${NET_PACK_MODULES:-}; do [ -r "$f" ] || die "no module list $f (MODULES_LIST or NET_PACK_MODULES of $VARIANT)"; done
   stub=$PRODUCT_ID-initramfs-stub
   # The initramfs of an earlier build does not outlive the start of this one: if this one
   # stops, `efi` must not find it and take it for the result.
-  rm -f "$OUT/initrd.img"
+  rm -f "$OUT/initrd.img" "$OUT/net-pack.img"
 
   # The lock decides what is installed (D02.6, D09.9): its .apk files, each with the
   # lock's SHA-256 and a signature of a pinned Alpine key, and nothing else. A version the
@@ -766,8 +885,10 @@ rootfs() {
   # tools, and the signatures are checked by the tools lock's apk.
   lock_file=${LOCK_FILE:-recipe.lock}
   fetch_locked "$lock_file"
+  if has_net_pack; then fetch_locked "$NET_PACK_LOCK"; fi
   install_tools
   verify_signatures "$lock_file"
+  if has_net_pack; then verify_signatures "$NET_PACK_LOCK"; fi
 
   # A local repository of the lock's files and the stub: the only one apk sees, with the
   # network off, so the solver can pick nothing the lock does not name.
@@ -845,6 +966,7 @@ rootfs() {
   done < "$OUT/.overlay.list"
   done
   rm -f "$OUT/.overlay.list"
+  if has_net_pack; then net_pack "$OUT/rootfs"; fi
   # What the installed system has in common with the hardware variants (T11.21): the installer
   # copies it to the disk from here, whichever variant it runs on. Any other file of
   # overlay-hw/ is for the medium only.
@@ -870,8 +992,8 @@ rootfs() {
   # DEFAULT_USER account (D03.4, T08.8): uid 1000, shell /bin/sh, home /home/$DEFAULT_USER,
   # groups wheel/audio/video/render/netdev (no "input": D03.4). No installer exists yet to
   # create this at install time, so it is baked in at build time instead. Password: locked
-  # (no valid hash) - there is no UI yet to set one, and the only logins before T08.1 are the
-  # os.test=1-gated debug consoles, which never go through password auth.
+  # (no valid hash): nobody logs in on the medium. The two consoles of the screen start their
+  # program without a login (overlay/etc/inittab), and so does the serial line with os.test=1.
   for g in wheel render netdev; do
     chroot "$OUT/rootfs" /bin/busybox addgroup -S "$g" >/dev/null 2>&1 || true
   done
@@ -882,9 +1004,11 @@ rootfs() {
   sed -i "s/^$DEFAULT_USER:[^:]*:/$DEFAULT_USER:!:/" "$OUT/rootfs/etc/shadow"
   # adduser (here and in the packages' install scripts) writes today's day number as the
   # date of the last password change: the epoch's day instead (D02.6).
+  # alpine-baselayout gives root an empty password field, with which the login of the serial
+  # line lets in whoever types the name: no account keeps one (F152).
   for f in shadow shadow-; do
     [ -f "$r/etc/$f" ] || continue
-    awk -F: -v OFS=: -v day="$((EPOCH / 86400))" '$3 != "" { $3 = day } { print }' "$r/etc/$f" > "$OUT/.shadow" \
+    awk -F: -v OFS=: -v day="$((EPOCH / 86400))" '$2 == "" { $2 = "!" } $3 != "" { $3 = day } { print }' "$r/etc/$f" > "$OUT/.shadow" \
       && cat "$OUT/.shadow" > "$r/etc/$f" || die "cannot rewrite $r/etc/$f"
   done
   rm -f "$OUT/.shadow"
@@ -900,6 +1024,9 @@ rootfs() {
   # alone, so the script is not a file of overlay/.
   ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/os-netstate" || return 1
   install -m 755 cli/data/session/os-netstate "$OUT/rootfs/etc/init.d/os-netstate" || return 1
+  # installer-wifi (T03.1): rang again, for the installer, which joins Wi-Fi networks with it and
+  # carries them over to the disk. Of the live medium alone: nothing copies the name.
+  ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/installer-wifi" || return 1
   # What makes the boot image of the installed system (T02.18, D02.9): the installer copies
   # it there and runs it; nothing on the live medium calls it. Not a file of overlay/, which
   # is what the live medium alone has (D02.15).
@@ -940,6 +1067,11 @@ rootfs() {
     install -m 644 "$OUT/rootfs/usr/share/bkeymaps/${map%%-*}/$map.bmap.gz" "$kb/maps/$name.bmap.gz" || exit 1
   done || { echo "build.sh: cannot install the console map of a layout of cli/data/keyboard/layouts" >&2; return 1; }
   rm -rf "$OUT/rootfs/usr/share/bkeymaps"
+  # The time zones (F153, D03.6): of the package tzdata only their names stay in the image, for
+  # the installer to ask with; the data comes to the installed system with the package.
+  zone_names "$OUT/rootfs/usr/share/zoneinfo" > "$OUT/rootfs/usr/share/$PRODUCT_ID/timezones" ||
+    { echo "build.sh: cannot list the time zones of the package tzdata" >&2; return 1; }
+  rm -rf "$OUT/rootfs/usr/share/zoneinfo"
   # apps-sysroot.conf: the mirror and the branch of recipe.conf, for the installer and
   # `rang audit` on this medium. Its name is from the apps sysroot it was made for (D05.2).
   mkdir -p "$OUT/rootfs/etc/os"
@@ -950,6 +1082,9 @@ rootfs() {
   if [ "$VARIANT" = desktop ]; then
     install -m 755 "$OUT/bin/vw-gui" "$OUT/rootfs/usr/bin/vw-gui" || return 1
   fi
+  # The views of the product (D07.8): `vw run <name>` and the launcher find them there.
+  install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/views" || return 1
+  install -m 644 views/examples/*.view "$OUT/rootfs/usr/share/$PRODUCT_ID/views/" || return 1
   # os-launcher (T08.13, D08.10): what `rang launcher` starts.
   install -m 755 "$OUT/bin/os-launcher" "$OUT/rootfs/usr/libexec/os/os-launcher" || return 1
   # The login on the first console of the installed system and the status line of
@@ -1145,9 +1280,9 @@ verify() {
   return "$rc"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify}" 2; fi
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify) ;;
+  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
@@ -1193,6 +1328,8 @@ case "$CMD" in
   views) views || rc=$? ;;
   cli) cli || rc=$? ;;
   os-verify) os_verify || rc=$? ;;
+  guest-check) guest_check || rc=$? ;;
+  rollback-check) rollback_check || rc=$? ;;
   lock) lock || rc=$? ;;
   sbom) sbom || rc=$? ;;
   all) { check && rootfs && iso && sbom; } || rc=$? ;;

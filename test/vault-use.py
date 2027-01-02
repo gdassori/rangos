@@ -30,7 +30,8 @@ REPO = "/tmp/r.git"
 SH = r"""
 there() { i=0; until tmux capture-pane -p -t t | grep -q "$1" || [ $i -ge @LONG@ ]; do i=$((i + 1)); sleep 1; done; tmux capture-pane -p -t t | sed 's/^/PANE: /'; }
 start() { tmux kill-session -t t 2>/dev/null; tmux new-session -d -s t -x 150 -y 30 "$1; echo \"ENDS \$?\"; sleep 1000"; }
-net() { doas nmcli -s -e no -g "$2" connection show uuid "$1" 2>/dev/null; }
+# nmcli now and then has no passphrase of a profile that has one (D09.16): it is asked again.
+net() { i=0; until net=$(doas nmcli -s -e no -g "$2" connection show uuid "$1" 2>/dev/null) && [ -n "$net" ] || [ $i -ge 4 ]; do i=$((i + 1)); done; printf '%s\n' "$net"; }
 sum() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
 """
 

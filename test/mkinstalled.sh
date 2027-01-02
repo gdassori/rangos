@@ -40,6 +40,7 @@
 # T11.21): files put on the live medium (as GUEST_FILES, test/common.sh) and commands run
 # there as root, both before the install: what a person did on the medium.
 # KEYBOARD=<name> (env var, optional, F95): the keyboard layout asked of the installer.
+# TIMEZONE=<place> (env var, optional, F153): the time zone asked of the installer.
 # SECRET_TAIL=<characters> (env var, optional, F95): put after both generated secrets, for a
 # test that types them on such a keyboard. Not a secret; no quote or backslash is needed.
 # DISK_SETUP=<commands> (env var, optional, F95): run as root on the medium once the system is
@@ -63,15 +64,17 @@ ROOT=$(dirname "$TESTDIR")
 
 mkdir -p "$(dirname "$out")"
 rm -f "$out"
-# ESP 512 MiB (D04.12) + root; the target package set is ~180 MiB installed (measured,
-# linux-firmware-none - no real hardware to support in a VM), so 1.25 GiB total is ample
-# and still well inside the "4 GiB or less, sparse" host budget.
+# ESP 512 MiB (D04.12) + root: 1536 MiB leave 961 for it. In use (T05.12, without firmware: no
+# real hardware to support in a VM) are some 650 of them at the worst moment of the install,
+# which is 301 of packages, 195 of their files, kept for `rang rollback`, 139 of boot-image in
+# /tmp and 15 of the rest; 520 once it is done. So some 400 are free for what comes next, and
+# it is still well inside the "4 GiB or less, sparse" host budget.
 # The desktop adds some 300 MiB (`installer plan` says how much), and chromium of DESKTOP=1 as
 # much again, so the nominal disk is bigger too. Still sparse (seek, no real write), so the
 # host only pays for the bytes actually used.
 # SIZE_MIB=<n> (env var, optional, T05.2): another size, for a test that installs more onto
 # the built disk later (test/ao.sh).
-size_mib=${SIZE_MIB:-1280}
+size_mib=${SIZE_MIB:-1536}
 desktop_pkgs="" desktop_answer=""
 if [ -n "${DESKTOP:-}${WITH_DESKTOP:-}" ]; then
 	size_mib=${SIZE_MIB:-3072}
@@ -92,6 +95,8 @@ serial_answer='serial_console = "yes"'
 [ -z "${SCREEN_ONLY:-}${DESKTOP:-}" ] || serial_answer=""
 keyboard_answer=""
 [ -z "${KEYBOARD:-}" ] || keyboard_answer="keyboard = \"$KEYBOARD\""
+timezone_answer=""
+[ -z "${TIMEZONE:-}" ] || timezone_answer="timezone = \"$TIMEZONE\""
 
 mkdir -p "$ROOT/out/test"
 passf="$ROOT/out/test/mkinstalled.$$.pass"
@@ -237,32 +242,15 @@ DESKTOPSETUP
 	# "smoketest" above is a placeholder: the graphical smoke test runs as the installer's own
 	# $DEFAULT_USER account (recipe.conf), never a separate user (uid 1000 collision).
 	desktop_setup=$(printf '%s' "$desktop_setup" | sed "s/smoketest/$DEFAULT_USER/g")
-	# F66: the view steps of the driver (the two files, in place of their placeholder line),
-	# and the views they show. The installer puts `vw` on the disk; the live image ships no
-	# view files, so the smoke test brings its own: two of views/examples and the processes
-	# view of the showcase (the example one asks `ps` for a column the base `ps` lacks).
+	# F66: the view steps of the driver (the two files, in place of their placeholder line). They
+	# show views of the product, which the installer puts on the disk with `vw`.
 	desktop_setup=$(printf '%s\n' "$desktop_setup" | awk -v a="$TESTDIR/view-wait.sh" -v b="$TESTDIR/smoke-views-guest.sh" '
 		$0 == "@SMOKE_VIEWS@" { while ((getline l < a) > 0) print l; while ((getline l < b) > 0) print l; n++; next }
 		{ print }
 		END { exit n != 1 }') || { echo "mkinstalled: could not put the view steps into the smoke driver" >&2; exit 1; }
-	view_files="mkdir -p /mnt/usr/local/share/smoke-views"
-	for v in "$ROOT/views/examples/services.view" "$ROOT/views/examples/disk.view" \
-		"$TESTDIR/fixtures/showcase/processes.view"; do
-		[ -s "$v" ] || { echo "mkinstalled: no $v" >&2; exit 1; }
-		view_files="$view_files
-cat > /mnt/usr/local/share/smoke-views/$(basename "$v") <<'SMOKEVIEW'
-$(cat "$v")
-SMOKEVIEW"
-	done
-	# F80: what the film of the run needs besides. Two of the same views go where `vw run`
-	# finds them by name: the views of the user.
+	# F80: what the film of the run needs besides.
 	desktop_setup="$desktop_setup
-$view_files
-DEFAULT_USER=$DEFAULT_USER
-film_views=/mnt/home/$DEFAULT_USER/.local/share/$PRODUCT_ID/views
-$(cat "$TESTDIR/film-disk-guest.sh")
-cp /mnt/usr/local/share/smoke-views/services.view /mnt/usr/local/share/smoke-views/processes.view \"\$film_views/\"
-chroot /mnt chown -R $DEFAULT_USER:$DEFAULT_USER /home/$DEFAULT_USER"
+$(cat "$TESTDIR/film-disk-guest.sh")"
 	desktop_report_extra=$(cat <<'DESKTOPREPORT'
 if [ -x /usr/local/bin/smoke-driver.sh ]; then
 	# The network is the installed system's own (NetworkManager, T11.21; it brings lo up too).
@@ -355,6 +343,7 @@ user_password_file = "/tmp/userpass"
 packages_extra = "$desktop_pkgs$doas_pkgs$more_pkgs"
 $serial_answer
 $keyboard_answer
+$timezone_answer
 $desktop_answer
 ANSWERS
 ${MEDIUM_SETUP:-}

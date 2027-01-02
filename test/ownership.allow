@@ -1,0 +1,18 @@
+# What test/ownership-guest.sh may find on an installed system (T10.12, F158), with the reason.
+# One "<absolute path>|<reason>" per line; whole paths, no patterns, no directory standing for its
+# content. Anything else fails test/ownership.sh, or test/desktop-installed.sh on the disk with
+# the desktop. No entry has to be there.
+/var/lib/chrony|package chrony: the drift file of the clock; chronyd gives root up and runs as the account chrony (T11.21)
+/var/log/chrony|package chrony: the statistics chronyd can write, as the same account (T11.21)
+/var/cache/tuigreet|package greetd-tuigreet: the cache of the login screen, which runs as the account greetd (T08.1)
+/var/lib/greetd|package greetd: the home of the account greetd (T08.1)
+/var/log/wtmp|OpenRC's bootmisc: the list of logins, for programs of the group utmp, which has no member
+/bin/bbsuid|package busybox-suid: the applets of busybox that need root, by a list compiled in
+/usr/bin/doas|package doas: the way to root, with the password (T03.4)
+/usr/bin/passwd|package shadow: the account changes its own password
+/usr/bin/chage|package shadow: the account reads the age of its own password
+/usr/bin/chfn|package shadow: the account changes its own name in /etc/passwd
+/usr/bin/chsh|package shadow: the account changes its own shell
+/usr/bin/gpasswd|package shadow: the administrator of a group changes it; no group has one
+/usr/sbin/unix_chkpwd|package linux-pam: checks the caller's own password, set-group-ID shadow
+/usr/libexec/dbus-daemon-launch-helper|package dbus-daemon-launch-helper: starts the services of the system bus; only the group messagebus may run it

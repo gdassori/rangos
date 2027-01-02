@@ -152,6 +152,21 @@ fn catch_signals() {
     }
 }
 
+/// The same for a program that always comes to its end, with the key for QUIT too. A signal that
+/// whoever started it has ignored stays so, also for the programs started from here.
+pub(crate) fn catch_signals_not_ignored() {
+    const QUIT: i32 = 3;
+    const SIG_IGN: usize = 1;
+    for s in SIGNALS.into_iter().chain([QUIT]) {
+        // SAFETY: as above; the handler is back to what it was where that was no handler.
+        unsafe {
+            if signal(s, on_signal as extern "C" fn(i32) as usize) == SIG_IGN {
+                signal(s, SIG_IGN);
+            }
+        }
+    }
+}
+
 fn stopped() -> bool {
     STOP.load(Ordering::SeqCst)
 }
@@ -161,7 +176,7 @@ const INTERRUPTED: &str = "interrupted; run it again to go on";
 /// Starts `c` and waits for it, passing a signal on. Its exit status; `None`: a signal
 /// ended it. `lines`: how many lines of its output to keep (then it is not shown), with the
 /// number of all of them.
-fn wait_for(c: &mut Command, lines: Option<usize>) -> Result<(Option<i32>, Vec<String>, usize), String> {
+pub(crate) fn wait_for(c: &mut Command, lines: Option<usize>) -> Result<(Option<i32>, Vec<String>, usize), String> {
     let name = c.get_program().to_string_lossy().into_owned();
     if lines.is_some() {
         c.stdout(Stdio::piped());

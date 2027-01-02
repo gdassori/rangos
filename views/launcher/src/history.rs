@@ -51,7 +51,8 @@ impl History {
     pub fn frecency(&self, now: i64) -> HashMap<(&str, &str), f32> {
         let mut out: HashMap<(&str, &str), f32> = HashMap::new();
         for l in &self.launches {
-            let age_days = (now - l.time).max(0) as f64 / 86400.0;
+            // Saturation keeps future dates at zero age and very old dates at zero weight.
+            let age_days = now.saturating_sub(l.time).max(0) as f64 / 86400.0;
             *out.entry((l.kind.as_str(), l.key.as_str())).or_default() += 0.5f64.powf(age_days / HALF_LIFE_DAYS) as f32;
         }
         out
@@ -90,7 +91,8 @@ pub fn append(path: &Path, launch: &Launch) -> std::io::Result<()> {
         // The later half, from the start of a line, written whole and renamed into place.
         let text = fs::read_to_string(path)?;
         let cut = text.len() / 2;
-        let from = text[cut..].find('\n').map_or(text.len(), |i| cut + i + 1);
+        // The byte midpoint need not be a UTF-8 character boundary.
+        let from = text.as_bytes()[cut..].iter().position(|&b| b == b'\n').map_or(text.len(), |i| cut + i + 1);
         let tmp = path.with_extension("tsv.new");
         let mut t = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
         t.write_all(&text.as_bytes()[from..])?;
@@ -167,6 +169,36 @@ mod tests {
     }
 
     #[test]
+    fn frecency_keeps_ancient_dates_below_recent_ones() {
+        let now = 1_000 * DAY;
+        let h = History::parse(&format!(
+            "{}\tprogram\told\told\n{}\tprogram\trecent\trecent\n{}\tprogram\tfuture\tfuture\n",
+            i64::MIN,
+            now - 10 * DAY,
+            i64::MAX,
+        ));
+        assert_eq!(h.launches.len(), 3);
+        let f = h.frecency(now);
+        assert_eq!(f[&("program", "old")], 0.0);
+        assert_eq!(f[&("program", "recent")], 0.5);
+        assert_eq!(f[&("program", "future")], 1.0);
+    }
+
+    #[test]
+    fn frecency_handles_both_timestamp_boundaries() {
+        let h = History::parse(&format!(
+            "{}\tprogram\tfirst\tfirst\n{}\tprogram\tlast\tlast\n",
+            i64::MIN,
+            i64::MAX,
+        ));
+        for (now, first) in [(i64::MIN, 1.0), (i64::MIN + 20 * DAY, 0.25), (i64::MAX, 0.0)] {
+            let f = h.frecency(now);
+            assert_eq!(f[&("program", "first")], first);
+            assert_eq!(f[&("program", "last")], 1.0);
+        }
+    }
+
+    #[test]
     fn a_line_with_tabs_in_it_is_kept_whole() {
         let h = History::parse("5\tprogram\techo\techo a\tb\n");
         assert_eq!(h.launches[0].line, "echo a\tb");
@@ -201,6 +233,48 @@ mod tests {
         assert_eq!(h.launches.len(), text.lines().count());
         assert_eq!(h.launches.last().unwrap().time, 299);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn compaction_keeps_complete_records_across_utf8_boundaries() {
+        // Build a history just below the cap, with a chosen character at the byte
+        // midpoint after the next launch. Exercise every byte of 1- to 4-byte characters.
+        let dir = std::env::temp_dir().join(format!("launcher-history-compact-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let path = dir.join("history.tsv");
+        let row = format!("1\tprogram\techo\t{}\n", "x".repeat(1024 - "1\tprogram\techo\t\n".len()));
+        let launch = Launch { time: 4, kind: "program".into(), key: "echo".into(), line: "echo latest 日".into() };
+        let last = "4\tprogram\techo\techo latest 日\n";
+        let total = MAX_BYTES as usize + 2;
+        for c in ['a', 'é', '日', '🟢'] {
+            for offset in 0..c.len_utf8() {
+                let mut first = row.repeat(127);
+                first.push_str("2\tprogram\techo\t");
+                first.push_str(&"x".repeat(total / 2 - offset - first.len()));
+                first.push(c);
+                first.push('\n');
+
+                // The expected suffix is independent of the midpoint search. It includes
+                // UTF-8 data and a final row padded to reach the intended byte length.
+                let kept = "3\tprogram\techo\techo retained é日🟢\n";
+                let room = total - first.len() - last.len();
+                let mut suffix = kept.repeat((room - kept.len()) / kept.len());
+                suffix.push_str("3\tprogram\techo\t");
+                suffix.push_str(&"x".repeat(room - suffix.len() - 1));
+                suffix.push('\n');
+                first.push_str(&suffix);
+                assert!(first.len() <= MAX_BYTES as usize);
+                assert_eq!(first.len() + last.len(), total);
+                assert_eq!(first.is_char_boundary(total / 2), offset == 0);
+                fs::write(&path, first).unwrap();
+                append(&path, &launch).unwrap();
+                suffix.push_str(last);
+                let actual = fs::read_to_string(&path).unwrap();
+                assert_eq!(actual, suffix, "{c}, byte offset {offset}");
+                assert_eq!(History::parse(&actual).launches.last(), Some(&launch));
+            }
+        }
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

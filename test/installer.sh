@@ -46,7 +46,7 @@ patterns="$ROOT/out/test/installer.patterns"
 cleanup() { rm -f "$img" "$passf" "$userpassf" "$patterns"; }
 trap cleanup EXIT
 # ESP 512 MiB + root; same package set as test/mkinstalled.sh's plain (non-DESKTOP) disk.
-dd if=/dev/zero of="$img" bs=1M count=0 seek=1280 2>/dev/null
+dd if=/dev/zero of="$img" bs=1M count=0 seek=1536 2>/dev/null
 
 gen_secret() { (umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$1"); }
 gen_secret "$passf"

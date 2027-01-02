@@ -68,8 +68,8 @@ each independent:
    default for views and the installer (D11.1). (ii) For graphical tests (desktop) QEMU's
    QMP socket: `screendump` for pixels and `send-key`/`input-send-event` for input; the
    assertion is a golden text from `grim` + OCR-free checks (window exists via `swaymsg -t get_tree`)
-   and an optional image diff with tolerance. A Python helper `test/tui.py` provides
-   `send("Tab Enter")`, `screen()` and `wait_for("regex", timeout)`.
+   and an optional image diff with tolerance. (The Python helper `test/tui.py` for (i) is
+   gone since F155: the tests that came after it have the same in shell, in the guest.)
 - Why. Fast, text-first tests are the ones that get written. Rejected: expect-only (brittle
   on full-screen apps); VNC scraping (slow, heavy).
 - Reproducing: `test/vm` is also the developer's local entry (`./vm` at repo root already exists).
@@ -82,6 +82,11 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
 | core-vm | every PR | every PR | nightly | n/a | n/a | n/a |
 | core-hw | every PR (linux-lts) | nightly | nightly (install -> reboot -> tests) | each release candidate | each release candidate | per report |
 | desktop | nightly (boot + sway up) | nightly | weekly | each release candidate | each release candidate | per report |
+- What runs (F159, 2026-12-28): the table says when a cell is meant to run. CI runs the "every PR"
+  cells, on every push (`test/matrix-test.sh`). No workflow has a schedule, so the nightly and weekly
+  cells run only when somebody starts them: two of them can be (`core-hw` and `desktop` iso,
+  `test/matrix run --nightly`), the others are `pending` in `test/matrix.toml`, each with its reason and
+  the tests that cover a part of it on every push.
 - "Every PR" cells must finish in 10 minutes total (budget, D10.3). Installed means the full
   installer run (D11.1) against a blank qcow2 with OVMF (D10.1's new `--disk` boot mode), then
   reboot and the same smoke tests, with and without LUKS2 and with and without Secure Boot
@@ -90,8 +95,8 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
   the same UKI (ruling 1.24 removed that distinction: there is only one boot path once
   installed).
 - Smoke suite (all cells, superseded items marked): reaches `OS-READY`; network up from the
-  live image (Ethernet via QEMU user net; Wi-Fi via `mac80211_hwsim` in the guest and
-  `hostapd` in a second container; estimate, T10.5); `ip addr`, `ip route` work; `rang
+  live image (Ethernet via QEMU user net; Wi-Fi in `test/wifi.sh`, `mac80211_hwsim` and
+  `hostapd` in the guest, T03.1, T10.5); `ip addr`, `ip route` work; `rang
   session` starts the tmux layout on demand (superseded: "tmux session exists" assumed a
   boot-time session, area 8 X21.8/X21.9); `rang status`; update dry-run (`apk upgrade
   --simulate` on the installed cells, superseded: was an A/B rollback dry-run); on the
@@ -100,7 +105,8 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
   after a deliberately broken UKI" check, which has no equivalent now, ruling 1.24/1.28: a
   broken `apk upgrade` is recovered from the live USB plus `rang backup`, tested by T10.11
   below, not by a rollback smoke check); `vw check` on shipped views; on the installed cells,
-  the ownership audit of Diary F15 (`find / -xdev ! -uid 0 ! -path '/home/*'`, empty result).
+  the ownership audit of Diary F15 (`find / -xdev ! -uid 0 ! -path '/home/*'`, empty result; since
+  F158 also what others may write and the set-user-ID programs, against `test/ownership.allow`).
 - Matrix changes need a PR to this file's table (the table is also `test/matrix.toml`).
 - Rejected: full cross product on every PR (cost); testing only `core-vm`.
 
@@ -134,7 +140,7 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
   What a test leaves for the report goes to out/ci and is joined there: no test reads what
   another one left. The part of the graphical smoke test records the film (F80), because the
   disk and its passphrase leave no machine; the job `test` makes it.
-- Budget: PR pipeline <= 10 minutes wall (estimate), nightly <= 60 minutes. T10.18 asks for
+- Budget: PR pipeline <= 10 minutes wall (estimate), nightly <= 60 minutes (there is no nightly run yet, D10.2). T10.18 asks for
   less than 25 minutes from the start of the first job to the end of the last test. With 82
   minutes of tests (the lists, the smoke test and the film) in ten parts it was 21.0 minutes in
   run 52137985131 (2026-12-27, no job waited for a runner): the build 9:50, the longest part
@@ -156,7 +162,8 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
 - Pinning: `recipe.lock` (exact `name-version-release` of every apk, produced by
   `build.sh lock`) is committed per release; release builds install exactly those versions
   from the mirror's archive (fallback: our mirror, D11.5) so a rebuild next year gets the same bytes.
-- Reproducibility check (job `repro`, per release candidate and nightly on `main`): build the image
+- Reproducibility check (as built: `test/reproducible.sh`, in every run of CI; planned as a job
+  `repro`, per release candidate and nightly on `main`): build the image
   twice in two fresh containers with the same `SOURCE_DATE_EPOCH` (the commit time),
   `TZ=UTC`, sorted cpio (`LC_ALL=C`, `--reproducible`), fixed mtimes, and compare `sha256`
   of `out/*.efi`. Pass = identical. Failure prints `diffoscope`'s first 200 lines as an artifact.
@@ -228,9 +235,9 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
 | Metric | Budget (v1.0) | Today (measured) | How measured |
 |---|---|---|---|
 | `core-vm` UKI size (live medium, X21.1, unaffected by ruling 1.24) | <= 25 MB (ruling 1.43; was 22) | 23,964,672 bytes (2026-12-28, run 52215681503) | `test/perf.sh`, every run of CI, without a tolerance |
-| `core-hw` UKI size (live medium) | <= 30 MB (estimate; area 2 confirms) | not built | same |
-| pack sizes (`mod`, `fw-*`, `desktop`, `boxes`) | superseded by ruling 1.24/X21.4: packs are retired for the **installed** system; if area 2 still packs the **live medium**'s firmware set, the budget is theirs to re-set, not inherited from the old 180 MB hardware-pack estimate | not built | `stat` |
-| live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 28,688,384 bytes / n/a (2026-12-28, run 52215681503); 32,768 more with the partition table (F136) | `test/perf.sh`, every run of CI (core-vm) |
+| `core-hw` UKI size (live medium) | <= 30 MB (estimate; area 2 confirms) | 44,249,600 bytes, over the estimate (2027-01-01, T02.17; on 2026-12-28 the wired drivers were 1.7 MB of it) | `stat` |
+| pack sizes (`mod`, `fw-*`, `desktop`, `boxes`) | superseded by ruling 1.24/X21.4: packs are retired for the **installed** system; if area 2 still packs the **live medium**'s firmware set, the budget is theirs to re-set, not inherited from the old 180 MB hardware-pack estimate | the network pack of T02.17 (D02.4), the only one: 64,995,328 bytes; the others are not built | `stat` |
+| live ISO `core-vm` / `core-hw` | <= 30 MB / <= 230 MB (estimate) | 28,688,384 bytes (2026-12-28, run 52215681503) / 114,688,000 bytes (2027-01-01, T02.17); 32,768 more with the partition table (F136) | `test/perf.sh`, every run of CI (core-vm) |
 | start of the kernel to `OS-READY`, KVM, core-vm (live medium) | <= 2.0 s, median of 3: a gate since T03.2 (X8, ruling 1.47; not the older 2.0 s from power on, which is not met) | 1.37 s (one run, 52129815725); from power on 2.2 to 3.1 s (19 runs before it) | `test/boot-times.sh` and `test/perf.sh`, every run of CI |
 | the same, core-hw and desktop | <= 1.7 s and <= 2.6 s, median of 3: gates since 2026-12-28, by the rule below | 1.23 to 1.52 s, middle 1.36, and 1.78 to 2.25 s, middle 2.01 (five runs, below) | `test/boot-times.sh`, every run of CI |
 | start of the kernel to the login, **installed system**, KVM, disk + LUKS2, the passphrase typed at once (ruling 1.24/X21.2) | <= 6.5 s to the login prompt, one boot: a gate since 2026-12-28, by the rule below | 4.8 to 5.4 s, middle 5.2 (five runs, below); 4.8 to 5.5 s in 31 starts of one run before (52129815725), middle 5.1, the console of the first screen no later than the login prompt of the serial line; about 3.2 s of them after the passphrase | the line `DISKBOOT: since the kernel's start` of the first start in `test/installed-network.sh`, which requires and judges it. The other tests that start a disk print it too, but `test/installer.sh` and `test/backup.sh` do work of their own as the last service (15 and 36 s) |
@@ -283,7 +290,7 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
 
 ## Risks
 - R10.1 No KVM on free GitHub runners. Likelihood medium, impact high. Mitigation: T10.1 first; fallbacks listed in D10.3.
-- R10.2 Wi-Fi cannot be tested in CI. Likelihood medium, impact medium. Mitigation: `mac80211_hwsim` + hostapd, else hardware-only with a release-gate checklist.
+- R10.2 Wi-Fi cannot be tested in CI. Settled for the software (T03.1): `mac80211_hwsim` + hostapd. Real cards stay with the release-gate checklist.
 - R10.3 Reproducible build is hard (timestamps, xz, ukify). Likelihood high, impact medium. Mitigation: gate is advisory until T10.3 reports; list of causes owned by area 2.
 - R10.4 Flaky VM tests erode trust. Likelihood medium, impact medium. Mitigation: sentinel-framed commands, bounded waits with logs, retry once and report flakiness counts.
 - R10.5 One maintainer owns the reference laptop. Likelihood high, impact medium. Mitigation: community reports and a simple `hw/run.sh`.
@@ -323,3 +330,4 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
 - T10.16 Rang OS task suite: about 1,000 operations run in QEMU and checked automatically (new 2026-12-25, ruling 1.33, post-1.0). Depends: T10.14, T06.1. Done-check: `test/tasks/` holds task files (goal, setup, a check command whose exit status is the verdict); a runner boots a fresh VM per batch, hands each goal to `smith` with a chosen backend, runs the check and writes a per-task pass/fail table plus totals and tokens used into the T10.14 run pages; a planted always-failing task shows as failed; two runs with the same backend and seed give the same verdicts on deterministic tasks. Out of scope: training any model, engram memory, ternary backbones (research note `plan/notes/small-local-model.md`).
 - T10.17 CI report v2: build history, per-test results, showcase of `vw` and the CLIs (new 2026-12-25, user request: "migliora la CI, mostrami lo storico delle build, mostrami vw, etc."). Depends: T10.14. Done-check and Out of scope: `plan/tasks.md`.
 - T10.18 (new 2026-12-26, finding F83) The test job in parallel parts that share one build, under 25 minutes. Depends: T10.14, T10.17. Done-check: see `plan/tasks.md`.
+- T10.19 (new 2027-01-02, owner request) CI pages v3: sections, thumbnails, charts and readability, made by a Rust program (`site/pages`). Depends: T10.17, T10.18. Done-check: see `plan/tasks.md`.
