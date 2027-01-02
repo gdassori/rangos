@@ -3,7 +3,7 @@ name = "tui-kit"
 version = "0.1.0"
 edition = "2021"
 description = "What the terminal programs of this workspace share: entering and leaving the full-screen terminal, and the one way text reaches a cell (sanitised)"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "tui_kit"
