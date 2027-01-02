@@ -120,20 +120,54 @@ fn parse_args(args: &[String]) -> Result<Asked, String> {
 /// be had: on the live medium, without a network, on a system that is damaged (F103).
 const GUIDE: &str = include_str!("../../docs/recovery.md");
 
-/// The page as it is read: without what stands in it for the tests and for a browser.
+/// The page as it is read on a console: its paragraphs set anew in `WIDTH` columns, and without what
+/// stands in it for the tests and for a browser.
 fn guide(page: &str) -> String {
-    let mut text = String::new();
-    let mut code = false;
-    for l in page.lines() {
-        if l.starts_with("```") {
-            code = !code;
+    let (mut text, mut block, mut code) = (String::new(), String::new(), false);
+    for l in page.lines().chain([""]) {
+        let (fence, item) = (l.starts_with("```"), l.starts_with("- "));
+        if fence || code || item || l.is_empty() || l.starts_with('#') {
+            text += &set(&block);
+            block.clear();
+        }
+        code ^= fence;
+        if fence || l.starts_with("<!--") {
+            continue;
         } else if code && !l.is_empty() {
             text += &format!("    {l}\n");
-        } else if !l.starts_with("<!--") {
+        } else if l.is_empty() || l.starts_with('#') {
             text += &format!("{l}\n");
+        } else {
+            block += &format!("{l} ");
         }
     }
+    // The line of the end of the page.
+    text.pop();
     text
+}
+
+const WIDTH: usize = 78;
+
+/// One paragraph or one item of a list, with the lines of an item below its text. A link to another
+/// part of the page is the name of that part.
+fn set(block: &str) -> String {
+    let mut plain = block.to_string();
+    while let Some((before, rest)) = plain.split_once("](#") {
+        let (Some((lead, name)), Some((_, after))) = (before.rsplit_once('['), rest.split_once(')')) else { break };
+        plain = format!("{lead}\"{name}\"{after}");
+    }
+    let indent = if plain.starts_with("- ") { "  " } else { "" };
+    let (mut text, mut line) = (String::new(), String::new());
+    for word in plain.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > WIDTH {
+            text += &format!("{line}\n");
+            line = format!("{indent}{word}");
+        } else {
+            line += if line.is_empty() { "" } else { " " };
+            line += word;
+        }
+    }
+    if line.is_empty() { text } else { format!("{text}{line}\n") }
 }
 
 /// Shows `text`: in `pager` on a terminal, where it is longer than the screen; else, and when there
@@ -774,8 +808,13 @@ mod tests {
     fn the_guide_has_the_steps_and_nothing_for_the_tests() {
         let page = "# A\n\n<!-- recovery-step: x -->\n```sh\nmount a\n\n  b\n```\n\nText.\n";
         assert_eq!(guide(page), "# A\n\n    mount a\n\n      b\n\nText.\n");
+        let long = format!("- {} [B c](#b-c):\n  end\n- two\n\n## B c\n", "word ".repeat(15).trim());
+        assert_eq!(guide(&long), format!("- {}\n  \"B c\": end\n- two\n\n## B c\n", "word ".repeat(15).trim()));
         let shown = guide(GUIDE);
-        assert!(!shown.contains("<!--") && !shown.contains("```"));
+        assert!(!shown.contains("<!--") && !shown.contains("```") && !shown.contains("](#"));
+        assert!(shown.lines().all(|l| l.starts_with("    ") || l.chars().count() <= WIDTH));
+        // Every word is there, but for the links.
+        assert_eq!(shown.matches("installed").count(), GUIDE.lines().filter(|l| !l.starts_with("<!--")).collect::<String>().matches("installed").count());
         // Not one command is lost, and the part that the check of the ESP names is there.
         let mut code = false;
         let commands: Vec<&str> = GUIDE.lines().filter(|l| if l.starts_with("```") { code = !code; false } else { code && !l.is_empty() }).collect();
