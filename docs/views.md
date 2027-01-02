@@ -62,6 +62,13 @@ window is wide enough, and find new places when it gets another size.
 it back. A desktop that was installed from a medium without `vw-gui`
 shows views in a terminal window.
 
+When the data changes, rows glide to their new lines, and a sign at the
+right end of a row tells for two seconds what happened: `+` it is new,
+`▲` or `▼` it went up or down, `●` it has another value. Rows do not
+move away under your pointer: new ones wait, the line at the top of the
+tile counts them, and they come when the pointer leaves or has rested
+for five seconds. `r` shows them at once.
+
 An open view follows its file. Save it with another order, another title
 or a widget less, and the window shows that about a second later, with
 the rows and the selection you had; the tiles glide to their new places.

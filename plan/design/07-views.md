@@ -450,8 +450,18 @@ already use for their own `/data/*` paths:
   2. A tile that is enlarged with `z` lies over the others until it is back; Esc puts it back too. A frame of a re-tile takes
   1.5 ms in the middle and 9 at most for 1280x800 in software, measured by a test that allows 16.
   Different from the drawing: one pill at the foot for the keys in place of a bar in every tile; a chart stays a
-  line. Not built yet: rows, lines of a log and values of a chart that glide, the signs next to a row that came or
-  changed, the count of changes that wait, and the ring of a source that failed.
+  line.
+- **Inside a tile, as built** (`views/vw-gui/src/lively.rs`). A row is known by its first cell. One that comes is uncovered, one that
+  goes is covered, one that overtakes others goes over them, and the others make room; the lines of a log and the
+  values of a chart move on. A sign at the right end of a row says for two seconds what happened to it: `+` came, `▲` `▼`
+  changed place, `●` another value; with motion off as well. Of one kind there are signs on a third of the rows at most:
+  where everything changes, as in a list of processes, they say nothing. Scrolling, filtering and the rows of another command
+  move nothing. A row with a word for what failed has a ring, and the head of the tile counts them (`1 crashed`).
+- **What waits** (`Model::held`, `Model::stands`). New rows wait while the pointer is at the rows or a key was just used
+  there, and the head says how many times some came (`2 changes waiting`). A pointer that has not moved for five seconds is not in
+  use: a view that is only looked at stays alive. What the person asked for (`r`, an action) and the rows of another
+  command do not wait. While a question is open nothing at all is taken from the sources. In a terminal nothing waits: nothing moves there.
+  Different from the drawing: the signs are at the right, because at the left is the dot of the selected row; the five seconds.
 - Rejected: places or sizes in the file (agents get them wrong, and they fit one window only); the
   compositor moving real windows (sway has no motion, and a view is one window); inotify (one more way to fail for a
   file that is looked at four times a second).
