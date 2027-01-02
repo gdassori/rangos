@@ -107,9 +107,11 @@ def with_a_screen(q, disk):
 echo "LIST: $(wc -l < /usr/share/{ID}/desktop.packages)"; pgrep tuigreet | sed 's/^/GREETER: /'; decision""")
         check("Done-check: the packages of PACKAGES_desktop are installed, each by its name", re.search(r"^LIST: [1-9]", out, re.M) and "MISSING" not in out and "NOT ASKED" not in out, out)
         check("no login screen was there before it", "GREETER" not in out and "DECISION: " in out, out)
-        out = d.root(f"stat -c '%a %U:%G %n' /usr/libexec/os/session-sway /usr/share/{ID}/sway/config /usr/share/{ID}/xdg/foot/*; ls /etc/runlevels/*/bluetooth 2>/dev/null; echo LOOKED")
+        out = d.root(f"stat -c '%a %U:%G %n' /usr/libexec/os/session-sway /usr/share/{ID}/sway/config /usr/share/{ID}/xdg/foot/*; echo LOOKED")
         want = ["755 root:root /usr/libexec/os/session-sway"] + [f"644 root:root /usr/share/{ID}/{f}" for f in ("sway/config", "xdg/foot/foot.ini", "xdg/foot/launcher.ini")]
-        check("Done-check: the session files are there, root's; the service of bluetooth is enabled with the desktop (F138)", out.split("\n") == want + ["/etc/runlevels/default/bluetooth", "LOOKED"], out)
+        check("Done-check: the session files are there, root's", out.split("\n") == want + ["LOOKED"], out)
+        check("F138: the service of the desktop is enabled, and what the person sets stays (guest check)",
+              d.q.guest_check(d.vm, "desktop-services", d.user, 300, d.m.password, "present"))
         # The audit of test/ownership.sh, on the disk that has the most packages (F158).
         with open("/work/test/ownership-guest.sh", encoding="utf-8") as f, open("/work/test/ownership.allow", encoding="utf-8") as g:
             audit, allowed = f.read(), {x.split("|")[0] for x in g}
@@ -165,8 +167,8 @@ echo "LIST: $(wc -l < /usr/share/{ID}/desktop.packages)"; pgrep tuigreet | sed '
         listed = " ".join(sorted(d.root(f"cat /usr/share/{ID}/desktop.packages").split()))
         check(f"ao rm {ID}-desktop takes exactly these packages away", "RC: 0" in out and f"LESS: {listed}\nMORE:" in out and out.rstrip().endswith("MORE:"), out)
         check("and its plan says that packages once installed by their own name go too", "once installed by its own name" in out, out)
-        out = d.root("ls /etc/runlevels/*/bluetooth 2>/dev/null; git -C /etc status --porcelain --untracked-files=all | grep -c runlevels; echo LOOKED")
-        check("and the service of bluetooth went with the desktop, recorded in /etc (F138)", out == "0\nLOOKED\n", out)
+        check("F138: the service of the desktop went with it, recorded in /etc (guest check)",
+              d.q.guest_check(d.vm, "desktop-services", d.user, 300, d.m.password, "removed"))
         d.type("log out\n")
         d.m.await_state("login", 30)
         d.password()
@@ -175,8 +177,8 @@ echo "LIST: $(wc -l < /usr/share/{ID}/desktop.packages)"; pgrep tuigreet | sed '
 
         out, rc = d.as_user(f"ao add --yes {ID}-desktop; echo \"RC: $?\"; {less}", 900)
         check(f"ao add {ID}-desktop brings them back, from the network", "RC: 0" in out and out.rstrip().endswith("LESS:\nMORE:"), out)
-        out = d.root("readlink /etc/runlevels/default/bluetooth")
-        check("and its service is enabled again (F138)", out == "/etc/init.d/bluetooth\n", out)
+        check("F138: and the service of the desktop is enabled again (guest check)",
+              d.q.guest_check(d.vm, "desktop-services", d.user, 300, d.m.password, "restored"))
         d.type("log out\n")
         d.m.await_state("login", 30)
         d.password()

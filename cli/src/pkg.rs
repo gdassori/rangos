@@ -808,23 +808,40 @@ fn with_companions(mut req: Request) -> Request {
 
 /// The services of the desktop that the desktop variant enables beyond core-hw, from
 /// `/usr/share/<id>/desktop.services`, one per line; invalid names are left out.
-fn desktop_services(id: &str) -> Result<Vec<String>, String> {
-    let path = format!("/usr/share/{id}/desktop.services");
+fn desktop_services_in(root: &Path, id: &str) -> Result<Vec<String>, String> {
+    let path = root.join(format!("usr/share/{id}/desktop.services"));
     let text = match std::fs::read_to_string(&path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("cannot read {path}: {e}")),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
     };
     let mut out = Vec::new();
     for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
         if !valid_name(line) {
-            return Err(format!("bad service name in {path}: {}", printable(line)));
+            return Err(format!("bad service name in {}: {}", path.display(), printable(line)));
         }
         if !out.iter().any(|s| s == line) {
             out.push(line.to_string());
         }
     }
     Ok(out)
+}
+
+fn desktop_services(id: &str) -> Result<Vec<String>, String> {
+    desktop_services_in(Path::new("/"), id)
+}
+
+/// Enables the services of the desktop in the target `root` of an installation (F138), from
+/// its `desktop.services`, checking each init script there; the installer calls this through
+/// `ao-priv desktop-services --root <dir>`.
+fn desktop_services_for_installer(root: &Path, id: &str) -> Result<Vec<String>, String> {
+    let services = desktop_services_in(root, id)?;
+    if services.is_empty() {
+        return Ok(Vec::new());
+    }
+    let links = DesktopServices::of(&root.join("etc"), &services)?;
+    let (_, said) = links.apply(&[], &services)?;
+    Ok(said)
 }
 
 /// The desktop services to have enabled for the set of installed packages `installed`: all
@@ -900,58 +917,89 @@ impl DesktopServices {
         format!("runlevels/default/{service}").into_bytes()
     }
 
-    /// True when `apply` would change a link (or fail on one it cannot touch).
-    fn would_change(&self, wanted: &[String]) -> bool {
-        self.links.iter().any(|(s, before)| {
-            let want = wanted.iter().any(|w| w == s);
-            match (want, before) {
-                (true, ServiceLink::Link(t)) => t != &Self::target(s),
-                (true, _) => true,
-                (false, ServiceLink::Missing) => false,
-                (false, _) => true,
+    /// True if the link of `service` is a link to a script that is not there.
+    fn is_dangling(&self, service: &str, target: &Path) -> bool {
+        if target == Self::target(service) {
+            std::fs::symlink_metadata(self.root.join("init.d").join(service)).is_err()
+        } else {
+            std::fs::symlink_metadata(target).is_err()
+        }
+    }
+
+    /// True when `apply` would change a link (or fail on one it cannot touch). The links
+    /// follow the desktop coming or going (`before` and `after` differ); otherwise only a
+    /// link that points to no init script is healed, and what a person set stays.
+    fn would_change(&self, before: &[String], after: &[String]) -> bool {
+        let changed = before != after;
+        self.links.iter().any(|(s, state)| {
+            let want = changed && after.iter().any(|w| w == s);
+            if changed {
+                match (want, state) {
+                    (true, ServiceLink::Link(t)) => t != &Self::target(s),
+                    (true, _) => true,
+                    (false, ServiceLink::Link(_)) => true,
+                    (false, ServiceLink::Missing | ServiceLink::Other) => false,
+                }
+            } else {
+                matches!(state, ServiceLink::Link(t) if self.is_dangling(s, t))
             }
         })
     }
 
-    /// Makes the links match `wanted`: the path of each link changed, and what to say.
-    fn apply(&self, wanted: &[String]) -> Result<(BTreeSet<Vec<u8>>, Vec<String>), String> {
+    /// Makes the links match `after` when the desktop came or went (`before` differs); when
+    /// it did not, only removes a link whose target has no init script. A link the person set
+    /// elsewhere, or removed, is left alone. Returns the paths changed and what to say.
+    fn apply(&self, before: &[String], after: &[String]) -> Result<(BTreeSet<Vec<u8>>, Vec<String>), String> {
+        let changed_desktop = before != after;
         let mut changed = BTreeSet::new();
         let mut said = Vec::new();
-        for (s, before) in &self.links {
+        for (s, before_state) in &self.links {
             let dir = self.root.join("runlevels/default");
             let path = dir.join(s);
             let target = Self::target(s);
-            let want = wanted.iter().any(|w| w == s);
-            let after = if want {
-                if matches!(before, ServiceLink::Other) {
-                    return Err(format!("{} is not a symbolic link: cannot enable service {s}", path.display()));
-                }
-                let init = self.root.join("init.d").join(s);
-                if std::fs::symlink_metadata(&init).is_err() {
-                    return Err(format!("no service {s} in {}/init.d: cannot enable it", self.root.display()));
-                }
-                if matches!(before, ServiceLink::Link(t) if t == &target) {
-                    before.clone()
-                } else {
-                    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-                    if matches!(before, ServiceLink::Link(_)) {
-                        std::fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+            let want = changed_desktop && after.iter().any(|w| w == s);
+            let after_state = if changed_desktop {
+                if want {
+                    if matches!(before_state, ServiceLink::Other) {
+                        return Err(format!("{} is not a symbolic link: cannot enable service {s}", path.display()));
                     }
-                    std::os::unix::fs::symlink(&target, &path).map_err(|e| format!("cannot enable service {s}: {}: {e}", path.display()))?;
-                    said.push(format!("enabled service {s}"));
-                    ServiceLink::Link(target)
+                    let init = self.root.join("init.d").join(s);
+                    if std::fs::symlink_metadata(&init).is_err() {
+                        return Err(format!("no service {s} in {}/init.d: cannot enable it", self.root.display()));
+                    }
+                    if matches!(before_state, ServiceLink::Link(t) if t == &target) {
+                        before_state.clone()
+                    } else {
+                        std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                        if matches!(before_state, ServiceLink::Link(_)) {
+                            std::fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+                        }
+                        std::os::unix::fs::symlink(&target, &path).map_err(|e| format!("cannot enable service {s}: {}: {e}", path.display()))?;
+                        said.push(format!("enabled service {s} from the next start"));
+                        ServiceLink::Link(target)
+                    }
+                } else {
+                    match before_state {
+                        ServiceLink::Missing | ServiceLink::Other => before_state.clone(),
+                        ServiceLink::Link(_) => {
+                            std::fs::remove_file(&path).map_err(|e| format!("cannot disable service {s}: {}: {e}", path.display()))?;
+                            said.push(format!("disabled service {s}"));
+                            ServiceLink::Missing
+                        }
+                    }
+                }
+            } else if let ServiceLink::Link(t) = before_state {
+                if self.is_dangling(s, t) {
+                    std::fs::remove_file(&path).map_err(|e| format!("cannot remove the dangling link of service {s}: {}: {e}", path.display()))?;
+                    said.push(format!("disabled service {s}: its init script is not there"));
+                    ServiceLink::Missing
+                } else {
+                    before_state.clone()
                 }
             } else {
-                match before {
-                    ServiceLink::Missing | ServiceLink::Other => before.clone(),
-                    ServiceLink::Link(_) => {
-                        std::fs::remove_file(&path).map_err(|e| format!("cannot disable service {s}: {}: {e}", path.display()))?;
-                        said.push(format!("disabled service {s}"));
-                        ServiceLink::Missing
-                    }
-                }
+                before_state.clone()
             };
-            if &after != before {
+            if &after_state != before_state {
                 changed.insert(Self::rel(s));
             }
         }
@@ -1147,9 +1195,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("apply" | "boot-esp" | "boot-image" | "boot-inputs" | "boot-loader" | "diff" | "gc" | "generations" | "rollback" | "watch" | "world-lock" | "etc-commit" | "etc-bundle" | "update") => None,
+        Some("apply" | "boot-esp" | "boot-image" | "boot-inputs" | "boot-loader" | "desktop-services" | "diff" | "gc" | "generations" | "rollback" | "watch" | "world-lock" | "etc-commit" | "etc-bundle" | "update") => None,
         _ => {
-            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv generations [--all] [--json] | ao-priv rollback [--json] <generation> | ao-priv update [--json] <digest> | ao-priv gc | ao-priv boot-loader | ao-priv boot-image");
+            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv generations [--all] [--json] | ao-priv rollback [--json] <generation> | ao-priv update [--json] <digest> | ao-priv gc | ao-priv boot-loader | ao-priv boot-image | ao-priv desktop-services --root <dir>");
             return 2;
         }
     };
@@ -1199,6 +1247,26 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
             boot_status(boot::follow_apk(&mut io))
         } else if args[0] == "boot-esp" && args.len() == 1 {
             answer(loader::is_ours().map(|()| String::new()), &mut io)
+        } else if args[0] == "desktop-services" && args.len() == 3 && args[1] == "--root" {
+            // For the installer (F138): the services of the desktop in the target root.
+            let root = Path::new(&args[2]);
+            if !root.is_dir() {
+                io.fail(&format!("desktop-services: {} is not a directory", root.display()));
+                1
+            } else {
+                match desktop_services_for_installer(root, &product_id()) {
+                    Ok(said) => {
+                        for m in said {
+                            io.say(&format!("ao: {m}"));
+                        }
+                        0
+                    }
+                    Err(e) => {
+                        io.fail(&format!("desktop-services: {e}"));
+                        1
+                    }
+                }
+            }
         } else if args[0] == "boot-inputs" && args.len() <= 2 {
             answer(args.get(1).map_or_else(inputs::made_with, |tree| inputs::of_image(Path::new(tree))), &mut io)
         } else if args[0] == "gc" && args.len() == 1 {
@@ -2645,6 +2713,7 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let b = before_commit("ao", io)?;
     let id = product_id();
     let services = DesktopServices::snapshot(&id)?;
+    let wanted_before = wanted_desktop_services(&id)?;
     let tried: Vec<String> = try_names().into_iter().filter(|n| names.contains(n)).collect();
     let list = names.join(" ");
     let vendors = vendor::of_packages(names);
@@ -2674,9 +2743,9 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         let msg = format!("ao: {}: `{}` does not run after the install; what this install added was removed again", v.package, v.check.join(" "));
         return Err(after_undo(msg, &undo(io)));
     }
-    // F138: the services of the desktop follow its packages: enabled once all of them are
-    // installed, and put back with the packages when this install is taken back.
-    let said = match wanted_desktop_services(&id).and_then(|wanted| services.apply(&wanted)) {
+    // F138: when the desktop comes, its services are enabled; an unrelated install leaves
+    // what a person set alone (only a dangling link is healed). Put back if this is taken back.
+    let said = match wanted_desktop_services(&id).and_then(|wanted| services.apply(&wanted_before, &wanted)) {
         Ok((_, said)) => said,
         Err(e) => return Err(after_undo(format!("ao: {e}; what this install added was removed again"), &undo(io))),
     };
@@ -2736,6 +2805,7 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let b = before_commit("ao", io)?;
     let id = product_id();
     let services = DesktopServices::snapshot(&id)?;
+    let wanted_before = wanted_desktop_services(&id)?;
     let listed = names_in(&b.world);
     if let Some(n) = names.iter().find(|n| !listed.contains(&n.as_str())) {
         return Err(format!("ao rm: {n} is not in {WORLD} (not installed by name); nothing was changed"));
@@ -2746,8 +2816,15 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let list = names.join(" ");
     forget(names, io);
     try_publish();
-    // F138: a service of the desktop whose packages are no longer all there is disabled.
-    let said = wanted_desktop_services(&id).and_then(|wanted| services.apply(&wanted)).map(|(_, said)| said)?;
+    // F138: when the desktop goes, its services are disabled; an unrelated removal leaves
+    // what a person set alone (only a dangling link is healed).
+    let said = match wanted_desktop_services(&id).and_then(|wanted| services.apply(&wanted_before, &wanted)) {
+        Ok((_, said)) => said,
+        Err(e) => {
+            let unrecorded = if b.repo { ", and the change is not recorded" } else { "" };
+            return Err(format!("ao: {e}; {list} was removed, but the services of the desktop could not be put right{unrecorded}"));
+        }
+    };
     for m in said {
         io.say(&format!("ao: {m}"));
     }
@@ -2943,13 +3020,14 @@ impl Transaction {
 /// Records what a transaction of apk did since `b`, `taken` and the packages `was`, in one
 /// commit, less what is only being tried (`extras`). `message` is given the world file of
 /// the commit and how many packages were installed, removed and replaced.
-fn record_transaction(b: &Before, taken: &Taken, was: &[Pkg], extras: &[String], message: &dyn Fn(&str, (usize, usize, usize)) -> String, services: Option<&DesktopServices>) -> Result<Transaction, NotRecorded> {
-    // F138: the services of the desktop follow its packages; the links made or removed here
-    // are this transaction's, as the package files that apk wrote are.
+fn record_transaction(b: &Before, taken: &Taken, was: &[Pkg], extras: &[String], message: &dyn Fn(&str, (usize, usize, usize)) -> String, services: Option<(&DesktopServices, &[String])>) -> Result<Transaction, NotRecorded> {
+    // F138: when the desktop comes or goes, its services are enabled or disabled; otherwise
+    // only a dangling link is healed. The links changed here are this transaction's, as the
+    // package files that apk wrote are.
     let (serviced, said) = match services {
-        Some(s) => {
-            let wanted = wanted_desktop_services(&product_id())?;
-            let (changed, said) = s.apply(&wanted)?;
+        Some((s, before)) => {
+            let after = wanted_desktop_services(&product_id())?;
+            let (changed, said) = s.apply(before, &after)?;
             (changed, said)
         }
         None => (BTreeSet::new(), Vec::new()),
@@ -3051,13 +3129,11 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     let entries = worldlock::world_entries(&b.world, &extras, world_name);
     let id = product_id();
     let services = DesktopServices::snapshot(&id).map_err(unchanged)?;
+    let wanted_before = wanted_desktop_services(&id).map_err(unchanged)?;
     let satisfied = lock0.is_some_and(|l| l.records(&entries, &current));
-    if satisfied && pending.is_empty() {
-        let wanted = wanted_desktop_services(&id).map_err(unchanged)?;
-        if !services.would_change(&wanted) {
-            io.say(&format!("rang apply: nothing to do: the installed packages are the ones {WORLD} and {LOCK_FILE} record"));
-            return Ok(Applied::default());
-        }
+    if satisfied && pending.is_empty() && !services.would_change(&wanted_before, &wanted_before) {
+        io.say(&format!("rang apply: nothing to do: the installed packages are the ones {WORLD} and {LOCK_FILE} record"));
+        return Ok(Applied::default());
     }
 
     // The world file the system was last resolved from, with the tries: what apk is given
@@ -3080,7 +3156,7 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
             return Err(after_undo(format!("rang apply: apk could not make the installed packages match {WORLD} (its own messages are above); {back}"), &left));
         }
     }
-    let recorded = record_transaction(&b, &taken, &was, &extras, &|world, counts| apply_message(&b.head, world, counts), Some(&services));
+    let recorded = record_transaction(&b, &taken, &was, &extras, &|world, counts| apply_message(&b.head, world, counts), Some((&services, &wanted_before)));
     match recorded {
         Ok(done) => {
             let uncommitted = done.uncommitted();
@@ -3458,31 +3534,65 @@ mod tests {
     }
 
     #[test]
-    fn service_links_are_enabled_disabled_and_put_back() {
+    fn service_links_follow_the_desktop_coming_and_going_only() {
         let dir = Scratch::new("services");
         let root = dir.0.join("etc");
         std::fs::create_dir_all(root.join("init.d")).unwrap();
         std::fs::write(root.join("init.d/bluetooth"), "#!/bin/sh\n").unwrap();
         let path = root.join("runlevels/default/bluetooth");
         let services = vec!["bluetooth".to_string()];
+        let none: Vec<String> = Vec::new();
         let rel = BTreeSet::from([b"runlevels/default/bluetooth".to_vec()]);
+        // The desktop comes: enabled, and from the next start.
         let missing = DesktopServices::of(&root, &services).unwrap();
-        assert!(!missing.would_change(&[]));
-        assert!(missing.would_change(&services));
-        let (changed, said) = missing.apply(&services).unwrap();
+        assert!(!missing.would_change(&none, &none));
+        assert!(missing.would_change(&none, &services));
+        let (changed, said) = missing.apply(&none, &services).unwrap();
         assert_eq!(changed, rel);
-        assert_eq!(said, ["enabled service bluetooth"]);
+        assert_eq!(said, ["enabled service bluetooth from the next start"]);
         assert_eq!(std::fs::read_link(&path).unwrap(), PathBuf::from("/etc/init.d/bluetooth"));
+        // An operation that is not about the desktop leaves a link that goes to a script alone.
         let there = DesktopServices::of(&root, &services).unwrap();
-        assert!(!there.would_change(&services));
-        let (changed, said) = there.apply(&[]).unwrap();
+        assert!(!there.would_change(&services, &services));
+        let (changed, said) = there.apply(&services, &services).unwrap();
+        assert!(changed.is_empty() && said.is_empty());
+        // The person turned the service off: an unrelated operation leaves it off.
+        std::fs::remove_file(&path).unwrap();
+        let off = DesktopServices::of(&root, &services).unwrap();
+        assert!(!off.would_change(&services, &services));
+        let (changed, said) = off.apply(&services, &services).unwrap();
+        assert!(changed.is_empty() && said.is_empty());
+        assert!(std::fs::symlink_metadata(&path).is_err());
+        // On a system without the desktop, a link the person set to a service that exists stays.
+        std::os::unix::fs::symlink("/etc/init.d/bluetooth", &path).unwrap();
+        let person = DesktopServices::of(&root, &services).unwrap();
+        assert!(!person.would_change(&none, &none));
+        let (changed, said) = person.apply(&none, &none).unwrap();
+        assert!(changed.is_empty() && said.is_empty());
+        assert_eq!(std::fs::read_link(&path).unwrap(), PathBuf::from("/etc/init.d/bluetooth"));
+        // A link whose init script is gone is healed when nothing about the desktop changed.
+        std::fs::remove_file(root.join("init.d/bluetooth")).unwrap();
+        let dangling = DesktopServices::of(&root, &services).unwrap();
+        assert!(dangling.would_change(&services, &services));
+        let (changed, said) = dangling.apply(&services, &services).unwrap();
+        assert_eq!(changed, rel);
+        assert_eq!(said, ["disabled service bluetooth: its init script is not there"]);
+        assert!(std::fs::symlink_metadata(&path).is_err());
+        // It did not come or go, and the script is not there: nothing to enable.
+        assert!(dangling.apply(&none, &services).unwrap_err().contains("no service bluetooth"));
+        std::fs::write(root.join("init.d/bluetooth"), "#!/bin/sh\n").unwrap();
+        // The desktop goes: disabled.
+        std::os::unix::fs::symlink("/etc/init.d/bluetooth", &path).unwrap();
+        let there = DesktopServices::of(&root, &services).unwrap();
+        assert!(there.would_change(&services, &none));
+        let (changed, said) = there.apply(&services, &none).unwrap();
         assert_eq!(changed, rel);
         assert_eq!(said, ["disabled service bluetooth"]);
         assert!(std::fs::symlink_metadata(&path).is_err());
         // A link somebody had elsewhere is put back as it was when an operation is taken back.
         std::os::unix::fs::symlink("/somewhere/else", &path).unwrap();
         let before = DesktopServices::of(&root, &services).unwrap();
-        before.apply(&services).unwrap();
+        before.apply(&none, &services).unwrap();
         assert_eq!(std::fs::read_link(&path).unwrap(), PathBuf::from("/etc/init.d/bluetooth"));
         before.restore().unwrap();
         assert_eq!(std::fs::read_link(&path).unwrap(), PathBuf::from("/somewhere/else"));
@@ -3490,15 +3600,35 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, "x").unwrap();
         let other = DesktopServices::of(&root, &services).unwrap();
-        let (changed, said) = other.apply(&[]).unwrap();
+        let (changed, said) = other.apply(&services, &none).unwrap();
         assert!(changed.is_empty() && said.is_empty());
-        assert!(other.apply(&services).unwrap_err().contains("not a symbolic link"));
+        assert!(other.apply(&none, &services).unwrap_err().contains("not a symbolic link"));
         other.restore().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "x");
         // A service without its script is not enabled.
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(root.join("init.d/bluetooth")).unwrap();
-        assert!(DesktopServices::of(&root, &services).unwrap().apply(&services).unwrap_err().contains("no service bluetooth"));
+        assert!(DesktopServices::of(&root, &services).unwrap().apply(&none, &services).unwrap_err().contains("no service bluetooth"));
+    }
+
+    #[test]
+    fn the_installer_helper_enables_the_services_of_the_target() {
+        let dir = Scratch::new("installer-services");
+        let root = dir.0.join("target");
+        std::fs::create_dir_all(root.join("etc/init.d")).unwrap();
+        std::fs::create_dir_all(root.join("usr/share/testos")).unwrap();
+        std::fs::write(root.join("etc/init.d/bluetooth"), "#!/bin/sh\n").unwrap();
+        std::fs::write(root.join("usr/share/testos/desktop.services"), "# the desktop\nbluetooth\n").unwrap();
+        assert_eq!(desktop_services_for_installer(&root, "testos").unwrap(), ["enabled service bluetooth from the next start"]);
+        assert_eq!(std::fs::read_link(root.join("etc/runlevels/default/bluetooth")).unwrap(), PathBuf::from("/etc/init.d/bluetooth"));
+        // A second call changes nothing.
+        assert!(desktop_services_for_installer(&root, "testos").unwrap().is_empty());
+        // Without the service script it refuses, and nothing is written.
+        std::fs::remove_file(root.join("etc/init.d/bluetooth")).unwrap();
+        std::fs::remove_file(root.join("etc/runlevels/default/bluetooth")).unwrap();
+        assert!(desktop_services_for_installer(&root, "testos").unwrap_err().contains("no service bluetooth"));
+        // No list on another product: nothing.
+        assert!(desktop_services_for_installer(&root, "other").unwrap().is_empty());
     }
 
     #[test]

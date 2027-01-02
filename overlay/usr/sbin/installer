@@ -1644,15 +1644,10 @@ install_desktop() {
 	# What `ao add <product id>-desktop` installs on this machine, also when it is added later.
 	[ -z "${fw_sound:-}" ] || printf '%s\n' $fw_sound >> "$target$share/desktop.packages" || die "cannot write the packages of the desktop to $target"
 	# F138: with the desktop chosen, the services of its list are enabled in the default
-	# runlevel too. Without it they stay as they are; `ao add <product>-desktop` turns them on.
+	# runlevel too, by the Rust root half (which checks the list and the init scripts); without
+	# it they stay as they are, and `ao add <product>-desktop` turns them on.
 	if [ -n "${desktop_packages:-}" ]; then
-		[ -f "$share/desktop.services" ] || die "no $share/desktop.services on this medium (it is part of the image)"
-		while IFS= read -r s || [ -n "$s" ]; do
-			case $s in '' | '#'*) continue ;; esac
-			[ -x "$target/etc/init.d/$s" ] || die "no service $s in $target"
-			mkdir -p "$target/etc/runlevels/default"
-			ln -sf "/etc/init.d/$s" "$target/etc/runlevels/default/$s"
-		done < "$share/desktop.services"
+		/usr/libexec/os/ao-priv desktop-services --root "$target" || die "cannot enable the services of the desktop in $target"
 	fi
 }
 
