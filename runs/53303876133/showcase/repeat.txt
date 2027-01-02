@@ -1,0 +1,5 @@
+compared                                                 packages  their files      of /etc
+                                                        all other    all other    all other
+A rolled back, and A as it was installed                176     0   5719     0    369     0
+B, and A as it was changed                              179     0   5727     0    379     0
+C, and A rolled back                                    176     0   5719     0    369     0
