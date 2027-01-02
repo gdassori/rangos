@@ -123,12 +123,13 @@ def unanswered(m):
 
 
 def main(q, image):
-    m = Machine(q, image)
+    m = Machine(q, image, q.GUEST_CHECK)
     try:
         if m.start("the installed disk") and m.login():
             checked(m)
             ran(m, asked(m))
             not_asked(m)
+            check("test/guest-check views-disk ran to its end with every check passing (F162)", q.guest_check(m.vm, "views-disk", m.user, 300, m.password))
             unanswered(m)
             m.vm.send("rang power off\n")
             m.ends("the machine is turned off", "guest-shutdown")

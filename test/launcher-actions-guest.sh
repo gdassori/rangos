@@ -20,15 +20,12 @@ i=0
 until ip -4 addr show eth0 2> /dev/null | grep -q 'inet ' || [ "$i" -ge 30 ]; do i=$((i + 1)); sleep 1; done
 echo "NET-ADDR: [$(ip -4 addr show eth0 2> /dev/null | awk '/inet / {print $2}')]"
 
-# --- the fixtures, root's ---------------------------------------------------------------------
-echo "SHIPPED-VIEWS: $(ls "/usr/share/$PRODUCT_ID/views" 2> /dev/null | grep -c '\.view$')"
-printf '%s\n' "$view_src" > /tmp/disk.view
+# --- the fixture, root's ----------------------------------------------------------------------
 doas sh -s "$PRODUCT_ID" <<'ROOTSH'
-mkdir -p "/usr/share/$1/views" "/etc/$1/commands" &&
-	install -m 644 -o root -g root /tmp/disk.view "/usr/share/$1/views/disk.view" &&
+mkdir -p "/etc/$1/commands" &&
 	echo 'boxdemo apk chromium @box "A browser"' > "/etc/$1/commands/demo.cmd"
 ROOTSH
-if [ $? = 0 ]; then ok "the fixtures are in place"; else bad "the fixtures are in place"; fi
+if [ $? = 0 ]; then ok "the fixture is in place"; else bad "the fixture is in place"; fi
 
 # --- query --json ------------------------------------------------------------------------------
 if installed htop; then bad "htop is not installed at the start"; else ok "htop is not installed at the start (apk info -e htop fails)"; fi

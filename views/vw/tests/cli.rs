@@ -105,6 +105,17 @@ fn once_prints_a_sanitised_snapshot_and_exits_0_or_5() {
     );
 }
 
+/// With the `ps` that is here: busybox's where the images are built, a full one elsewhere (F65).
+#[test]
+fn the_view_of_the_processes_lists_all_of_them() {
+    let o = vw(&["run", "--once", concat!(env!("CARGO_MANIFEST_DIR"), "/../examples/processes.view")]);
+    let out = text(&o.stdout);
+    assert_eq!(o.status.code(), Some(0), "{out}");
+    // This process has no terminal in common with the first one, which a bare `ps -o` may leave out.
+    let row = |pid: u32| out.lines().any(|l| l.trim_start().starts_with(&format!("{pid}\t")) && l.split('\t').count() == 4);
+    assert!(row(1) && row(std::process::id()), "{out}");
+}
+
 #[test]
 fn at_most_eight_sources_run_at_once() {
     let dir = std::env::temp_dir().join(format!("vw-cli-{}-many", std::process::id()));

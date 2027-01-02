@@ -107,7 +107,8 @@ fn tui_loop(model: &mut Model, until: Option<&Path>) -> u8 {
         model.tick(now);
         let drawn = match terminal.draw(|f| tui::draw(f, model, &mut ui, now)) {
             Ok(frame) => frame.area.as_size(),
-            Err(_) => break 3,
+            // The terminal is gone: its signal comes with it, if anything of it comes here at all.
+            Err(_) => break if got.load(Ordering::SeqCst) == 0 { 3 } else { 128 + got.load(Ordering::SeqCst) as u8 },
         };
         match model.quit {
             Some(Quit::Normal) => break 0,
@@ -154,6 +155,9 @@ fn tui_loop(model: &mut Model, until: Option<&Path>) -> u8 {
         }
     };
     restore_terminal();
+    // It would show the cursor once more; on a terminal that is gone that fails, and it says so
+    // on the same terminal, which is a panic (F65).
+    std::mem::forget(terminal);
     // The commands still running get SIGTERM, then SIGKILL after 2 s.
     model.stop();
     code

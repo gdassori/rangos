@@ -36,6 +36,28 @@ impl Terminal {
         unsafe { libc::kill(self.pid, signal) };
     }
 
+    /// The window is closed, the connection is lost: the kernel hangs the terminal up.
+    #[allow(dead_code)]
+    pub fn close(&mut self) {
+        // SAFETY: the descriptor is this one's, and is not used again.
+        unsafe { libc::close(self.fd) };
+        self.fd = -1;
+    }
+
+    /// How the program ended, as `waitpid` says it; `None` when it does not end.
+    #[allow(dead_code)]
+    pub fn ended(&self, within: Duration) -> Option<libc::c_int> {
+        let (end, mut status) = (Instant::now() + within, 0);
+        // SAFETY: the process is this one's child, and the status an integer of this frame.
+        while unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) } != self.pid {
+            if Instant::now() > end {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Some(status)
+    }
+
     #[allow(dead_code)]
     pub fn resize(&self, cols: u16, rows: u16) {
         let size = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
@@ -86,7 +108,9 @@ impl Drop for Terminal {
         // SAFETY: the process and the descriptor are this one's.
         unsafe {
             libc::waitpid(self.pid, std::ptr::null_mut(), 0);
-            libc::close(self.fd);
+            if self.fd >= 0 {
+                libc::close(self.fd);
+            }
         }
     }
 }

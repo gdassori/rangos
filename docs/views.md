@@ -59,6 +59,10 @@ a click selects a row or presses a button, the wheel moves through a table or
 a log. A desktop that was installed from a medium without `vw-gui` shows
 views in a terminal window.
 
+A view in `~/.local/share/<product id>/views` has a name, and so have the ones
+that come with the system: `vw run disk`, `vw-gui disk`. Yours is opened if
+both have the same.
+
 Inside a view, Tab moves focus, Up and Down move through table rows, and
 `/` filters a table. Press `?` for the current key help, or Ctrl+C to
 leave the view.
@@ -154,7 +158,9 @@ choosing stages and field names.
 
 ## Related repository material
 
-The repository includes working examples in `views/examples/`. Its showcase
+The repository includes working examples in `views/examples/`. They are the
+views of the system, in `/usr/share/<product id>/views` there: copy one to
+`~/.local/share/<product id>/views` to make it your own. Its showcase
 test captures several real terminal renders using `test/fixtures/showcase/`
 and checks that the captures contain actual expected data.
 
