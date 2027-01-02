@@ -1483,6 +1483,23 @@ install_views() {
 	done
 }
 
+# install_catalog (D07.5, F148): the seed of the catalogue of the commands, copied from this
+# medium with its reviewed entries and its attribution. Without it `vw catalog` knows none of
+# the product's own commands, which no package owns. The same rules.
+install_catalog() {
+	catalog=/usr/share/$PRODUCT_ID/catalog
+	[ -s "$catalog/built.cat" ] || die "no $catalog/built.cat on this medium (it is part of the image)"
+	share=$target/usr/share/$PRODUCT_ID
+	if [ ! -d "$share" ]; then
+		mkdir -p "$share" || die "cannot create $share"
+		chown 0:0 "$share"
+		chmod 755 "$share"
+	fi
+	rm -rf "$share/catalog"
+	cp -Rp "$catalog" "$share/catalog" || die "cannot copy $catalog to $share/catalog"
+	chown -R 0:0 "$share/catalog"
+}
+
 # install_commands (T05.6, D05.6): what the lookup for a command that is not found
 # (`ao which`) needs on the installed system, copied from this medium: the commands
 # database, /usr/share/<product id>/commands, and the two files that make a shell call the
@@ -1747,15 +1764,16 @@ install_ao() {
 	# The launcher's helper (T08.13, D08.10): `rang launcher` starts it by this path.
 	[ -x /usr/libexec/os/os-launcher ] || die "no /usr/libexec/os/os-launcher on this medium (it is part of the image)"
 	[ -x "$target/usr/bin/doas" ] || die "no doas in $target (it is part of the base package set)"
+	# -p: the catalogue knows a file by its path, size and time (F148).
 	for b in ao rang vw; do
-		cp "/usr/bin/$b" "$target/usr/bin/$b"
+		cp -p "/usr/bin/$b" "$target/usr/bin/$b"
 		chown 0:0 "$target/usr/bin/$b"
 		chmod 755 "$target/usr/bin/$b"
 	done
 	# Views in windows of their own (D07.4): on the medium with the desktop only. Without it the
 	# launcher opens them in a terminal window.
 	if [ -x /usr/bin/vw-gui ]; then
-		cp /usr/bin/vw-gui "$target/usr/bin/vw-gui"
+		cp -p /usr/bin/vw-gui "$target/usr/bin/vw-gui"
 		chown 0:0 "$target/usr/bin/vw-gui"
 		chmod 755 "$target/usr/bin/vw-gui"
 	fi
@@ -1767,6 +1785,7 @@ install_ao() {
 	install_agent_defs
 	install_theme
 	install_views
+	install_catalog
 
 	printf '%s\n' "$MIRROR/$BRANCH/main" "$MIRROR/$BRANCH/community" > "$target/etc/apk/repositories"
 

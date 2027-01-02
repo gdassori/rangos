@@ -130,6 +130,7 @@ def main(q, image):
             ran(m, asked(m))
             not_asked(m)
             check("test/guest-check views-disk ran to its end with every check passing (F162)", q.guest_check(m.vm, "views-disk", m.user, 300, m.password))
+            check("test/guest-check catalog ran to its end with every check passing (F148)", q.guest_check(m.vm, "catalog", m.user, 300, m.password))
             unanswered(m)
             m.vm.send("rang power off\n")
             m.ends("the machine is turned off", "guest-shutdown")

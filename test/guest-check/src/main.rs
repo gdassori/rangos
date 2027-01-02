@@ -19,6 +19,7 @@
 //!   fails, when it was changed and on another medium; see `netpack`;
 //! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`,
 //!   and `tiles` for `views-look` and `views-tiles` (T07.10, T08.24);
+//! - `catalog` (F148, test/view-root.sh): the catalogue of the commands on an installed disk; see `catalog`;
 //! - `wifi-...` (F116, test/wifi.sh): a Wi-Fi link that is lost, and a refused passphrase; see `wifi`.
 //!
 //! Under the name `iwd` it checks nothing: it is an iwd that is slow to start (F126, test/wifi.sh);
@@ -26,6 +27,7 @@
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
+mod catalog;
 mod desktop;
 mod image;
 mod lateiwd;
@@ -120,6 +122,7 @@ fn main() -> ExitCode {
         "views-look" => tiles::looks(&mut m, &mut report),
         "views-tiles" => tiles::moves(&mut m, &mut report),
         "views-disk" => views::disk(&mut m, &mut report),
+        "catalog" => catalog::disk(&m, &mut report),
         "wifi-lost" => wifi::lost(&m, &mut report, more),
         "wifi-refused" => wifi::refused(&m, &mut report),
         _ => return usage(),
