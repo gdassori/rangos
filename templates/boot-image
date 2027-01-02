@@ -40,6 +40,9 @@
 # A failure says what is on the ESP after it, and ends with status 1, which kernel-hooks
 # repeats; apk itself ends with status 0 all the same (kernel-hooks never fails a
 # transaction of apk).
+# The image says in its section .osrel what it was made from (BOOT_IMAGE_INPUTS, cli/src/pkg/inputs.rs):
+# a package operation that changed some of it makes the image again (F90). When that cannot be told
+# the image is made all the same, and the next operation makes another one.
 # The machine db key is read only by root to sign the validated image; only the signed PE
 # goes onto the ESP, which can be read by whoever holds the disk. Missing or unusable
 # signing material is a failure, never an unsigned replacement (T09.13).
@@ -67,6 +70,7 @@ MODULES=/lib/modules
 # What of mkinitfs decides how the root is opened.
 INIT=/usr/share/mkinitfs/initramfs-init
 FINDFS=/sbin/nlplug-findfs
+PRIV=/usr/libexec/os/ao-priv
 # What the features of the installer bring into an initramfs, without a leading usr/: the
 # files mkinitfs always makes, programs and libraries, modules and firmware, keymaps.
 KNOWN='^(\.|\.modloop|usr|bin|sbin|lib|dev|etc|media|newroot|proc|run|sys|tmp|init'\
@@ -74,6 +78,8 @@ KNOWN='^(\.|\.modloop|usr|bin|sbin|lib|dev|etc|media|newroot|proc|run|sys|tmp|in
 '|etc/(fstab|group|passwd|mdev\.conf|apk|(apk/keys|modprobe\.d|keymap)(/[^/]+)?))$'
 KEEP=/var/lib/boot-image/modules
 OWED=/var/lib/boot-image/owed
+# In which boot of the machine the last image was made: until the next one `rang update status` asks for it.
+MADE=/var/lib/boot-image/boot
 LOCK=/run/boot-image.lock
 CHECKED=/run/esp.checked
 NOTICE=/run/os/esp.notice
@@ -220,6 +226,7 @@ make_image() {
 	restore_modules
 
 	mountpoint -q "$ESP" || fail "no EFI system partition is mounted at $ESP"
+	why=$("$PRIV" boot-esp 2>&1) || fail "nothing is written to $ESP: $why"
 	now=$(image_version "$IMAGE")
 	kept=$(image_version "$OLD")
 	if [ -n "$now" ]; then
@@ -248,7 +255,11 @@ make_image() {
 	grep -q '^[^#]' "$CMDLINE" 2>/dev/null || fail "no kernel command line in $CMDLINE"
 
 	say "making the boot image of kernel $ver"
-	mkinitfs -q -o "$tmp/initramfs" "$ver" || fail "mkinitfs could not make the initramfs of kernel $ver"
+	# What is asked before mkinitfs reads it, and what of its own tree after: a change in between
+	# makes the image an old one, never one that looks new.
+	inputs=$("$PRIV" boot-inputs) || inputs=
+	mkdir -m 700 "$tmp/tree" || fail "no temporary directory"
+	mkinitfs -q -o "$tmp/initramfs" -k -t "$tmp/tree" "$ver" || fail "mkinitfs could not make the initramfs of kernel $ver"
 
 	# mkinitfs does not notice everything that goes wrong in it: the archive has to be whole
 	# and to hold what opens and mounts the root of this system.
@@ -265,6 +276,11 @@ make_image() {
 		in_initramfs dm-crypt || missing="$missing dm-crypt"
 	fi
 	[ -z "$missing" ] || fail "the initramfs of kernel $ver lacks:$missing"
+
+	of=$("$PRIV" boot-inputs "$tmp/tree") || inputs=
+	rm -rf "$tmp/tree"
+	[ -n "$inputs" ] || say "WARNING: the image will not say what it was made from: the next package operation makes it again" >&2
+	{ cat /etc/os-release && echo "BOOT_IMAGE_INPUTS=\"$inputs $of\""; } > "$tmp/osrel" || fail "cannot read /etc/os-release"
 
 	# The command line of the image: that of the file, without a word of ours in it, and the
 	# word if the initramfs has earned it.
@@ -286,7 +302,7 @@ make_image() {
 	done
 	# Without -k: the version is then the one the kernel file itself has, and is compared.
 	# shellcheck disable=SC2086
-	efi-mkuki -c "$tmp/cmdline" -S "$STUB" -o "$tmp/image" "/boot/vmlinuz-$FLAVOR" $microcode "$tmp/initramfs" ||
+	efi-mkuki -c "$tmp/cmdline" -r "$tmp/osrel" -S "$STUB" -o "$tmp/image" "/boot/vmlinuz-$FLAVOR" $microcode "$tmp/initramfs" ||
 		fail "efi-mkuki could not make the image of kernel $ver"
 	made=$(image_version "$tmp/image")
 	[ "$made" = "$ver" ] || fail "/boot/vmlinuz-$FLAVOR is kernel ${made:-unknown}, the modules are of $ver"
@@ -356,6 +372,7 @@ make_image() {
 		case $v in "$ver" | "$kept") continue ;; esac
 		rm -rf "$d" "${MODULES:?}/$v"
 	done
+	cat /proc/sys/kernel/random/boot_id > "$MADE" || say "WARNING: cannot write $MADE: rang update status will not ask for a restart" >&2
 	rm -f "$OWED"
 	say "$IMAGE starts kernel $ver${kept:+; the image of kernel $kept is kept as $OLD}"
 }

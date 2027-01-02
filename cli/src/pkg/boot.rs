@@ -1,11 +1,14 @@
-//! Whether the boot image is the one of the installed kernel (T05.12, finding F90 (b)).
+//! Whether the boot image is the one of the installed kernel (T05.12, finding F90 (b)), and made
+//! of what is installed now (F90 (a), `inputs`).
 //!
 //! `/usr/libexec/os/boot-image` (T02.18) makes it, started by a hook of apk when the kernel
 //! changes. When that fails apk still ends with status 0: its message is the only sign that
 //! the machine goes on starting the kernel it had. So the package operations look
 //! themselves: the image records the version of its kernel (the section `.uname`), the
-//! kernel package says which one is installed.
-use super::{on_disk, Command, Io, Stdio};
+//! kernel package says which one is installed. What else changes in an image makes it old without
+//! any hook: each operation that was done makes it again at its end (`follow`), and a hook of apk
+//! (`ao-priv boot-image`) for an `apk` by hand.
+use super::{inputs, lock_path, on_disk, Command, Io, Path, Stdio};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 
@@ -34,9 +37,9 @@ pub(super) fn kernel() -> Option<String> {
     Some(release.trim().to_string()).filter(|r| !r.is_empty())
 }
 
-/// The content of the section `.uname` of an EFI image: the version of its kernel. Only the
+/// The text in the section `name` of an EFI image: `.uname` is the version of its kernel. Only the
 /// headers and that section are read. `None` when it is not such an image.
-fn image_kernel(image: &mut (impl Read + Seek)) -> Option<String> {
+fn section(image: &mut (impl Read + Seek), name: &[u8; 8]) -> Option<String> {
     let mut head = Vec::new();
     image.by_ref().take(64 * 1024).read_to_end(&mut head).ok()?;
     let num = |at: usize, len: usize| -> Option<usize> { head.get(at..at.checked_add(len)?).map(|b| b.iter().rev().fold(0, |n, b| n << 8 | *b as usize)) };
@@ -45,13 +48,25 @@ fn image_kernel(image: &mut (impl Read + Seek)) -> Option<String> {
         return None;
     }
     let (sections, optional) = (num(pe + 6, 2)?, num(pe + 20, 2)?);
-    let at = (0..sections).map(|i| pe + 24 + optional + 40 * i).find(|at| head.get(*at..at + 8) == Some(b".uname\0\0"))?;
+    let at = (0..sections).map(|i| pe + 24 + optional + 40 * i).find(|at| head.get(*at..at + 8) == Some(name))?;
     let len = num(at + 8, 4)?.min(num(at + 16, 4)?);
     image.seek(SeekFrom::Start(num(at + 20, 4)? as u64)).ok()?;
-    let mut name = Vec::new();
-    image.take(len.min(256) as u64).read_to_end(&mut name).ok()?;
-    let name = String::from_utf8(name).ok()?;
-    Some(name.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string()).filter(|n| !n.is_empty())
+    let mut text = Vec::new();
+    image.take(len.min(64 * 1024) as u64).read_to_end(&mut text).ok()?;
+    let text = String::from_utf8(text).ok()?;
+    Some(text.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_string()).filter(|t| !t.is_empty())
+}
+
+fn of_image(name: &[u8; 8]) -> Option<String> {
+    section(&mut std::fs::File::open(on_disk(IMAGE)).ok()?, name)
+}
+
+/// Whether the image is made of what is installed now. One that says nothing, of a machine that was
+/// installed before images said it, is not.
+pub(super) fn is_current() -> bool {
+    let said = of_image(b".osrel\0\0");
+    let inputs = said.as_deref().and_then(|s| s.lines().find_map(|l| l.strip_prefix("BOOT_IMAGE_INPUTS="))).map(|v| v.trim_matches('"'));
+    kernel().is_none() || inputs::are(inputs)
 }
 
 /// The installed kernel, when an image has to be made: the one there is of another kernel,
@@ -105,7 +120,7 @@ const WAY_OUT: &str = "What failed is in the lines of boot-image; when that is p
 /// The installed kernel, when the boot image is not of it, or there is none.
 pub(super) fn stale() -> Option<String> {
     let kernel = kernel()?;
-    let image = std::fs::File::open(on_disk(IMAGE)).ok().and_then(|mut f| image_kernel(&mut f));
+    let image = of_image(b".uname\0\0");
     (image.as_deref() != Some(kernel.as_str())).then_some(kernel)
 }
 
@@ -136,10 +151,92 @@ pub(super) fn make(io: &Io) -> bool {
     c.status().is_ok_and(|s| s.success())
 }
 
+/// What is to be done about the image at the end of an operation.
+#[derive(Debug, PartialEq, Eq)]
+enum Step {
+    Nothing,
+    /// It is not right, and that is only said.
+    Say,
+    Make,
+}
+
+/// `owed`: of another kernel, or the last try failed. `tried`: that was in this operation.
+/// `barred`: nothing may be written there now. Then `rang apply`, which `insists`, lets the program
+/// say so each time; any other operation does once, when it is what made the image old.
+fn step(owed: bool, tried: bool, barred: bool, insists: bool, is_current: &dyn Fn() -> bool) -> Step {
+    match owed {
+        true if tried || barred && !insists => Step::Say,
+        true => Step::Make,
+        false if is_current() => Step::Nothing,
+        false => Step::Make,
+    }
+}
+
+/// At the end of an operation of `who` that was done: makes the image again when it is not the one
+/// of what is installed, unless a hook has tried that in this operation and failed. Then `look`.
+pub(super) fn follow(who: &str, before: &Before, insists: bool, io: &mut Io) -> bool {
+    let (owed, mark) = (owed().is_some(), mark());
+    match step(owed, mark.is_some() && mark != before.mark, barred("").is_some(), insists, &is_current) {
+        Step::Nothing => return false,
+        Step::Say => return look(who, before, false, io),
+        Step::Make => {}
+    }
+    io.say(&format!("{who}: {}: making it now", if owed { "the boot image could not be made before" } else { "the boot image is not made of what is installed now" }));
+    let made = make(io);
+    if made && !is_current() {
+        io.fail(&format!("{who}: the new boot image does not say that it is made of what is installed now: the next operation makes it again"));
+        return true;
+    }
+    if made {
+        io.say(&format!("{who}: the boot image was made again: restart the machine to start with it"));
+    }
+    look(who, before, !made, io)
+}
+
+/// For the hook of apk. An operation of ours that runs this apk looks itself, at its end, when its
+/// files of `/etc` are there too. What the hook of the kernel could not make a moment ago is not tried again.
+pub(super) fn follow_apk(io: &mut Io) -> bool {
+    !is_within_ours() && follow("boot-image", &Before { kernel: kernel(), mark: None }, false, io)
+}
+
+/// One of the processes that this one comes from has the lock of our operations open.
+fn is_within_ours() -> bool {
+    let mut pid = std::os::unix::process::parent_id();
+    while pid > 1 {
+        let proc = Path::new("/proc").join(pid.to_string());
+        if std::fs::read_dir(proc.join("fd")).into_iter().flatten().flatten().any(|f| std::fs::read_link(f.path()).is_ok_and(|to| to == lock_path())) {
+            return true;
+        }
+        let status = std::fs::read_to_string(proc.join("status")).unwrap_or_default();
+        pid = status.lines().find_map(|l| l.strip_prefix("PPid:")).and_then(|p| p.trim().parse().ok()).unwrap_or(0);
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn an_image_is_made_when_it_is_old_and_was_not_just_tried() {
+        // owed, tried in this operation, barred, insists, current
+        for (given, want) in [
+            ([false, false, false, false, true], Step::Nothing),
+            ([false, false, true, false, true], Step::Nothing),
+            ([false, false, false, false, false], Step::Make),
+            ([false, false, true, false, false], Step::Make),
+            ([true, false, false, false, true], Step::Make),
+            ([true, true, false, false, true], Step::Say),
+            ([true, true, false, true, false], Step::Say),
+            ([true, false, true, false, false], Step::Say),
+            ([true, false, true, true, false], Step::Make),
+        ] {
+            let [owed, tried, barred, insists, current] = given;
+            assert_eq!(step(owed, tried, barred, insists, &|| current), want, "{given:?}");
+        }
+        step(true, false, false, false, &|| panic!("what is owed needs no look at what it is made of"));
+    }
 
     fn image(sections: &[(&[u8; 8], &[u8])]) -> Vec<u8> {
         let mut f = vec![0u8; 0x400];
@@ -223,15 +320,18 @@ mod tests {
 
     #[test]
     fn the_kernel_of_an_image_is_read_from_its_section() {
+        fn kernel(image: &mut Cursor<impl AsRef<[u8]>>) -> Option<String> {
+            section(image, b".uname\0\0")
+        }
         let good = image(&[(b".osrel\0\0", b"ID=x"), (b".uname\0\0", b"7.3.11-0-lts\n")]);
-        assert_eq!(image_kernel(&mut Cursor::new(&good)).as_deref(), Some("7.3.11-0-lts"));
-        assert_eq!(image_kernel(&mut Cursor::new(image(&[(b".osrel\0\0", b"ID=x")]))), None);
+        assert_eq!(kernel(&mut Cursor::new(&good)).as_deref(), Some("7.3.11-0-lts"));
+        assert_eq!(kernel(&mut Cursor::new(image(&[(b".osrel\0\0", b"ID=x")]))), None);
         // cut off, empty, or another file
-        assert_eq!(image_kernel(&mut Cursor::new(&good[..0x90])), None);
-        assert_eq!(image_kernel(&mut Cursor::new(b"")), None);
-        assert_eq!(image_kernel(&mut Cursor::new(vec![0xff; 5000])), None);
+        assert_eq!(kernel(&mut Cursor::new(&good[..0x90])), None);
+        assert_eq!(kernel(&mut Cursor::new(b"")), None);
+        assert_eq!(kernel(&mut Cursor::new(vec![0xff; 5000])), None);
         let mut far = good.clone();
         far[0x3c..0x40].copy_from_slice(&u32::MAX.to_le_bytes());
-        assert_eq!(image_kernel(&mut Cursor::new(far)), None);
+        assert_eq!(kernel(&mut Cursor::new(far)), None);
     }
 }

@@ -48,7 +48,9 @@ sed -e 's/^LOCK_WAIT=.*/LOCK_WAIT=3/' -e 's/@PRODUCT_ID@/testos/g' /boot-image >
 # per line, "<name> <number of the call>". $F/hold: mkinitfs waits until it is gone, 20 seconds
 # at most. $F/extra: paths of more files in the initramfs, one per line; $F/init and $F/findfs:
 # others in place of its init and its nlplug-findfs. $F/second: a second archive with a key file
-# after the first one. $F/cmdline: the kernel command line of the last image.
+# after the first one. $F/cmdline: the kernel command line of the last image; $F/osrel: what it
+# says of itself. $F/fail.esp: what is mounted is not the ESP; $F/fail.inputs: which question about
+# what goes into the image has no answer.
 cat > /stub/mkinitfs <<'STUB'
 #!/bin/sh
 echo "$PPID" >> /fix/mkinitfs.runs
@@ -68,11 +70,23 @@ touch sbin/cryptsetup "lib/modules/$v/modules.dep" "lib/modules/$v/ext4.ko" "lib
 	if [ -e /fix/second ]; then mkdir second; cd second; echo key > crypto_keyfile.bin; find . | cpio -o -H newc 2>/dev/null; fi
 } | gzip > "$3"
 rm -rf "${t:?}"
+if [ "$5" = -t ]; then echo "of $v" > "$6/made"; fi
 STUB
+# The answer about a tree is what is in it: it was asked when the initramfs was there, and not yet gone.
+mkdir -p /usr/libexec/os; cat > /usr/libexec/os/ao-priv <<'STUB'
+#!/bin/sh
+case "$*" in
+	boot-esp) if [ -e /fix/fail.esp ]; then echo "the partition of this machine (/dev/x1) is not mounted at /boot/efi" >&2; exit 1; fi ;;
+	boot-inputs) ! grep -qx before /fix/fail.inputs 2>/dev/null || exit 1; if [ -s /fix/mkinitfs.runs ]; then echo late; else echo with; fi ;;
+	"boot-inputs "*) ! grep -qx after /fix/fail.inputs 2>/dev/null || exit 1; cat "$2/made" ;;
+	*) exit 2 ;;
+esac
+STUB
+chmod 755 /usr/libexec/os/ao-priv
 cat > /stub/efi-mkuki <<'STUB'
 #!/bin/sh
 [ ! -e /fix/fail.efi-mkuki ] || exit 1
-while getopts c:S:o: o; do case $o in o) out=$OPTARG ;; c) cp "$OPTARG" /fix/cmdline ;; esac; done
+while getopts c:r:S:o: o; do case $o in o) out=$OPTARG ;; c) cp "$OPTARG" /fix/cmdline ;; r) cp "$OPTARG" /fix/osrel ;; esac; done
 shift $((OPTIND - 1))
 cat "$@" > "$out"
 STUB
@@ -147,7 +161,7 @@ system() {
 	mkdir -p /etc/testos/secrets
 	chmod 700 /etc/testos/secrets
 	(umask 077; echo key > /etc/testos/secrets/db.key; echo cert > /etc/testos/secrets/db.crt)
-	rm -f /fix/fail /fix/fail.* /fix/hold /fix/mkinitfs.runs /fix/extra /fix/init /fix/findfs /fix/cmdline /fix/second /fix/break /fix/gzip.calls /fix/gzip.late /run/boot-image.lock
+	rm -f /fix/fail /fix/fail.* /fix/hold /fix/mkinitfs.runs /fix/extra /fix/init /fix/findfs /fix/cmdline /fix/second /fix/break /fix/gzip.calls /fix/gzip.late /fix/osrel /run/boot-image.lock
 	rm -f "/boot/efi/Alpine/$N" "/boot/efi/Alpine/$N.bak" "/boot/efi/Alpine/$N.new"
 	rm -rf /var/lib/boot-image /tmp/boot-image.*
 	mkdir -p $KEEP
@@ -194,6 +208,8 @@ is "control: the published image is the signed output" "$(tail -n1 "$D/$N")" sig
 is "control: the modules are synced before the image is copied, the ESP after the copy and after each rename" "$(tr '\n' ' ' < $F/calls)" "modules cp sync mv sync mv sync "
 is "control: the modules of the two images are there, no others, and no temporary directory" \
 	"$(mods /lib/modules)$(mods $KEEP)$(ls -d /tmp/boot-image.* 2>/dev/null)" "$B $C $B $C "
+is "control: the image says what it was made from, asked before mkinitfs and of its own tree" "$(grep -c . $F/osrel) $(tail -n 1 $F/osrel)" "$(($(grep -c . /etc/os-release) + 1)) BOOT_IMAGE_INPUTS=\"with of $C\""
+is "control: and in which boot it was made" "$(cat /var/lib/boot-image/boot)" "$(cat /proc/sys/kernel/random/boot_id)"
 is "the lock is a file of root alone" "$(stat -c '%a %U' $LOCK 2>&1)" "600 root"
 
 # --- 2. One run at a time. ---
@@ -266,6 +282,20 @@ outcome "the copy to the ESP fails" 1 "$UNTOUCHED" "$NOT" "$AGAIN"
 is "and it says how much was needed and how much is free" "$(printf '%s\n' "$out" | grep -cE '^boot-image: ERROR: cannot write the image to /boot/efi: it needs [0-9]+ KiB, [0-9]+ KiB are free$')" 1
 system; : > $F/fail.modules; run
 outcome "the modules cannot be synced: no image is written" 1 "$UNTOUCHED" "ERROR: cannot sync /lib/modules before the new image is written" "$NOT" "$AGAIN"
+# F178: another file system in the place of the ESP.
+system; : > $F/fail.esp; run
+outcome "what is mounted there is not the partition of this machine: nothing is written to it" 1 "$UNTOUCHED" \
+	"ERROR: nothing is written to /boot/efi: the partition of this machine (/dev/x1) is not mounted at /boot/efi" "$NOTHING" "$AGAIN"
+is "and nothing was begun" "$(runs)$(cat $F/calls)" 0
+run --unchecked
+outcome "nor with --unchecked" 1 "$UNTOUCHED" "$NOTHING"
+# F90: what the image is made of is not known. An image of the kernel is better than none.
+for half in before after; do
+	system; echo $half > $F/fail.inputs; run
+	outcome "what it is made of cannot be told ($half mkinitfs): the image is made, and it is said" 0 "$NEW" "$DONE" \
+		"WARNING: the image will not say what it was made from: the next package operation makes it again"
+	is "and it says nothing that could be taken for an answer" "$(grep -cE '^BOOT_IMAGE_INPUTS="[^ ]+ [^ ]+' $F/osrel)" 0
+done
 # F93: the word that the ESP is in order is not there: nothing is written to it. With a notice of
 # the check its first line is the reason.
 UNCHECKED="ERROR: nothing is written to /boot/efi now: it was not checked at this boot. Start the machine again, which checks it"
@@ -286,7 +316,7 @@ outcome "/run cannot be written, an old word and the file of the lock are there:
 is "both were there" "$left" "boot-image.lock esp.checked "
 is "the run that failed leaves the mark rang apply goes by (T05.12)" "$(ls /var/lib/boot-image)" "$(printf 'modules\nowed')"
 : > /run/esp.checked; run
-is "and the next one that makes the image takes it away" "$rc $(ls /var/lib/boot-image)" "0 modules"
+is "and the next one that makes the image takes it away" "$rc $(ls /var/lib/boot-image | tr '\n' ' ')" "0 boot modules "
 system; rm /run/esp.checked; run --unchecked
 outcome "--unchecked, for the installer and the live medium: the image is made" 0 "$NEW" "$D/$N starts kernel $C; the image of kernel $B is kept as $D/$N.bak"
 system; echo "sync 1" > $F/fail; run

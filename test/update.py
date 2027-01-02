@@ -304,7 +304,7 @@ echo "AFTER: $(image)"
 try_ STATUS rang update status
 """, 900)
     check("a kernel of which no boot image can be made: apply says so (5), with the old image in place, and that a restart is needed",
-          rc(out, "APPLY") == "5" and "no boot image was made of the new kernel 999.0.0-0-lts" in said(out, "APPLY") and field(out, "BEFORE") == field(out, "AFTER")
+          rc(out, "APPLY") == "5" and "the boot image is not the one of the installed kernel, 999.0.0-0-lts" in said(out, "APPLY") and field(out, "BEFORE") == field(out, "AFTER")
           and "restart: needed: kernel 999.0.0-0-lts is installed" in said(out, "STATUS"), out)
 
 

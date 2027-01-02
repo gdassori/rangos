@@ -1,3 +1,5 @@
 # The boot loader on the ESP follows its package, with Secure Boot on: an apply, an update, a rollback
-# and an apk by hand, a full and an unchecked ESP, and the power cut in the middle (one disk, six starts).
+# and an apk by hand, a full and an unchecked ESP, and the power cut in the middle (one disk, eight starts).
+# On the same disk F90 and F178: the boot image is made again when microcode or cryptsetup changed without a
+# new kernel, and is written to no other file system.
 test/loader-upgrade.sh
