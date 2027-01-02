@@ -552,6 +552,10 @@ efi() {
   echo "built $OUT/$PRODUCT_ID.efi"
 }
 
+# volume_label: that of the ISO and its ESP: uppercased PRODUCT_ID, truncated to the 11 chars FAT
+# allows.
+volume_label() { printf %s "$PRODUCT_ID" | tr a-z A-Z | cut -c1-11; }
+
 iso() {
   # Never wrap a pre-existing test UKI in a release ISO (or the reverse). The
   # rootfs and kernel can be reused; the UKI must be built in the requested mode.
@@ -559,8 +563,7 @@ iso() {
   need_epoch
   install_tools
   esp=$OUT/.esp.img
-  # Volume label: uppercased PRODUCT_ID, truncated to the 11 chars FAT allows.
-  label=$(printf %s "$PRODUCT_ID" | tr a-z A-Z | cut -c1-11)
+  label=$(volume_label)
   # FAT ESP sized to fit the UKI (+ 4 MiB for FAT metadata, rounded up to MiB).
   kb=$(( ($(stat -c %s "$OUT/$PRODUCT_ID.efi") / 1024 / 1024 + 5) * 1024 ))
   rm -f "$esp" "$OUT/$PRODUCT_ID.iso"
@@ -853,7 +856,7 @@ builddate = $EPOCH
 size = 0
 arch = noarch
 origin = $stub
-license = MIT
+license = Apache-2.0
 provides = initramfs-generator
 datahash = $datahash
 EOF
@@ -985,7 +988,10 @@ rootfs() {
   done < "$OUT/.overlay.list"
   done
   rm -f "$OUT/.overlay.list"
-  if has_net_pack; then net_pack "$OUT/rootfs"; fi
+  if has_net_pack; then
+    net_pack "$OUT/rootfs"
+    sed -i "s|@VOLUME_LABEL@|$(volume_label)|g" "$OUT/rootfs/usr/lib/udev/rules.d/90-net-pack.rules" || die "cannot write the rule of the network pack"
+  fi
   # What the installed system has in common with the hardware variants (T11.21): the installer
   # copies it to the disk from here, whichever variant it runs on. Any other file of
   # overlay-hw/ is for the medium only.

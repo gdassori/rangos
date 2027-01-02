@@ -1,7 +1,7 @@
 {
   "name": "@PRODUCT_ID@-repository-info",
-  "version": "0.1.0-r0",
+  "version": "0.1.0-r1",
   "description": "Stable repository information",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "epoch": 1798416000
 }

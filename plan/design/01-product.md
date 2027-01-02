@@ -152,7 +152,7 @@ Sources read or fetched 2026-12-24. "Take" = what we adopt; "Differ" = what we d
 ### D01.7 License, NOTICE and trademark
 - Code: Apache-2.0 (ruling). Repository root has `LICENSE`, `NOTICE` and `THIRD_PARTY.md`.
 - `NOTICE` lists our copyright line and required attributions: tldr-pages data (CC BY 4.0,
-  D8), Alpine packages are redistributed under their own licenses and listed in the image
+  D8), the mise registry (MIT), Alpine packages are redistributed under their own licenses and listed in the image
   `/usr/share/PRODUCT_ID/licenses/` (generated from the apk database at build time; a build gate
   fails if a package has no license field).
 - Source offer: the image contains GPL software (Linux, busybox). Each release publishes the

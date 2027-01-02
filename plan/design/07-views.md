@@ -416,6 +416,31 @@ already use for their own `/data/*` paths:
 - Not in v1.0: ratings, auto-update of installed views, a web UI beyond the GitHub README.
 - Rejected: an app store (principle 2); auto-running views from URLs; unreviewed pushes.
 
+### D07.12 Live views: tiles that find their places (ruling 1.56, T07.10)
+- **Tiles.** In `vw-gui` a view is a set of tiles: a table, list, log or chart is one, lines that stand together are
+  one, and buttons belong to the tile before them. The file says nothing about places (D07.2: free
+  positioning stays rejected); `view-core` works them out, once for every renderer, from the size of the window and
+  the kinds of the widgets: as many columns as have room, three at most, in file order from top to
+  bottom and then to the next column, the columns as equal in height as that order allows. A narrow window has the one
+  column of D07.4.
+- **When they move.** The window gets another size; the file changes; a person enlarges the tile with the keyboard (`z`)
+  or puts it back; a source begins or stops having rows. Rows that only change in number move no tile. While the
+  pointer or a key is in use, what data alone would move waits. While a question is open everything stands still.
+- **How they move.** From where they are to where they belong, all at once, without a jump when the next change comes
+  before the end. The numbers are in the drawing (`motion.md` of T07.10, taken in here with the build) and follow
+  `motion_ms` of `rang theme --json`: with motion off a tile is at its place at once. A button that has not arrived
+  cannot be pressed.
+- **Live file.** An open view looks at its file four times a second. A new text that passes `check` takes the place of
+  the old one; what is the same widget keeps its rows, selection, filter, scroll and values. One that does
+  not pass changes nothing, and the line at the bottom says why. While a question is open or an action runs it waits.
+- **A new command needs a yes.** Opening a view is the consent to what its file says. A program that may write the file
+  but not run commands (an agent in its sandbox) would otherwise run them through an open view. So a text whose
+  commands are not all in the one that was accepted, sources and actions, with their `confirm` and `root`, is shown
+  as a question that lists the new ones; until the yes the old view stays. Changes of order, title and labels need none.
+- Rejected: places or sizes in the file (agents get them wrong, and they fit one window only); the
+  compositor moving real windows (sway has no motion, and a view is one window); inotify (one more way to fail for a
+  file that is looked at four times a second).
+
 ## Interfaces
 - Area 5: the catalogue seeds from the commands DSL descriptions (D8); `command-not-found` may
   offer a view; `vw` and catalogue builder are packaged by area 5 as part of core.
@@ -451,3 +476,4 @@ already use for their own `/data/*` paths:
 - T07.7 Wayland renderer spike then build (D07.4). Depends: T07.3, area 8 graphics image. Done-check: hello window of egui built in Alpine runs under sway in QEMU; size and RSS recorded here; then the 5 shipped views render and `grim` screenshots are committed. Out of scope: GPU performance.
 - T07.8 Gallery repo, `vw install`, provenance and untrusted mode (D07.11), `vw lint --policy`. Depends: T07.2. Done-check: installing a gallery view stores `#! from`; its actions all prompt; `vw lint --policy` fails on a sample with `sh -c`.
 - T07.9 `root` modifier and broker client (D07.9). Depends: T06.2 (broker), T07.2. Done-check: a `root` action reaches the broker with the argv and a view hash; without the broker it prints `not run: no broker`; `sudo` as a literal first word is a check error.
+- T07.10 Live views: tiles that find their places, with motion, and a live file (D07.12). Depends: T07.7; the drawing after or with T08.24. Done-check and steps: in `plan/tasks.md`. Out of scope: places in the file; motion in the terminal.
