@@ -240,9 +240,14 @@ rm $G/index.lock; : > $G/index.lock
 index=$(sha256sum $G/index); inode=$(stat -c %i $G/index.lock)
 rang apply >/tmp/log 2>&1 && rc=0 || rc=$?
 check "ours was removed, and the lock there is another git's: refused, neither it nor the index is touched, and what to type is said" \
-	eval '[ $rc = 1 ] && [ "$(stat -c %i $G/index.lock)" = "$inode" ] && [ "$(sha256sum $G/index)" = "$index" ] && says "If nobody staged them, as root: git -C /etc restore --staged -- /etc/.*; nothing was changed"'
+	eval '[ $rc = 1 ] && [ "$(stat -c %i $G/index.lock)" = "$inode" ] && [ "$(sha256sum $G/index)" = "$index" ] && says "If nobody staged them, as root: git --literal-pathspecs -C /etc restore --staged -- /etc/.*; nothing was changed"'
+cp /tmp/log /tmp/refused
+rang generations >/tmp/log 2>&1 && rc=0 || rc=$?
+check "rang generations shows its list there, says the same and is no success" \
+	eval '[ $rc = 1 ] && [ "$(stat -c %i $G/index.lock)" = "$inode" ] && [ "$(sha256sum $G/index)" = "$index" ] && says "^rang generations: an operation was stopped" && says "$(git rev-parse --short=7 HEAD)"'
+cp /tmp/refused /tmp/log
 rm $G/index.lock
-typed=$(sed -n 's/.*as root: \(git -C .*\); nothing was changed$/\1/p' /tmp/log)
+typed=$(sed -n 's/.*as root: \(git --literal-pathspecs -C .*\); nothing was changed$/\1/p' /tmp/log)
 sh -c "$typed" >/tmp/log 2>&1 || true
 rang apply >/tmp/log 2>&1 && rc=0 || rc=$?
 check "that command, typed, settles it" eval '[ $rc = 0 ] && settled && says "nothing to do"'

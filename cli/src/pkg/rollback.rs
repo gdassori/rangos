@@ -297,13 +297,15 @@ pub(super) fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write
 
 fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
     // Reading waits too: a list made in the middle of a change would be wrong.
+    let mut settled = true;
     let taken = lock_for(&format!("rang {verb}"), io).and_then(|held| match settle::settle(&format!("rang {verb}"), io) {
         // A list can be made whatever a stopped operation left of git's index.
         Err(msg) if a.gen.is_none() => {
             io.fail(&msg);
+            settled = false;
             Ok(held)
         }
-        settled => settled.map(|()| held),
+        done => done.map(|()| held),
     });
     let _lock = match taken {
         Ok(l) => l,
@@ -317,7 +319,7 @@ fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
         return 1;
     }
     match &a.gen {
-        None => list(a, io),
+        None => list(a, settled, io),
         Some(word) => {
             let image = boot::before();
             let done = rollback(word, io);
@@ -344,17 +346,19 @@ fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
     }
 }
 
-fn list(a: &Args, io: &mut Io) -> u8 {
+/// `settled`: git's index is right (`settle`). If not, that was said, it is no success, and what a
+/// rollback left is only looked at: its note stays until the index has followed its commit.
+fn list(a: &Args, settled: bool, io: &mut Io) -> u8 {
     match generations().and_then(|gens| Ok((gens, installed_pkgs()?))) {
         Ok((gens, installed)) => {
             let files = cache::files();
             let _ = if a.json { writeln!(io.out, "{}", json(&gens, &installed, &files)) } else { write!(io.out, "{}", text(&gens, a.all, &installed, &files)) };
             // The list is right whatever that says; but nobody is to take it for all there is to say.
-            match Halted::here() {
-                Ok(None) => 0,
+            match if settled { Halted::here() } else { Halted::standing() } {
+                Ok(None) => u8::from(!settled),
                 Ok(Some(h)) => {
                     io.fail(&format!("rang generations: {}", h.advice()));
-                    0
+                    u8::from(!settled)
                 }
                 Err(e) => {
                     io.fail(&format!("rang generations: whether a rollback was not finished is not known: {e}"));
@@ -455,6 +459,13 @@ impl Halted {
         Ok(Some(halted))
     }
 
+    /// `here`, where nothing may be ended or tidied.
+    fn standing() -> Result<Option<Halted>, String> {
+        let Some(halted) = Halted::read()? else { return Ok(None) };
+        let done = halted.commit.as_ref().is_some_and(|c| in_history(c).unwrap_or(false));
+        Ok((!done).then_some(halted))
+    }
+
     /// Whether apk's database can be believed about the packages this one changes.
     fn believed(&self) -> bool {
         self.synced || !self.boot.is_empty() && self.boot == this_boot()
@@ -522,10 +533,7 @@ pub(super) fn unfinished() -> Result<(), String> {
 /// `unfinished`, for who only asks and does not hold the lock: a rollback may be at work right
 /// now, so nothing is ended or tidied here.
 pub(super) fn under_way() -> Result<(), String> {
-    match Halted::read()? {
-        Some(h) if !h.commit.as_ref().is_some_and(|c| in_history(c).unwrap_or(false)) => Err(h.advice()),
-        _ => Ok(()),
-    }
+    Halted::standing()?.map_or(Ok(()), |h| Err(h.advice()))
 }
 
 /// A new, empty directory for a rollback.
@@ -1451,7 +1459,7 @@ mod tests {
         std::fs::write(dir.0.join("lib/apk/db/installed"), "C:Q1a=\nP:a\nV:1-r0\n\n").unwrap();
         let listed = || {
             let (mut out, mut err) = (Vec::new(), Vec::new());
-            let status = list(&Args::default(), &mut Io { out: &mut out, err: &mut err, json: false });
+            let status = list(&Args::default(), true, &mut Io { out: &mut out, err: &mut err, json: false });
             (status, String::from_utf8(out).unwrap().contains(&head[..7]), String::from_utf8(err).unwrap())
         };
         assert_eq!(listed(), (0, true, String::new()));
@@ -1459,6 +1467,28 @@ mod tests {
         std::fs::write(work_dir().join("note"), "?").unwrap();
         let (status, there, said) = listed();
         assert!((status, there) == (1, true) && said.contains("is malformed"), "{said}");
+    }
+
+    // A rollback was killed when its commit was made and git's index had not followed, and the
+    // lock there is another git's: the list says so, and the note of the rollback stays.
+    #[test]
+    fn a_list_while_gits_index_is_not_right_ends_nothing_and_is_no_success() {
+        let Some((dir, head)) = scratch("unsettled") else { return };
+        std::fs::create_dir_all(dir.0.join("lib/apk/db")).unwrap();
+        std::fs::write(dir.0.join("lib/apk/db/installed"), "C:Q1a=\nP:a\nV:1-r0\n\n").unwrap();
+        let listed = |settled: bool| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let status = list(&Args::default(), settled, &mut Io { out: &mut out, err: &mut err, json: false });
+            (status, String::from_utf8(out).unwrap().contains(&head[..7]), String::from_utf8(err).unwrap())
+        };
+        assert_eq!(listed(false), (1, true, String::new()));
+        std::fs::create_dir_all(work_dir()).unwrap();
+        let h = Halted { to: "a".repeat(40), from: "b".repeat(40), boot: String::new(), synced: true, commit: None };
+        h.write().unwrap();
+        assert_eq!(listed(false), (1, true, format!("rang generations: {}\n", h.advice())));
+        Halted { commit: Some(head.clone()), ..h }.write().unwrap();
+        assert_eq!(listed(false), (1, true, String::new()));
+        assert!(work_dir().join("note").exists());
     }
 
     #[test]

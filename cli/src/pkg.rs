@@ -1948,8 +1948,13 @@ impl IndexLock {
     }
 
     /// The lock file becomes the index: one rename, which is the index's update and the
-    /// lock's release at once. When it fails the lock is still held.
+    /// lock's release at once. Moving the branch takes a while, and somebody may have removed
+    /// our lock meanwhile: what is there then is another's, and stays. When this fails the
+    /// index is as it was.
     fn becomes(&self, index: &Path) -> Result<(), String> {
+        if !branch::one_file(&self.path, &settle::own(&self.git_dir)) {
+            return Err(format!("the lock on git's index, {}, was removed by somebody while this ran", self.path.display()));
+        }
         std::fs::rename(&self.path, index).map_err(|e| format!("cannot rename {} to {}: {e}", self.path.display(), index.display()))?;
         // On the disk before the note goes, whatever order the file system keeps.
         let _ = std::fs::File::open(&self.git_dir).and_then(|d| d.sync_all());
@@ -3883,6 +3888,30 @@ mod tests {
         repo.nothing_left();
         assert_eq!(std::fs::read(repo.at("shells")).unwrap(), b"/bin/sh\n# and written on\n");
         assert_eq!(repo.text(&["status", "--porcelain", "--untracked-files=all"]), "MM shells\n");
+        repo.ran();
+    }
+
+    // Our lock on the index goes while git moves the branch, and another git has its own there
+    // when the branch has moved: that is not taken for the index, and the branch goes back.
+    #[test]
+    fn a_lock_that_became_somebody_elses_does_not_become_the_index() {
+        let Some(repo) = Repo::new("a_lock_that_became_somebody_elses") else { return };
+        repo.write("shells", b"/bin/sh\n/bin/ksh\n");
+        let (old, new, paths) = repo.build(&repo.hold(&["shells"]), "busybox\n", "# world: busybox\n", "add: ksh");
+        let (lock, hook, index) = (repo.at(".git/index.lock"), repo.at(".git/hooks/reference-transaction"), repo.index());
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        for theirs in ["echo theirs > .git/index.lock", ""] {
+            std::fs::write(&hook, format!("#!/bin/sh\ncd '{}' && [ \"$1\" = committed ] && rm -f .git/index.lock\n{theirs}\nexit 0\n", repo.root.display())).unwrap();
+            std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+            let Err(e) = publish(&old, &new, &paths, "add: ksh") else { panic!("the index lock of somebody else became the index") };
+            assert!(e.why.contains("was removed by somebody while this ran") && e.left.is_empty(), "{} {:?}", e.why, e.left);
+            assert_eq!((repo.head(), repo.index()), (old.clone(), index.clone()));
+            assert_eq!(std::fs::read(&lock).ok().as_deref(), (!theirs.is_empty()).then_some(b"theirs\n".as_slice()));
+            let _ = std::fs::remove_file(&lock);
+            repo.nothing_left();
+        }
+        std::fs::remove_file(&hook).unwrap();
+        assert_eq!(publish(&old, &new, &paths, "add: ksh").map_err(|e| e.why), Ok(Vec::new()));
         repo.ran();
     }
 

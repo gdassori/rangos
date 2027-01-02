@@ -265,7 +265,9 @@ design (9, 6); views (7).
   note says which branch, from which to which), branch and index move to it, with what somebody
   had staged; if not, only our lock goes. If ours was removed by hand meanwhile, or the branch
   went elsewhere, or HEAD names another one now, even at the same commit, nothing is touched and
-  the message says what to type. `rang diff` repairs nothing. What HEAD names is compared once
+  the message says what to type; `rang generations` still shows its list then, ends with 1 and
+  leaves the note of a rollback. Our lock is looked at once more right before it becomes the
+  index, also in an operation that was not stopped. `rang diff` repairs nothing. What HEAD names is compared once
   more when git has its lock on HEAD, so it holds up to the move.
 - A program we start may outlive us when we are killed. So a file that one writes (the index a
   commit is built in, the copy of git's index, the indexes of apk) has a name with the process id

@@ -82,7 +82,10 @@ pub(super) fn settle(who: &str, io: &mut Io) -> Result<(), String> {
     // looks at it next, and says what that means for it.
     let Ok(git_dir) = git_dir() else { return Ok(()) };
     sweep(&run_dir(), COMMIT_INDEX);
-    if let Some(done) = settle_in(&git_dir, branch::WAIT).map_err(|e| format!("{who}: {e}; nothing was changed"))? {
+    let last = || git_out(&["rev-parse", "--verify", "HEAD"]).ok();
+    let was = last();
+    let done = settle_in(&git_dir, branch::WAIT);
+    if let Some(done) = done.map_err(|e| format!("{who}: {e}; {}", if last() == was { "nothing was changed" } else { "the commit itself is made" }))? {
         io.say(&format!("{who}: {done}"));
     }
     Ok(())
@@ -167,7 +170,7 @@ fn settle_in(git_dir: &Path, wait: Duration) -> Result<Option<String>, String> {
         if !behind.is_empty() {
             let paths: Vec<String> = behind.iter().map(|p| shell_word(p)).collect();
             return Err(format!(
-                "an operation was stopped while it recorded its change in {ETC} as {}, its lock on git's index was removed, and the index has the files of before: git shows that as staged changes. If nobody staged them, as root: git -C {ETC} restore --staged -- {}",
+                "an operation was stopped while it recorded its change in {ETC} as {}, its lock on git's index was removed, and the index has the files of before: git shows that as staged changes. If nobody staged them, as root: git --literal-pathspecs -C {ETC} restore --staged -- {}",
                 commit(),
                 paths.join(" ")
             ));
@@ -381,7 +384,7 @@ mod tests {
         let index = s.repo.index();
         for _ in 0..2 {
             let e = s.settle().unwrap_err();
-            assert!(e.ends_with("If nobody staged them, as root: git -C /etc restore --staged -- /etc/apk/world.lock /etc/shells"), "{e}");
+            assert!(e.ends_with("If nobody staged them, as root: git --literal-pathspecs -C /etc restore --staged -- /etc/apk/world.lock /etc/shells"), "{e}");
             assert_eq!(s.repo.index(), index);
         }
         // What the message says to type.
