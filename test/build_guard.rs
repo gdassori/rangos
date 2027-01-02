@@ -1,9 +1,11 @@
-//! How `build.sh` stops (F130, F124), with the real command in the build's own container, on a copy
+//! How `build.sh` stops (F130, F124, F62), with the real command in the build's own container, on a copy
 //! of what it reads until it has its packages:
 //!   - a mirror that cannot be reached is tried three times and named as the reason, and the lock
 //!     file is not called stale;
 //!   - next to another build in the same checkout it does not start, and changes nothing there; when
-//!     that one is gone, also by a kill, the next one starts.
+//!     that one is gone, also by a kill, the next one starts;
+//!   - a command that fails in one of its functions stops it there, also when that function was
+//!     called by another one. Such a command is planted at the start of the function.
 //! The container has no network, so no build gets further than the packages it cannot fetch.
 //!
 //! Usage: build_guard <checkout>   (test/build-guard.sh compiles and runs it)
@@ -49,6 +51,31 @@ fn beside(s: &Said) -> Result<(), String> {
     if s.status == Some(1) && s.text.trim_end() == BESIDE { Ok(()) } else { Err("it was not refused with that line alone".into()) }
 }
 
+/// The command and the function that it comes to, where the planted command stands.
+const PLANTS: [(&str, &str); 12] = [
+    ("rootfs", "rootfs"), ("efi", "efi"), ("iso", "efi"), ("sbom", "rootfs"), ("all", "rootfs"), ("lock", "lock"), ("cli", "install_tools"), ("views", "install_tools"),
+    ("os-verify", "install_tools"), ("guest-check", "install_tools"), ("rollback-check", "install_tools"), ("wallpaper", "install_tools"),
+];
+const WENT_ON: &str = "the build went on after a command that failed";
+
+/// `script` with a failing command at the start of `function`, and a line that says it was passed over.
+fn planted(script: &str, function: &str) -> Option<String> {
+    let head = format!("\n{function}() {{\n");
+    (script.matches(&head).count() == 1).then(|| script.replace(&head, &format!("{head}  echo 'planted'; false\n  echo '{WENT_ON}'\n")))
+}
+
+fn stopped(s: &Said) -> Result<(), String> {
+    if !s.text.lines().any(|l| l == "planted") {
+        Err("it did not come to the planted command".into())
+    } else if s.text.contains(WENT_ON) {
+        Err("it went on after a command that failed".into())
+    } else if s.status != Some(1) {
+        Err("the exit status is not 1".into())
+    } else {
+        Ok(())
+    }
+}
+
 /// The value of a plain `NAME="value"` of recipe.conf.
 fn recipe(text: &str, name: &str) -> Option<String> {
     let value = text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix('='))?;
@@ -79,10 +106,10 @@ impl Fixture {
         Ok(Said { status: out.status.code(), text })
     }
 
-    fn build(&self) -> Result<Said, String> {
+    fn build(&self, command: &str) -> Result<Said, String> {
         let me = fs::metadata(&self.dir).map_err(|e| e.to_string())?;
         let (uid, gid) = (format!("HOST_UID={}", me.uid()), format!("HOST_GID={}", me.gid()));
-        self.docker(&["-e", "SOURCE_DATE_EPOCH=1", "-e", &uid, "-e", &gid], &["sh", "/src/build.sh", "rootfs"])
+        self.docker(&["-e", "SOURCE_DATE_EPOCH=1", "-e", &uid, "-e", &gid], &["sh", "/src/build.sh", command])
     }
 
     /// Another container has the lock of the checkout, as a build has it, until it is killed.
@@ -141,18 +168,26 @@ fn run(root: &Path) -> Result<bool, String> {
             println!("FAIL - {what}: {why}; exit status {:?}:\n{}", s.status, s.text);
         }
     };
-    let s = f.build()?;
+    let s = f.build("rootfs")?;
     tell("a mirror that cannot be reached is tried three times and named as the reason, not the lock file", &s, no_mirror(&s, &mirror));
 
     f.occupy()?;
-    let s = f.build()?;
+    let s = f.build("rootfs")?;
     let owner = fs::metadata(f.src.join("out")).map(|m| (m.uid(), m.gid())).map_err(|e| format!("out: {e}"))?;
     let untouched = if owner == (7, 7) { Ok(()) } else { Err(format!("out/ belongs to {owner:?} now")) };
     tell("a second build in the same checkout is refused, and changes no owner in out/", &s, beside(&s).and(untouched));
 
     f.leave();
-    let s = f.build()?;
+    let s = f.build("rootfs")?;
     tell("when the other one is gone, even killed, the next build starts", &s, started(&s));
+
+    let script = fs::read_to_string(root.join("build.sh")).map_err(|e| format!("build.sh: {e}"))?;
+    for (command, function) in PLANTS {
+        let with = planted(&script, function).ok_or(format!("build.sh has no function {function}"))?;
+        fs::write(f.src.join("build.sh"), with).map_err(|e| format!("build.sh: {e}"))?;
+        let s = f.build(command)?;
+        tell(&format!("{command}: a command that fails in {function} stops the build"), &s, stopped(&s));
+    }
     Ok(good)
 }
 
@@ -201,6 +236,17 @@ mod tests {
         assert!(beside(&said(0, BESIDE)).is_err());
         assert!(beside(&said(1, &format!("{TRIES}{BESIDE}\n"))).is_err());
         assert!(beside(&said(1, "")).is_err());
+    }
+
+    #[test]
+    fn a_failing_command_is_planted_once_and_has_to_stop_the_build() {
+        let script = "x() {\n  a\n}\n\nrootfs() {\n  b\n}\n";
+        assert_eq!(planted(script, "rootfs").unwrap(), format!("x() {{\n  a\n}}\n\nrootfs() {{\n  echo 'planted'; false\n  echo '{WENT_ON}'\n  b\n}}\n"));
+        assert_eq!(planted(script, "efi"), None);
+        assert_eq!(stopped(&said(1, "planted\n")), Ok(()));
+        assert!(stopped(&said(0, "planted\n")).is_err());
+        assert!(stopped(&said(1, "something else\n")).is_err());
+        assert!(stopped(&said(1, &format!("planted\n{WENT_ON}\n"))).is_err());
     }
 
     #[test]
