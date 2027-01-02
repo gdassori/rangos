@@ -1044,7 +1044,7 @@ The CI pages with a division into sections, thumbnails, charts and better readab
 
 ### T10.15 Repeatability test: machine A changed, machine B rebuilt from it, compared [M4]
 Repeatability test: machine A changed, machine B rebuilt from it, compared (ruling 1.32, X22). Detail: `plan/design/00-cross-area.md` X22 and `plan/design/10-quality.md`.
-- Status: [ ]
+- Status: [~] claimed 2027-01-02 by the orchestrator, branch task/T10.15: `test/rebuild.sh repeat`, the checks in test/guest-check/src/repeat.rs; unit tests pass, the first run in local virtual machines has started
 - Depends: T11.19, T05.12, T05.13
 - Done-check: in CI and locally: install A, apply three `ao` changes, `rang rebuild` B from A's `/etc`; the package file hashes of A and B are equal (`apk audit` clean on both, `apk info -v` equal), `rang diff` clean on B; then `rang rollback` on A to its first generation offline and compare with a fresh install of that generation; the report goes into the T10.14 run pages.
 - Out of scope: hardware differences.
