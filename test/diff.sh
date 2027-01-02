@@ -524,8 +524,8 @@ if all "$out" "KEYNEW-RC=1" "KEYNEW-SECTIONS: [error etc ]" "KEYIN-RC=1" "KEYIN-
 else
 	bad "the same key when no ignore rule names it, and after it was committed: an error, exit 1; ignored again, or taken out again, nothing is found"
 fi
-if all "$out" "SHADOW-APPLY-RC=1" "KEYNEW-APPLY-RC=1" "KEY-APPLY-RC=1" && rline "$out" 'SHADOW-APPLY: rang apply: .* must not be \(shadow\): unstage it .*' &&
-	rline "$out" 'KEY-APPLY: rang apply: .* must not be \(ssh/ssh_host_ed25519_key\): unstage it .*' &&
+if all "$out" "SHADOW-APPLY-RC=1" "KEYNEW-APPLY-RC=1" "KEY-APPLY-RC=1" && rline "$out" 'SHADOW-APPLY: rang apply: .* must not be \(shadow\): unstage it: doas git -C /etc restore --staged \. ; .*' &&
+	rline "$out" 'KEY-APPLY: rang apply: .* must not be \(ssh/ssh_host_ed25519_key\): unstage it: doas git -C /etc restore --staged \. ; .*' &&
 	rline "$out" 'KEYNEW-APPLY: rang apply: .* must not be committed \(ssh/ssh_host_ed25519_key\): as root, name it in /etc/\.gitignore .*'; then
 	ok "the same three: rang apply refuses, and does not say to commit them"
 else
