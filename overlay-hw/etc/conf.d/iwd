@@ -1,0 +1,14 @@
+# After NetworkManager, not before it as the package has it: NetworkManager takes iwd's list of
+# objects as soon as iwd is on the bus, and misses a network that iwd joins while it reads the list.
+# Then Wi-Fi stays at "connecting" until somebody asks. Right after its start iwd cannot have joined
+# one yet (F182, D03.5). So that NetworkManager waits for an iwd that is not there yet, there is
+# /usr/local/share/dbus-1/system-services/net.connman.iwd.service.
+rc_before="!net"
+rc_after="networkmanager"
+
+# NetworkManager has asked for iwd when it is on the bus itself. Without a radio, or without
+# NetworkManager, nothing waits; after 10 s iwd starts all the same.
+start_pre() {
+	/usr/libexec/os/iwd-wait 2>&1 | logger -t iwd -p daemon.warn
+	return 0
+}

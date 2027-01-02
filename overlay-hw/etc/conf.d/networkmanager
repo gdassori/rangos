@@ -1,11 +1,3 @@
 # After elogind: NetworkManager asks for logind on the bus, and if elogind is not up yet dbus
-# starts a second one, which makes the elogind service fail.
+# starts a second one, which makes the elogind service fail. iwd comes later (conf.d/iwd).
 rc_after="elogind"
-
-# With a Wi-Fi radio in the machine, NetworkManager asks for iwd on the bus once; if it is not there
-# yet, there is no Wi-Fi until NetworkManager is started again (F126, D03.5). So it starts when iwd is
-# there, or after 10 s all the same. Without a radio, or without iwd, nothing waits.
-start_pre() {
-	/usr/libexec/os/iwd-wait 2>&1 | logger -t networkmanager -p daemon.warn
-	return 0
-}

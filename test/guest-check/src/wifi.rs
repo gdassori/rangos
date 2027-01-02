@@ -1,9 +1,12 @@
-//! A Wi-Fi link that is lost (F116), with the simulated radio of test/wifi.sh:
+//! A Wi-Fi link that is lost (F116), and one at the start (F182), with the simulated radio of test/wifi.sh:
 //!
 //! - `wifi-lost <network> <file with the group of the radio>`, joined to the network: out of range and
 //!   back it joins again by itself, whenever the last scan was, and also if NetworkManager is late; it
 //!   does not when its profile says so, or when the person has left it;
-//! - `wifi-refused`, after a wrong passphrase: nobody tries it again.
+//! - `wifi-refused`, after a wrong passphrase: nobody tries it again;
+//! - `wifi-starts <network> <iw...>`, a saved network in reach: NetworkManager and iwd started as a boot
+//!   does it, with `iw` making the interface of the driver. NetworkManager has to ask for iwd before iwd
+//!   runs: if it reads iwd's list while iwd joins, it can miss that, and waits for ever.
 use crate::machine::{root, Machine};
 use crate::Report;
 use std::time::{Duration, Instant};
@@ -18,6 +21,7 @@ const OLD: Duration = Duration::from_secs(35);
 const AWAY: Duration = Duration::from_secs(5);
 /// Longer than it takes to lose the link, and iwd to try the access point that has gone.
 const LATE: Duration = Duration::from_secs(4);
+const STARTS: usize = 3;
 
 struct Link<'a> {
     m: &'a Machine,
@@ -137,9 +141,50 @@ pub fn refused(m: &Machine, report: &mut Report) -> Result<(), String> {
     Ok(())
 }
 
+/// Whether NetworkManager had its Wi-Fi interface, and with it asked for iwd, before the last start of
+/// iwd. It says the first before it takes its name on the bus, which iwd's service waits for.
+fn asked_first(log: &str, manager: &str) -> Result<bool, String> {
+    let lines: Vec<&str> = log.lines().collect();
+    let asked = format!("NetworkManager[{manager}]:");
+    let asked = lines.iter().position(|l| l.contains(&asked) && l.contains("new 802.11 Wi-Fi device"));
+    let ran = lines.iter().rposition(|l| l.contains(" iwd: ") && l.contains("Wireless daemon version"));
+    Ok(asked.ok_or("the log has no Wi-Fi interface of NetworkManager")? < ran.ok_or("the log has no start of iwd")?)
+}
+
+pub fn starts(m: &Machine, report: &mut Report, more: &[&str]) -> Result<(), String> {
+    let [net, iw @ ..] = more else { return Err("wifi-starts wants a network and the command iw".into()) };
+    let link = Link { m, net, range: "" };
+    let (mut first, mut joined, mut said) = (0, 0, String::new());
+    for _ in 0..STARTS {
+        root(&["rc-service", "-q", "networkmanager", "stop"])?;
+        root(&["rc-service", "-q", "iwd", "stop"])?;
+        // iwd's own interface went with it.
+        root(&[iw, &["phy", "phy0", "interface", "add", "wlan0", "type", "managed"]].concat())?;
+        // What of the runlevel is not running, in the order of a boot.
+        root(&["openrc", "-q"])?;
+        joined += usize::from(m.until(30.0, || link.with_address()));
+        let log = root(&["logread"])?;
+        let asked = asked_first(&log, root(&["pidof", "NetworkManager"])?.trim())?;
+        first += usize::from(asked);
+        said += &format!("NetworkManager asked before iwd ran: {asked}\n{}", link.nmcli(&["device"])?);
+    }
+    let all = |n: usize| n == STARTS;
+    report.check(&format!("at {STARTS} starts NetworkManager asks for iwd before iwd runs (F182)"), all(first), &said);
+    report.check(&format!("and at {STARTS} the saved network is joined"), all(joined), &said);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn who_was_first_is_read_from_the_last_start() {
+        let (nm, iwd) = ("a NetworkManager[7]: <info> manager: (wlan0): new 802.11 Wi-Fi device (/x)\n", "a daemon.info iwd: Wireless daemon version 3.12\n");
+        assert_eq!(asked_first(&format!("{iwd}{nm}{iwd}{nm}"), "7"), Ok(true), "iwd makes its interface anew");
+        assert_eq!(asked_first(&format!("{nm}{iwd}{}", nm.replace('7', "8")), "8"), Ok(false));
+        assert!(asked_first(nm, "7").is_err() && asked_first(iwd, "7").is_err() && asked_first(&format!("{nm}{iwd}"), "70").is_err());
+    }
 
     #[test]
     fn joined_is_this_network_on_this_radio() {
