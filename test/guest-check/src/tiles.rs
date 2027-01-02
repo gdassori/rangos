@@ -229,7 +229,8 @@ fn look(s: &mut Screen, report: &mut Report, theme: &str) -> Result<(), String> 
     s.m.rest(2.0);
     let p = s.take("")?;
     let side = p.tiles(LINE, &s.behind, LINE);
-    let half = |t: &Range<usize>| t.len() > p.w / 2 - 20;
+    // The gaps of sway take the rest.
+    let half = |t: &Range<usize>| t.len() > p.w / 2 - 40;
     report.check(&format!("T07.10: with half of the width they stand in one column ({theme})"), side.len() == 2 && side.iter().all(half), &format!("the tiles of both windows at y={LINE}: {side:?}"));
     let row = |x: Range<usize>| x.filter(|&x| (0..p.h).any(|y| p.at(x, y) == accent)).count();
     let (here, there) = (row(0..p.w / 2 - 10), row(p.w / 2 + 10..p.w));

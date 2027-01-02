@@ -114,7 +114,12 @@ impl Monitor {
         // The firmware writes on every serial port, and the monitor took that for commands: a byte
         // that is in no text ends whatever it still waits for the rest of.
         there.to.write_all(b"\xff").map_err(|e| format!("the monitor: {e}"))?;
-        tell(&mut there.to, &mut there.from, 0, "{\"execute\":\"qmp_capabilities\"}")?;
+        // On the serial port there is one connection for the life of the machine: an earlier run of
+        // this program may have said it already.
+        match tell(&mut there.to, &mut there.from, 0, "{\"execute\":\"qmp_capabilities\"}") {
+            Err(said) if !said.contains("negotiation is already complete") => return Err(said),
+            _ => {}
+        }
         Ok(there)
     }
 
