@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check}
+# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
@@ -712,6 +712,17 @@ rollback_check() {
   echo "built out/test/rollback-check"
 }
 
+# wallpaper: run the unit tests of the generator of assets/wallpaper, then have it compare the
+# checked-in pictures with what it writes (test/wallpaper.py calls this). Nothing is built into
+# out/, and `all` does not run it: the generator is an authoring tool, no part of an image.
+wallpaper() {
+  install_tools || return 1
+  export CARGO_TARGET_DIR=/tmp/wallpaper-target
+  (cd assets/wallpaper/generator && cargo test --release --locked && cargo build --release --locked) || return 1
+  "$CARGO_TARGET_DIR/release/wallpaper" --check . || return 1
+  echo "checked assets/wallpaper"
+}
+
 # has_net_pack: does this variant's medium carry a network pack (T02.17)?
 has_net_pack() { [ -n "${NET_PACK_PACKAGES:-}" ]; }
 
@@ -1267,9 +1278,9 @@ verify() {
   return "$rc"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check}" 2; fi
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check) ;;
+  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
@@ -1317,6 +1328,7 @@ case "$CMD" in
   os-verify) os_verify || rc=$? ;;
   guest-check) guest_check || rc=$? ;;
   rollback-check) rollback_check || rc=$? ;;
+  wallpaper) wallpaper || rc=$? ;;
   lock) lock || rc=$? ;;
   sbom) sbom || rc=$? ;;
   all) { check && rootfs && iso && sbom; } || rc=$? ;;
