@@ -47,6 +47,7 @@ refused() { [ "$rc" = 1 ] && has "$out" "$1"; }
 
 mkdir -p $F/sys/bus/pci/devices $F/sys/bus/usb/devices /stub /usr/libexec/os /etc/os /usr/share/os
 printf 'ID=testos\nPRETTY_NAME="Test"\n' > /etc/os-release
+mkdir -p /etc/os; printf 'ALPINE_MIRROR=%s\nALPINE_BRANCH=%s\n' "$ALPINE_MIRROR" "$ALPINE_BRANCH" > /etc/os/apps-sysroot.conf
 sed -e 's#/sys/#/fix/sys/#g' -e 's#/proc/cpuinfo#/fix/cpuinfo#g' -e 's#/proc/cmdline#/fix/cmdline#g' \
 	/src/overlay/usr/sbin/installer > /usr/sbin/installer
 chmod 755 /usr/sbin/installer
