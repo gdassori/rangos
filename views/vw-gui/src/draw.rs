@@ -8,6 +8,7 @@ use egui::epaint::text::{FontData, FontDefinitions, LayoutJob, TextWrapping};
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{pos2, vec2, Align, Align2, Color32, Context, FontFamily, FontId, Galley, Id, LayerId, Order, Painter, Pos2, Rect};
 use egui::{Shape, Stroke, StrokeKind};
+use crate::lively::{Bad, Lively, Sign, Values};
 use crate::place::{parts, place, Part, Placed, COLS, FOOT, GAP, HEAD, LINE, ROW, SIDE, TOP, UNDER};
 use std::path::Path;
 use std::sync::Arc;
@@ -48,6 +49,11 @@ const SETTLE: Duration = Duration::from_millis(500);
 const LARGE: &str = "z                                  enlarge a tile, and put it back";
 /// What only the data moves waits until nobody has used a key or the pointer for this long.
 const CALM: Duration = Duration::from_secs(1);
+/// A pointer that has not moved for this long is not in use: what lies under it may change again.
+const REST: Duration = Duration::from_secs(5);
+/// Where the sign of a row is, from the right end of the row, and how large.
+const SIGN: f32 = 9.0;
+const SIGN_SIZE: f32 = 11.0;
 
 /// The colours of the theme (D08.7), by the names of its palette.
 #[derive(Clone)]
@@ -167,6 +173,8 @@ pub struct Ui {
     /// The tiles of the view and where they belong, and their way there.
     placed: Vec<Placed>,
     glide: Glide<String>,
+    /// What moves inside them.
+    lively: Lively,
     /// The tile that has the whole window (`z`), and the one that is drawn over the others: the
     /// same, until it is back at its place.
     large: Option<String>,
@@ -204,6 +212,11 @@ pub struct Pen<'a> {
 }
 
 impl Pen<'_> {
+    /// The same where it may also draw in no more than `clip`.
+    fn within(&self, clip: Rect) -> Pen<'_> {
+        Pen { p: self.p.with_clip_rect(self.p.clip_rect().intersect(clip)), t: self.t }
+    }
+
     /// One line of text, cut with an ellipsis where `most` ends.
     pub fn lay(&self, s: &str, font: FontId, colour: Color32, most: f32) -> Arc<Galley> {
         let mut job = LayoutJob::simple_singleline(sanitize::line(start(s)), font, colour);
@@ -338,9 +351,10 @@ fn columns(pen: &Pen, g: &Grid, table: bool, room: f32) -> (Vec<Column>, f32) {
         let most = cells().map(|s| s.chars().count()).max().unwrap_or(0);
         let mut w = if table { pen.lay(name, small(), pen.t.muted, COLUMN_MAX).size().x } else { 0.0 };
         for s in cells().filter(|s| s.chars().count() * 5 >= most * 4).take(24) {
-            // The first one is bold in the selected row.
-            let font = if c == 0 { bold(14.0) } else { text() };
-            w = w.max(pen.lay(state(s).map_or(s, |s| s.1), font, pen.t.foreground, COLUMN_MAX).size().x);
+            // The first one is bold in the selected row, and so is a word for what failed.
+            let state = state(s);
+            let font = if c == 0 || state.is_some_and(|s| s.0 == Tone::Bad) { bold(14.0) } else { text() };
+            w = w.max(pen.lay(state.map_or(s, |s| s.1), font, pen.t.foreground, COLUMN_MAX).size().x);
         }
         cols.push(Column { w: (w + 1.0).ceil() + if marked { MARKED } else { 0.0 }, right, marked });
     }
@@ -385,7 +399,7 @@ fn cell(pen: &Pen, at: Pos2, col: &Column, s: &str, font: FontId, colour: Color3
 /// The first line of a tile: what it is, what it holds, and at its right how old that is or what is
 /// wrong with it. Returns the x after its name.
 #[allow(clippy::too_many_arguments)]
-fn head(pen: &Pen, r: Rect, m: &Model, i: usize, focused: bool, name: &str, extra: &str, now: Instant) -> f32 {
+fn head(pen: &Pen, r: Rect, m: &Model, i: usize, focused: bool, name: &str, extra: &str, bad: Bad, waits: Option<&str>, now: Instant) -> f32 {
     let t = pen.t;
     let y = r.min.y + TOP + HEAD / 2.0;
     let (left, mut right) = (r.min.x + SIDE, r.max.x - SIDE);
@@ -414,15 +428,22 @@ fn head(pen: &Pen, r: Rect, m: &Model, i: usize, focused: bool, name: &str, extr
     }
     // Where there is no room for it, its first letter and three dots say nothing.
     if right - x > 40.0 {
-        pen.put(pos2(x, y), extra, small(), t.muted, right - x);
+        let mut at = pen.put(pos2(x, y), extra, small(), t.muted, right - x);
+        let bad = bad.map(|(n, word)| (format!("{n} {word}"), t.error));
+        for (s, colour) in bad.into_iter().chain(waits.map(|s| (s.to_string(), t.foreground))) {
+            if right - at > 60.0 {
+                at = pen.put(pos2(at + 12.0, y), &s, bold(13.0), colour, right - at - 12.0);
+            }
+        }
     }
     x
 }
 
 /// A table, list, log or chart with its name, in the upper part of a tile. `here`: the keyboard is
-/// in the tile; `focused`: it is at the rows. Returns where its first row begins, and the position of that row.
+/// in the tile; `focused`: it is at the rows. Returns where its first row begins, and the position of that
+/// row, if its rows stand still.
 #[allow(clippy::too_many_arguments)]
-fn flex(pen: &Pen, r: Rect, m: &mut Model, i: usize, here: bool, focused: bool, now: Instant, pointer: Option<Pos2>, row: &mut Option<Rect>) -> Option<(f32, usize)> {
+fn flex(pen: &Pen, r: Rect, m: &mut Model, i: usize, here: bool, focused: bool, now: Instant, pointer: Option<Pos2>, row: &mut Option<Rect>, tile: &str, lively: &mut Lively) -> Option<(f32, usize)> {
     let t = pen.t;
     let table = m.view.widgets[i].kind == Kind::Table;
     let stale = m.w[i].src.as_ref().is_some_and(|s| s.stale.is_some());
@@ -439,7 +460,12 @@ fn flex(pen: &Pen, r: Rect, m: &mut Model, i: usize, here: bool, focused: bool, 
         State::Log(l) if !l.follow => "scrolled, G follows the end".into(),
         _ => String::new(),
     };
-    let x = head(pen, r, m, i, here, name, &extra, now);
+    // What is new and waits for the person to be done with what is there.
+    let waits = m.waiting(i).filter(|(_, since)| now.saturating_duration_since(*since) >= CALM);
+    let waits = waits.map(|(n, _)| format!("{n} change{} waiting", if n == 1 { "" } else { "s" }));
+    let came = m.came(i);
+    let bad = if let State::Grid(g) = &m.w[i].state { lively.bad(tile, g, &came) } else { None };
+    let x = head(pen, r, m, i, here, name, &extra, bad, waits.as_deref(), now);
     let inside = Rect::from_min_max(pos2(r.min.x + SIDE, r.min.y + TOP + HEAD + UNDER), pos2(r.max.x - SIDE, r.max.y));
     match &mut m.w[i].state {
         State::Grid(g) => {
@@ -469,22 +495,41 @@ fn flex(pen: &Pen, r: Rect, m: &mut Model, i: usize, here: bool, focused: bool, 
                 }
             }
             g.top = g.top.min(g.vis.len().saturating_sub(page));
-            for (n, &at) in g.vis.iter().skip(g.top).take(page).enumerate() {
-                let line = Rect::from_min_size(pos2(r.min.x + INSET, y + n as f32 * ROW), vec2(r.width() - 2.0 * INSET, ROW));
-                let selected = g.sel == Some(at);
+            let (lines, still) = lively.rows(tile, g, came, now);
+            let area = Rect::from_min_size(pos2(r.min.x, y), vec2(r.width(), page as f32 * ROW));
+            for l in &lines {
+                let at = y + if l.moves { l.y.round() } else { l.y };
+                let line = Rect::from_min_size(pos2(r.min.x + INSET, at), vec2(r.width() - 2.0 * INSET, ROW));
+                // On its way a row is over others, and only as much of it is seen as is uncovered.
+                let clip = if l.moves { area.intersect(Rect::from_min_size(pos2(r.min.x, at), vec2(r.width(), l.high.round()))) } else { Rect::EVERYTHING };
+                let pen = &pen.within(clip);
+                if l.moves {
+                    pen.p.rect_filled(line, 0, t.card);
+                }
+                let selected = g.sel.is_some() && l.row.as_ref().ok() == g.sel.as_ref();
                 if selected {
                     // The row an action acts on; its dot is full where the keyboard is.
                     *row = Some(line);
                     pen.p.rect_filled(line, (ROW / 2.0) as u8, t.selected);
                     pen.dot(pos2(line.min.x + DOT, line.center().y), 10.0, focused, t.foreground);
-                } else if pointer.is_some_and(|p| line.contains(p)) {
+                } else if still && pointer.is_some_and(|p| line.contains(p)) {
                     pen.p.rect_stroke(line, (ROW / 2.0) as u8, Stroke::new(1.0, t.hairline), StrokeKind::Inside);
                 }
+                let cells = l.row.as_ref().map_or_else(|gone| gone, |&at| &g.rows[at]);
+                if cells.iter().any(|s| state(s).is_some_and(|s| s.0 == Tone::Bad)) {
+                    pen.p.rect_stroke(line, (ROW / 2.0) as u8, Stroke::new(2.0, t.error), StrokeKind::Inside);
+                }
                 let mut x = left;
-                for (c, (s, col)) in g.rows[at].iter().zip(&cols).enumerate() {
+                for (c, (s, col)) in cells.iter().zip(&cols).enumerate() {
                     let font = if selected && c == 0 { bold(14.0) } else { text() };
                     cell(pen, pos2(x, line.center().y), col, s, font, if selected { t.foreground } else { ink });
                     x += col.w + between;
+                }
+                if let Some((sign, seen)) = l.sign {
+                    let sign = match sign { Sign::New => "+", Sign::Up => "\u{25b2}", Sign::Down => "\u{25bc}", Sign::Changed => "\u{25cf}" };
+                    let mut p = pen.p.clone();
+                    p.multiply_opacity(seen);
+                    p.text(pos2(line.max.x - SIGN, line.center().y), Align2::CENTER_CENTER, sign, bold(SIGN_SIZE), t.foreground);
                 }
             }
             if g.vis.is_empty() && loaded && page > 0 {
@@ -493,16 +538,21 @@ fn flex(pen: &Pen, r: Rect, m: &mut Model, i: usize, here: bool, focused: bool, 
             }
             let bar = Rect::from_min_max(pos2(inside.min.x, y + 2.0), pos2(r.max.x - 5.0, y + page as f32 * ROW - 2.0));
             pen.scrollbar(bar, g.top, page, g.vis.len());
-            Some((y, g.top))
+            still.then_some((y, g.top))
         }
         State::Log(l) => {
             let page = ((inside.height() + 1.0) / LINE).max(0.0) as usize;
             l.page = page;
             let last = l.lines.len().saturating_sub(page);
             let top = if l.follow { last } else { l.top.min(last) };
-            for (n, line) in l.lines.iter().skip(top).take(page).enumerate() {
-                let at = inside.min + vec2(0.0, (n as f32 + 0.5) * LINE);
-                pen.put(at, line, mono(13.0), ink, inside.width() - 4.0);
+            // Lines that come push the others up: what is over the upper edge meanwhile is seen in part.
+            let under = lively.log(tile, l.all, page, l.follow, now).round();
+            let over = ((under / LINE).ceil() as usize).min(top);
+            let area = if under > 0.0 { Rect::from_min_size(inside.min, vec2(inside.width(), page as f32 * LINE)) } else { Rect::EVERYTHING };
+            let on = pen.within(area);
+            for (n, line) in l.lines.iter().skip(top - over).take(page + over).enumerate() {
+                let at = inside.min + vec2(0.0, (n as f32 - over as f32 + 0.5) * LINE + under);
+                on.put(at, line, mono(13.0), ink, inside.width() - 4.0);
             }
             pen.scrollbar(inside.translate(vec2(SIDE - 5.0, 0.0)), top, page, l.lines.len());
             None
@@ -517,7 +567,7 @@ fn flex(pen: &Pen, r: Rect, m: &mut Model, i: usize, here: bool, focused: bool, 
                 [] => {}
                 [v] if !over_time(&m.view.widgets[i], 1) => bar(pen, inside, v, unit),
                 _ if inside.height() < CHART_MIN => {}
-                _ => curve(pen, inside, &values, unit),
+                _ => curve(pen, inside, &lively.chart(tile, &values, range(&values, unit), now), range(&values, unit), unit),
             }
             None
         }
@@ -542,10 +592,10 @@ fn bar(pen: &Pen, r: Rect, v: f64, unit: &str) {
 
 /// The values over time as a line, the last one at the right edge, however many there are; the first
 /// one alone is a point there. Both ends of the scale are written at its left.
-fn curve(pen: &Pen, r: Rect, values: &[f64], unit: &str) {
+fn curve(pen: &Pen, r: Rect, v: &Values, ends: (f64, f64), unit: &str) {
     let t = pen.t;
-    let (lo, hi) = range(values, unit);
-    let (bottom, top) = Scale::of(lo.abs().max(hi.abs()), unit).ends(lo, hi);
+    let (bottom, top) = Scale::of(ends.0.abs().max(ends.1.abs()), unit).ends(ends.0, ends.1);
+    let ((lo, hi), values) = (v.range, &v.values[..]);
     let r = Rect::from_min_max(r.min + vec2(0.0, 8.0), r.max - vec2(4.0, 8.0));
     let wide = [&top, &bottom].map(|s| pen.lay(s, small(), t.muted, r.width() / 3.0).size().x);
     let x0 = r.min.x + wide[0].max(wide[1]) + 10.0;
@@ -553,15 +603,19 @@ fn curve(pen: &Pen, r: Rect, values: &[f64], unit: &str) {
         pen.put_right(pos2(x0 - 10.0, y), s, small(), t.muted, r.width() / 3.0);
         pen.p.hline(x0..=r.max.x, y, Stroke::new(1.0, t.hairline));
     }
-    let step = (r.max.x - x0) / (values.len() - 1).max(1) as f32;
-    let points: Vec<Pos2> = values.iter().enumerate().map(|(n, v)| {
-        let part = ((v - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
-        pos2(r.max.x - (values.len() - 1 - n) as f32 * step, r.max.y - part * r.height())
+    let step = (r.max.x - x0) / v.steps;
+    let points: Vec<Pos2> = values.iter().enumerate().map(|(n, value)| {
+        let part = ((value - lo) / (hi - lo)).clamp(0.0, 1.0) as f32;
+        pos2(r.max.x - ((values.len() - 1 - n) as f32 - v.behind) * step, r.max.y - part * r.height())
     }).collect();
     if let [one] = points[..] {
         pen.p.circle_filled(one, 3.0, t.accent);
         return;
     }
+    // A value on its way comes in over the right edge, and the oldest one leaves over the left.
+    let moving = v.behind > 0.0;
+    let all = pen;
+    let pen = &pen.within(if moving { Rect::from_min_max(pos2(x0, r.min.y - 4.0), pos2(r.max.x, r.max.y + 4.0)) } else { Rect::EVERYTHING });
     // What is under the line, in a breath of its colour.
     let mut under = Mesh::default();
     for p in &points {
@@ -573,9 +627,10 @@ fn curve(pen: &Pen, r: Rect, values: &[f64], unit: &str) {
         under.vertices.extend([*p, pos2(p.x, r.max.y)].map(|pos| Vertex { pos, uv: WHITE_UV, color }));
     }
     pen.p.add(Shape::mesh(under));
-    let newest = points[points.len() - 1] - vec2(1.0, 0.0);
+    let (last, before) = (points[points.len() - 1], points[points.len() - 2]);
+    let newest = pos2(r.max.x - 1.0, last.y + (before.y - last.y) * v.behind);
     pen.p.add(Shape::line(points, Stroke::new(2.0, t.accent)));
-    pen.p.circle_filled(newest, 3.5, t.foreground);
+    all.p.circle_filled(newest, 3.5, t.foreground);
 }
 
 /// A widget of one line in its tile.
@@ -671,7 +726,7 @@ impl Ui {
         let none = Rect::NOTHING;
         let glide = Glide::new(t.motion);
         Ui {
-            ctx, t, active: true, size: (0.0, 0.0), placed: vec![], glide, large: None, top: None, empty: vec![], names: vec![],
+            ctx, t, active: true, size: (0.0, 0.0), placed: vec![], glide, lively: Lively::default(), large: None, top: None, empty: vec![], names: vec![],
             scroll: 0.0, hits: vec![], skins: vec![], body: none, yes: none, no: none, row: None, asked: None,
             pointer: None, pointed: None,
         }
@@ -698,8 +753,9 @@ impl Ui {
         } else {
             self.aim(&pen, m, size, now);
             self.view(&pen, m, window, scale, now);
-            // A question stands still, and so does all that is behind it: it waits for the last tile.
-            if self.glide.still(now) {
+            // A question stands still, and so does all that is behind it: it waits for the last tile and row.
+            let asks = matches!(m.modal, Modal::Confirm { .. });
+            if self.glide.still(now) && !(asks && self.lively.moves(now)) {
                 self.modal(&front, m, window, scale, now);
             }
         }
@@ -708,7 +764,7 @@ impl Ui {
 
     /// Whether another picture is due before anything happens.
     pub fn moves(&self, now: Instant) -> bool {
-        !self.glide.still(now)
+        !self.glide.still(now) || self.lively.moves(now) || self.lively.fades(now)
     }
 
     /// Finds the places of the tiles and sends them there.
@@ -808,6 +864,7 @@ impl Ui {
         }
         let whole = |v: f32| (v * scale).round() / scale;
         let placed = std::mem::take(&mut self.placed);
+        self.lively.begin(t.motion, &placed.iter().map(|p| p.key.as_str()).collect::<Vec<_>>());
         for s in shown {
             let (a, b) = (pos2(s.rect.x, s.rect.y - self.scroll), pos2(s.rect.x + s.rect.w, s.rect.y + s.rect.h - self.scroll));
             let r = Rect::from_min_max(pos2(whole(a.x), whole(a.y)), pos2(whole(b.x), whole(b.y)));
@@ -845,7 +902,7 @@ impl Ui {
                 match part {
                     Part::Single(i) => single(pen, at, m, i, focused, now),
                     Part::Button(i) => pen.button(at, &m.label(i), 14.0, focused, over.is_some(), !s.moves),
-                    Part::Flex(i) => rows = flex(pen, at, m, i, here, focused, now, over, &mut self.row),
+                    Part::Flex(i) => rows = flex(pen, at, m, i, here, focused, now, over, &mut self.row, &tile.key, &mut self.lively),
                 }
                 if still {
                     self.hits.push(Hit { rect: at.intersect(r), widget, rows });
@@ -855,6 +912,10 @@ impl Ui {
         self.names = placed.iter().map(|p| (p.key.clone(), m.label(p.tile.body.start.min(p.tile.buttons.end.saturating_sub(1)).min(m.w.len() - 1)))).collect();
         let long = placed.iter().map(|p| p.rect.max.y).fold(0.0, f32::max);
         self.placed = placed;
+        // A person is at these rows: new ones wait.
+        let at = self.hit().filter(|(at, h)| h.rows.is_some_and(|(y, _)| at.y >= y)).map(|(_, h)| h.widget);
+        let pointed = at.filter(|_| self.pointed.is_some_and(|t| now.saturating_duration_since(t) < REST));
+        m.held = pointed.into_iter().chain(m.focus.filter(|_| !m.untouched(now, CALM))).collect();
         if self.large.is_none() && long > body.height() {
             pen.scrollbar(body, self.scroll as usize, body.height() as usize, long as usize);
         }
@@ -1142,7 +1203,8 @@ mod tests {
             fonts.families.insert(FontFamily::Name("bold".into()), first);
             // Without motion: what is looked at is the layout. The tests of motion turn it on.
             let still = Colours { motion: Duration::ZERO, ..Colours::shipped() };
-            let (m, ui) = (Model::new(view), Ui::new(fonts, still));
+            let (mut m, ui) = (Model::new(view), Ui::new(fonts, still));
+            m.stands = true;
             let mut t = T { m, ui, size, dir, now: Instant::now(), seen: vec![] };
             t.m.start(t.now);
             t.settle();
@@ -1530,6 +1592,158 @@ mod tests {
         assert!(cfg!(debug_assertions) || half <= Duration::from_millis(16), "{took:?}");
     }
 
+    const ROWS: &str = "view \"R\"\ntable t <- cat @D/rows | sep ws | cols name,state every 1s\nbutton \"Ask\" -> true confirm\n";
+
+    impl T {
+        /// The source of `ROWS` says this from now on, and a person asks for it.
+        fn rows(&mut self, rows: &str) {
+            std::fs::write(self.dir.join("rows"), rows).unwrap();
+            self.m.refresh_all(Instant::now());
+            self.settle();
+        }
+
+        /// The source is run by its timer until `done`.
+        fn until(&mut self, what: &str, done: impl Fn(&Model) -> bool) {
+            let end = Instant::now() + Duration::from_secs(20);
+            while !done(&self.m) {
+                assert!(Instant::now() < end, "{what}");
+                std::thread::sleep(Duration::from_millis(20));
+                self.m.tick(Instant::now());
+                self.draw();
+            }
+        }
+    }
+
+    #[test]
+    fn rows_glide_to_their_lines_and_take_no_click_on_the_way() {
+        let mut t = T::new("rows", WIDE, ROWS);
+        t.rows("a x\nb x\nc x\n");
+        t.ui.t.motion = M;
+        t.now += M;
+        let (a, c) = (t.at("a").y, t.at("c").y);
+        t.rows("c x\na x\nb x\n");
+        assert_eq!((t.at("a").y, t.at("c").y), (a, c), "where they were");
+        assert!(t.ui.moves(t.now));
+        t.now += M / 2;
+        t.draw();
+        let half = (t.at("a").y, t.at("c").y);
+        assert!(half.0 > a && half.0 < a + ROW && half.1 < c && half.1 > a && half.0.fract() == a.fract(), "{half:?}");
+        t.ui.pointer(Some((t.at("a").x, t.at("a").y)), t.now);
+        assert!(matches!(t.ui.press(&t.m, t.now), Some(Event::Click { row: None, .. })));
+        // A question waits for them, and then it is there.
+        t.m.focus = Some(1);
+        t.m.handle(ENTER, t.now);
+        t.draw();
+        assert!(t.asks() && !t.has("Confirm: Ask"));
+        t.now += M * 2;
+        t.draw();
+        assert!(t.has("Confirm: Ask"));
+        t.keys(&[Event::ch('n')]);
+        assert_eq!((t.at("c").y, t.at("a").y), (a, a + ROW));
+        assert!(t.has("\u{25b2}") && !t.has("\u{25cf}"));
+        t.now += Duration::from_secs(3);
+        t.draw();
+        assert!(!t.has("\u{25b2}") && !t.ui.moves(t.now));
+    }
+
+    #[test]
+    fn rows_under_the_pointer_and_behind_a_question_stay_as_they_are() {
+        let mut t = T::new("held", WIDE, ROWS);
+        t.rows("a x\nb x\n");
+        t.now += CALM * 2;
+        let at = t.at("b");
+        t.ui.pointer(Some((at.x, at.y)), t.now);
+        t.draw();
+        std::fs::write(t.dir.join("rows"), "b x\na x\n").unwrap();
+        t.until("rows wait", |m| m.waiting(0).is_some());
+        assert_eq!(t.at("b"), at);
+        t.now = Instant::now() + CALM;
+        t.ui.pointer(Some((at.x + 1.0, at.y)), t.now);
+        t.draw();
+        assert!(t.seen.iter().any(|(s, _)| s.ends_with(" waiting")), "{:?}", t.seen);
+        // What the person asks for comes, and so does all else when the pointer has gone.
+        t.rows("b x\na x\n");
+        assert!(t.at("b").y < at.y && t.m.waiting(0).is_none());
+        t.ui.pointer(Some((at.x + 2.0, at.y)), t.now);
+        t.draw();
+        std::fs::write(t.dir.join("rows"), "a x\nb x\n").unwrap();
+        t.until("rows wait", |m| m.waiting(0).is_some());
+        // A pointer that only lies there is not in use.
+        t.now += REST;
+        t.draw();
+        t.m.tick(Instant::now());
+        t.draw();
+        assert_eq!(t.at("b"), at);
+
+        t.m.focus = Some(1);
+        t.m.handle(ENTER, t.now);
+        t.draw();
+        std::fs::write(t.dir.join("rows"), "b x\na x\n").unwrap();
+        for _ in 0..30 {
+            std::thread::sleep(Duration::from_millis(50));
+            t.m.tick(Instant::now());
+            t.draw();
+            assert_eq!(t.at("b"), at);
+        }
+        t.m.handle(Event::ch('n'), t.now);
+        t.until("the rows after the question", |m| matches!(&m.w[0].state, State::Grid(g) if g.rows[0][0] == "b"));
+    }
+
+    #[test]
+    fn what_failed_has_a_ring_a_word_and_a_count() {
+        fn rings(shape: &Shape, colour: Color32) -> usize {
+            match shape {
+                Shape::Vec(all) => all.iter().map(|s| rings(s, colour)).sum(),
+                Shape::Rect(r) => usize::from(r.stroke.color == colour && r.stroke.width == 2.0),
+                _ => 0,
+            }
+        }
+        let mut t = T::new("failed", WIDE, ROWS);
+        for (rows, n) in [("a started\nb crashed\nc crashed\n", 2), ("a started\nb started\n", 0)] {
+            t.rows(rows);
+            let out = t.ui.frame(&mut t.m, t.size, 1.0, t.now);
+            assert_eq!(out.shapes.iter().map(|s| rings(&s.shape, t.ui.t.error)).sum::<usize>(), n);
+            assert_eq!((t.has("2 crashed"), t.has("crashed")), (n == 2, n == 2), "{:?}", t.seen);
+        }
+    }
+
+    #[test]
+    fn a_log_and_a_chart_move_on() {
+        let src = "view \"L\"\nlog l <- cat @D/log\nchart c \"Load\" <- cat @D/n every 300s\n";
+        let mut t = T::new("moveon", (900.0, 500.0), src);
+        std::fs::write(t.dir.join("log"), "").unwrap();
+        for n in ["3", "4"] {
+            std::fs::write(t.dir.join("n"), n).unwrap();
+            t.typed("r");
+        }
+        let lines = |m: &Model| matches!(&m.w[0].state, State::Log(l) if l.lines.len() == 100);
+        std::fs::write(t.dir.join("log"), (0..100).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
+        t.typed("r");
+        t.until("the log", lines);
+        t.ui.t.motion = M;
+        t.now += M;
+        let last = t.at("line 99").y;
+        let State::Log(l) = &mut t.m.w[0].state else { panic!() };
+        l.lines.push_back("line 100".into());
+        l.all += 1;
+        t.draw();
+        assert!(t.at("line 99").y == last && t.ui.moves(t.now));
+        t.now += M / 2;
+        t.draw();
+        let half = t.at("line 99").y;
+        assert!(half < last && half > last - LINE);
+        t.now += M;
+        t.draw();
+        assert!(t.at("line 99").y == last - LINE && t.at("line 100").y == last && !t.ui.moves(t.now));
+        std::fs::write(t.dir.join("n"), "5").unwrap();
+        t.m.refresh_all(Instant::now());
+        t.settle();
+        assert!(t.ui.moves(t.now));
+        t.now += M;
+        t.draw();
+        assert!(!t.ui.moves(t.now));
+    }
+
     #[test]
     fn what_moves_takes_no_click_and_a_question_stands_still() {
         let mut t = T::new("moves", WIDE, TILES);
@@ -1605,6 +1819,61 @@ mod tests {
     }
 
     /// Pictures of the shipped views, for a person: VW_GUI_PICTURES=<dir> cargo test -- --ignored pictures
+    /// Pictures of data that changes, every 20 ms of it: VW_GUI_PICTURES=<dir> cargo test -- --ignored changes
+    #[test]
+    #[ignore = "makes pictures for a person to look at"]
+    fn changes() {
+        let dir = PathBuf::from(std::env::var("VW_GUI_PICTURES").expect("VW_GUI_PICTURES=<dir>"));
+        let size = (900.0, 600.0);
+        let src = "view \"Live\"\ntable s \"Services\" <- cat @D/rows | sep ws | cols name,state,memory every 300s\n\
+                   chart c \"Memory, MB\" <- cat @D/n every 300s\nlog l \"Messages\" <- true\n";
+        let mut v = T::new("changes", size, src);
+        let faces = ["/usr/share/fonts/dejavu", "/usr/share/fonts/truetype/dejavu"].iter().find_map(|d| fonts(Path::new(d)).ok()).unwrap();
+        let steps = [
+            "sshd started 4.1M\nchronyd started 1.9M\ndbus started 2.2M\nseatd started 0.8M\ncrond started 0.6M\nfoot started 9.0M\n",
+            "sshd started 4.1M\nfoot started 24.8M\nchronyd started 1.9M\ndbus started 2.2M\nseatd started 0.8M\ncrond started 0.6M\n",
+            "sshd started 4.1M\nfoot started 24.8M\nchronyd crashed 0\ndbus started 2.2M\nsway started 31.0M\nseatd started 0.8M\ncrond started 0.6M\n",
+            "sshd started 4.1M\nfoot started 24.8M\nchronyd crashed 0\nsway started 31.0M\nseatd started 0.8M\ncrond started 0.6M\n",
+        ];
+        for n in [30.0, 34.0, 33.0, 38.0, 41.0f64] {
+            std::fs::write(v.dir.join("n"), n.to_string()).unwrap();
+            v.rows(steps[0]);
+        }
+        // The letters are in the first picture of a Ui, and that one is not thrown away.
+        v.ui = Ui::new(faces, Colours { motion: M, ..theme("os-dark") });
+        let (mut log, mut took) = (std::collections::VecDeque::new(), vec![]);
+        let (mut raster, mut picture) = (crate::raster::Raster::default(), 0);
+        for (n, rows) in steps.iter().enumerate() {
+            std::fs::write(v.dir.join("n"), (44 + 9 * (n % 3)).to_string()).unwrap();
+            std::fs::write(v.dir.join("rows"), rows).unwrap();
+            v.m.refresh_all(Instant::now());
+            while { v.m.tick(Instant::now()); !v.m.settled() } {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            let State::Log(l) = &mut v.m.w[2].state else { panic!() };
+            let old = if n == 0 { 30 } else { 1 };
+            log.extend((0..old).map(|k| format!("10:42:{:02} daemon.info something happened, {}", n * 7 + k, k + n)));
+            (l.lines, l.all) = (log.clone(), log.len() as u64);
+            for _ in 0..30 {
+                let start = used();
+                let mut out = v.ui.frame(&mut v.m, size, 1.0, v.now);
+                raster.update(std::mem::take(&mut out.textures_delta));
+                let triangles = v.ui.tessellate(out.shapes, 1.0);
+                let (w, h) = (size.0 as usize, size.1 as usize);
+                let mut px = vec![0; w * h];
+                raster.draw(&mut crate::raster::Canvas { px: &mut px, w, h }, Color32::from_rgb(0x3a, 0x5a, 0x6e), &triangles, 1.0);
+                took.push(used() - start);
+                let rgb: Vec<u8> = px.iter().flat_map(|p| { let p = p.to_be_bytes(); [p[1], p[2], p[3]] }).collect();
+                std::fs::write(dir.join(format!("change-{picture:03}.ppm")), [format!("P6 {w} {h} 255\n").as_bytes(), &rgb].concat()).unwrap();
+                picture += 1;
+                v.now += Duration::from_millis(20);
+            }
+            v.now += Duration::from_secs(1);
+        }
+        took.sort();
+        println!("{:?} in the middle, {:?} at most", took[took.len() / 2], took[took.len() - 1]);
+    }
+
     #[test]
     #[ignore = "makes pictures for a person to look at"]
     fn pictures() {

@@ -7,6 +7,7 @@
 //! found, 3 no window, 4 view archived or unknown name, 130 `Ctrl-c`. Started without a terminal
 //! (from the launcher) nobody reads that: then the view opens in a terminal window instead.
 mod draw;
+mod lively;
 mod place;
 mod raster;
 mod window;
@@ -130,6 +131,7 @@ fn show(model: &mut Model, live: &mut Live, window: &mut Window, ui: &mut draw::
     let mut last = vec![];
     // The compositor wants a picture whether it differs or not.
     let mut wanted = true;
+    model.stands = true;
     loop {
         // The model moves on only with what is on the screen: a click is on the rows that were
         // there. A window that cannot be seen gets no `ready` for its last picture, so the sources

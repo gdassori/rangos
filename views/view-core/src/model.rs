@@ -147,10 +147,13 @@ pub struct Log {
     /// First line drawn while not following, and lines per page (kept by the renderer).
     pub top: usize,
     pub page: usize,
+    /// How many lines there have been since the stream began.
+    pub all: u64,
 }
 
 impl Log {
     fn push(&mut self, line: String) {
+        self.all += 1;
         if self.lines.len() == LOG_LINES {
             self.lines.pop_front();
             self.top = self.top.saturating_sub(1);
@@ -181,6 +184,15 @@ pub enum State {
     Slider(i64),
 }
 
+#[derive(Debug)]
+struct Waits {
+    rows: stages::Rows,
+    came: Instant,
+    of: Option<Vec<String>>,
+    first: Instant,
+    count: usize,
+}
+
 /// The source of a widget: what the scheduler and the widget header need.
 #[derive(Debug)]
 pub struct Src {
@@ -194,6 +206,13 @@ pub struct Src {
     pub note: Option<String>,
     /// A `log` whose process ended: its status.
     pub ended: Option<String>,
+    /// The command whose rows are shown.
+    of: Option<Vec<String>>,
+    /// Rows that came and are not shown yet (`Model::held`): the last ones, when they came and of
+    /// which command, when the first ones did, and how many there have been.
+    waits: Option<Waits>,
+    /// A person asked for these rows: they do not wait.
+    owed: bool,
     next_due: Option<Instant>,
     rerun: bool,
     tried: bool,
@@ -339,6 +358,11 @@ pub struct Model {
     /// too small, or it changed size and no frame was drawn since). Set by the renderer. While it is set nothing
     /// is answered and nothing runs: the only input taken is quitting.
     pub obscured: bool,
+    /// Widgets whose new rows wait, because a person is at the ones that are shown (D07.12). Set by
+    /// a renderer; what the person asked for, and the rows of another command, do not wait.
+    pub held: Vec<usize>,
+    /// While a question is open nothing that is shown changes. Set by a renderer.
+    pub stands: bool,
     /// Ask before every action, whatever the file says: an imported view (D07.11).
     pub confirm_all: bool,
     /// What the broker is told of where a `root` action comes from: the view and its hash.
@@ -415,6 +439,9 @@ impl Model {
                     stale: None,
                     note: None,
                     ended: None,
+                    of: None,
+                    waits: None,
+                    owed: false,
                     next_due: None,
                     rerun: false,
                     tried: false,
@@ -437,6 +464,8 @@ impl Model {
             output: None,
             quit: None,
             obscured: true, // until the first frame
+            held: vec![],
+            stands: false,
             confirm_all: false,
             origin: String::new(),
             broker: broker::SOCKET.into(),
@@ -592,6 +621,7 @@ impl Model {
     pub fn refresh_all(&mut self, now: Instant) {
         for ws in &mut self.w {
             if let Some(src) = &mut ws.src {
+                src.owed = true;
                 if src.running {
                     // A stream is its own refresh; a run in flight started before this
                     // request, so it runs once more when it ends.
@@ -605,7 +635,11 @@ impl Model {
 
     /// Take what the workers posted, then start the sources that are due. Call it often.
     pub fn tick(&mut self, now: Instant) {
+        if self.stands && matches!(self.modal, Modal::Confirm { .. }) {
+            return;
+        }
         self.pump(now);
+        self.release();
         self.dispatch(now, false);
     }
 
@@ -617,6 +651,31 @@ impl Model {
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
+    }
+
+    /// Shows the rows that nobody is in the way of any more.
+    fn release(&mut self) {
+        for (w, ws) in self.w.iter_mut().enumerate() {
+            if self.held.contains(&w) {
+                continue;
+            }
+            let (Some(src), State::Grid(g)) = (&mut ws.src, &mut ws.state) else { continue };
+            if let Some(waits) = src.waits.take() {
+                g.set(waits.rows);
+                (src.last_ok, src.of) = (Some(waits.came), waits.of);
+            }
+        }
+    }
+
+    /// How many times rows came that are not shown yet, and since when that is so.
+    pub fn waiting(&self, w: usize) -> Option<(usize, Instant)> {
+        self.w[w].src.as_ref()?.waits.as_ref().map(|w| (w.count, w.first))
+    }
+
+    /// Which rows a widget shows: when they came, and of which command.
+    pub fn came(&self, w: usize) -> Option<(Instant, Vec<String>)> {
+        let src = self.w[w].src.as_ref()?;
+        Some((src.last_ok?, src.of.clone()?))
     }
 
     fn on_msg(&mut self, m: Msg, now: Instant) {
@@ -658,7 +717,19 @@ impl Model {
                 };
                 src.stale = None;
                 src.loaded = true;
-                src.last_ok = Some(now);
+                let of = src.last_key.clone().and_then(Result::ok);
+                let owed = src.owed;
+                src.owed &= src.rerun;
+                if let State::Grid(g) = &ws.state {
+                    let other = g.rows != rows.rows || g.cols != rows.cols;
+                    if other && !owed && src.of.is_some() && src.of == of && self.held.contains(&w) {
+                        let (first, count) = src.waits.as_ref().map_or((now, 0), |w| (w.first, w.count));
+                        src.waits = Some(Waits { rows, came: now, of, first, count: count + 1 });
+                        return;
+                    }
+                }
+                src.waits = None;
+                (src.last_ok, src.of) = (Some(now), of);
                 let first = rows.rows.first().and_then(|r| r.first()).cloned();
                 match &mut ws.state {
                     State::Grid(g) => g.set(rows),
@@ -791,7 +862,7 @@ impl Model {
                         // A stream that is started again shows its new output only.
                         if let State::Log(l) = &mut self.w[i].state {
                             l.lines.clear();
-                            l.top = 0;
+                            (l.top, l.all) = (0, 0);
                         }
                     } else {
                         src.rerun = true;
@@ -1179,12 +1250,13 @@ impl Model {
             new.w[i].state = std::mem::replace(&mut self.w[o].state, State::None);
             if let (Some(n), Some(o)) = (&mut new.w[i].src, &mut self.w[o].src) {
                 (n.loaded, n.last_ok, n.stale, n.note) = (o.loaded, o.last_ok, o.stale.take(), o.note.take());
+                n.of = o.of.take();
             }
         }
         new.focus = focus.or(new.focus);
         // An imported view stays one while it is open, whatever its file says now (D07.11).
         new.confirm_all |= self.confirm_all;
-        (new.obscured, new.modal_gen, new.touched) = (self.obscured, self.modal_gen, self.touched);
+        (new.obscured, new.stands, new.modal_gen, new.touched) = (self.obscured, self.stands, self.modal_gen, self.touched);
         (new.status, new.output) = (self.status.take(), self.output.take());
         new.broker = std::mem::take(&mut self.broker);
         new.leaving = std::mem::take(&mut self.leaving);
