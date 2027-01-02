@@ -167,7 +167,7 @@ pub(crate) fn catch_signals_not_ignored() {
     }
 }
 
-fn stopped() -> bool {
+pub(crate) fn stopped() -> bool {
     STOP.load(Ordering::SeqCst)
 }
 

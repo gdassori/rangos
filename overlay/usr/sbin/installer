@@ -2493,7 +2493,7 @@ cmd_ask() {
 		wifi)
 			WIZARD=1
 			ssid=$(state_get wifi_ssid)
-			# nmcli asks for the network's password itself, on the terminal, without echo. What is
+			# It asks for the network's password on the terminal, without echo. What is
 			# left of a refused attempt is deleted, if it is certain which one that is (D03.5).
 			wj_rc=0
 			/usr/libexec/os/installer-wifi join "$ssid" || wj_rc=$?
@@ -2501,6 +2501,8 @@ cmd_ask() {
 				0) state_set said "ok: joined $ssid" ;;
 				1) die "wifi-join: could not join $ssid; if it has a password, check it and try again" ;;
 				3) die "wifi-join: could not join $ssid: no network with such a name can be joined here; use another one, or a cable" ;;
+				4) die "wifi-join: could not join $ssid: the time for it was over; try again" ;;
+				5) die "wifi-join: could not join $ssid: no network of this name is in reach; go nearer and try again, or use another one" ;;
 				*) die "wifi-join: could not join $ssid; if it has a password, check it. Before another attempt a saved one may have to go, in a shell: nmcli connection delete <network>" ;;
 			esac ;;
 		*) die "ask: nothing known as '$what'" ;;

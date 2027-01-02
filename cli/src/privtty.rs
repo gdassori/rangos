@@ -53,7 +53,7 @@ struct PollFd {
 }
 /// The kernel's `struct termios`, which its ioctls take.
 #[repr(C)]
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 struct Termios {
     iflag: u32,
     oflag: u32,
@@ -71,6 +71,8 @@ extern "C" {
 const O_NOCTTY: i32 = 0o400;
 const SIGWINCH: c_int = 28;
 const POLLIN: i16 = 1;
+const ISIG: u32 = 1;
+const ICANON: u32 = 2;
 const TCGETS: c_int = 0x5401;
 /// Sets it, and drops what was typed until then.
 const TCSETSF: c_int = 0x5404;
@@ -338,6 +340,77 @@ pub(crate) fn wipe(secret: &mut Vec<u8>) {
     }
     std::sync::atomic::compiler_fence(Ordering::SeqCst);
     secret.clear();
+}
+
+/// The terminal of a program that asks for a secret: it shows nothing of what is typed until this is
+/// dropped. Then it is as it was, and what was typed and not read by then is gone.
+pub(crate) struct Unseen {
+    tty: File,
+    was: Termios,
+    quiet: Termios,
+}
+
+impl Unseen {
+    /// `None`: this is no terminal.
+    pub(crate) fn new(tty: File) -> Option<Unseen> {
+        const ICRNL: u32 = 0o400;
+        const ECHO_ECHONL: u32 = 0o110;
+        let mut was = Termios::default();
+        // SAFETY: TCGETS writes the kernel's termios.
+        if unsafe { ioctl(tty.as_raw_fd(), TCGETS, &mut was as *mut Termios) } < 0 {
+            return None;
+        }
+        let quiet = Termios { iflag: was.iflag | ICRNL, lflag: (was.lflag | ISIG | ICANON) & !ECHO_ECHONL, ..was };
+        let unseen = Unseen { tty, was, quiet };
+        unseen.set(&quiet).then_some(unseen)
+    }
+
+    /// Also drops what was typed and not read.
+    fn set(&self, to: &Termios) -> bool {
+        // SAFETY: TCSETSF reads the kernel's termios.
+        unsafe { ioctl(self.tty.as_raw_fd(), TCSETSF, to as *const Termios) == 0 }
+    }
+
+    /// Asks `question` on stderr and reads a line, without its end. `None`: an empty one, Ctrl-C, the
+    /// end of the terminal, or `stopped`. What was typed before the question is no answer to it.
+    pub(crate) fn line(&self, question: &str, stopped: impl Fn() -> bool) -> Option<Vec<u8>> {
+        // Here Ctrl-C is a key that ends the line: as a signal it would end the programs around this
+        // one too, or, where they ignore it, do nothing.
+        const VEOL: usize = 11;
+        const CTRL_C: u8 = 3;
+        let mut asking = Termios { lflag: self.quiet.lflag & !ISIG, ..self.quiet };
+        asking.cc[VEOL] = CTRL_C;
+        self.set(&asking);
+        let _ = io::stderr().write_all(question.as_bytes());
+        let mut line = Vec::with_capacity(512);
+        loop {
+            // A signal ends the wait early.
+            while !stopped() && !ready(&self.tty, Duration::from_millis(200)) {}
+            let mut key = [0];
+            if stopped() || !(&self.tty).read(&mut key).is_ok_and(|n| n == 1) {
+                key[0] = CTRL_C;
+            }
+            match key[0] {
+                b'\n' => break,
+                CTRL_C => {
+                    wipe(&mut line);
+                    break;
+                }
+                // Of a longer one the rest is left out: no network has such a password.
+                key if line.len() < line.capacity() => line.push(key),
+                _ => {}
+            }
+        }
+        self.set(&self.quiet);
+        let _ = io::stderr().write_all(b"\n");
+        (!line.is_empty()).then_some(line)
+    }
+}
+
+impl Drop for Unseen {
+    fn drop(&mut self) {
+        self.set(&self.was);
+    }
 }
 
 fn right(account: &str, password: &mut Vec<u8>) -> io::Result<bool> {
@@ -640,6 +713,22 @@ pub fn run(err: &mut dyn Write) -> u8 {
 /// The daemon reads one answer; a second one, of a question that `over` had, it does not hear.
 fn tell(answer: &str) {
     let _ = crate::privd::send(&mut io::stdout(), &[answer]).and_then(|()| io::stdout().flush());
+}
+
+/// The two ends of a new terminal: the keyboard and the screen of the person, and that of the program.
+#[cfg(test)]
+pub(crate) fn terminal() -> (File, File) {
+    const TIOCSPTLCK: i32 = 0x4004_5431;
+    const TIOCGPTPEER: i32 = 0x5441;
+    let person = File::options().read(true).write(true).open("/dev/ptmx").unwrap();
+    // SAFETY: the first request reads one int, the second gives a new descriptor, which is ours.
+    let program = unsafe {
+        assert_eq!(ioctl(person.as_raw_fd(), TIOCSPTLCK, &0i32), 0);
+        let fd = ioctl(person.as_raw_fd(), TIOCGPTPEER, 0o402); // O_RDWR | O_NOCTTY
+        assert!(fd >= 0);
+        File::from_raw_fd(fd)
+    };
+    (person, program)
 }
 
 #[cfg(test)]
