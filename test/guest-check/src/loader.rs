@@ -10,7 +10,8 @@
 //!   machine is switched off;
 //! - `loader-goes-on`: the same, held before the second rename;
 //! - `loader-ends`: the next operation completes it;
-//! - `loader-follows`: started from the other path. An update, a rollback, and an apk by hand.
+//! - `loader-follows`: started from the other path. An update, a rollback, an apk by hand, and
+//!   the answers in JSON.
 //!
 //! Which version a file is, is read from the mark the loader has in it; which one the firmware has
 //! started, and from where, from the variables it leaves.
@@ -105,6 +106,15 @@ fn started(want: &str, path: &str) -> Result<(), String> {
 
 fn ends(ran: &Ended, code: i32, words: &str) -> Result<(), String> {
     if ran.code == Some(code) && ran.said.contains(words) { Ok(()) } else { Err(format!("expected: exit status {code}, and: {words}\n{}", ran.told())) }
+}
+
+/// It ends with 0, the hook of apk renewed the loader, and its standard output is one JSON document.
+fn one_document(argv: &[&str]) -> Result<(), String> {
+    let out = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", argv[0]))?;
+    let (said, errors) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    write("/run/t-json", &said)?;
+    let one = run(&["jq", "-es", "length == 1", "/run/t-json"])?;
+    if out.status.success() && one.code == Some(0) && errors.contains(&format!("boot-loader: {RENEWED}")) { Ok(()) } else { Err(format!("{}\nstdout:\n{said}\nstderr:\n{errors}\njq: {}", out.status, one.told())) }
 }
 
 fn is(report: &mut Report, what: &str, result: Result<(), String>) {
@@ -220,6 +230,7 @@ pub fn follows(report: &mut Report) -> Result<(), String> {
     let older = version(SOURCE);
     is(report, "the machine starts from the other path too, with the new loader", started(&older, MAIN));
     let generation = head()?;
+    let pinned = sh(&format!("sed -n 's/^systemd-boot//p' {WORLD}"))?.trim().to_string();
     world("")?;
     let ran = run(&["rang", "update", "apply", "--yes"])?;
     is(report, "rang update apply: both copies are those of the package it brought (0)", ends(&ran, 0, RENEWED).and_then(|()| both(&first)));
@@ -232,6 +243,13 @@ pub fn follows(report: &mut Report) -> Result<(), String> {
     let before = stamps()?;
     let ran = run(&["rang", "apply"])?;
     is(report, "and then rang apply has nothing to do about it", ends(&ran, 0, "").and_then(|()| if stamps()? == before && !ran.said.contains("boot loader") { Ok(()) } else { Err(ran.told()) }));
+
+    std::fs::remove_file(MAIN).map_err(|e| format!("{MAIN}: {e}"))?;
+    is(report, "ao --json, and the hook of apk renews the loader in it: one document, the words of the hook are not in it (0)", one_document(&["ao", "--yes", "--json", "jq"]).and_then(|()| both(&first)));
+    world(&pinned)?;
+    is(report, "rang apply --json: the same (0)", one_document(&["rang", "apply", "--json"]).and_then(|()| both(&older)));
+    world("")?;
+    is(report, "rang update apply --json: the same (0)", one_document(&["rang", "update", "apply", "--yes", "--json"]).and_then(|()| both(&first)));
     Ok(())
 }
 

@@ -122,18 +122,23 @@ impl Loader<'_> {
         read(copy).ok().and_then(unsigned).is_some_and(|c| c == self.wanted) && self.tools.is_signed(copy)
     }
 
-    /// Nothing is to be done: both copies are right, and no stopped run left anything.
-    fn is_done(&self) -> bool {
-        self.copies.iter().all(|c| !beside(c).exists() && self.is_right(c))
+    fn is_current(&self) -> bool {
+        self.copies.iter().all(|c| self.is_right(c))
     }
 
-    fn renew(&self) -> Result<(), String> {
+    /// A stopped run left something.
+    fn has_litter(&self) -> bool {
+        self.copies.iter().any(|c| beside(c).exists())
+    }
+
+    /// Whether a copy was replaced; what a stopped run left is removed in any case.
+    fn renew(&self) -> Result<bool, String> {
         for new in self.copies.iter().map(|c| beside(c)).filter(|n| n.exists()) {
             std::fs::remove_file(&new).map_err(|e| format!("cannot remove {}: {e}", new.display()))?;
         }
         let mut stale: Vec<&PathBuf> = self.copies.iter().filter(|c| !self.is_right(c)).collect();
         if stale.is_empty() {
-            return self.tools.sync();
+            return self.tools.sync().map(|()| false);
         }
         stale.sort_by_key(|c| self.tools.is_signed(c));
         let signed = on_disk(SIGNED);
@@ -146,7 +151,7 @@ impl Loader<'_> {
                 let _ = std::fs::remove_file(&new);
             })?;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn replace(&self, copy: &Path, new: &Path, made: &[u8]) -> Result<(), String> {
@@ -177,18 +182,28 @@ fn is_ours() -> Result<(), String> {
     if number(&device, MetadataExt::rdev)? == number(ESP, MetadataExt::dev)? { Ok(()) } else { Err(format!("the partition of this machine ({device}) is not mounted at {ESP}")) }
 }
 
+fn way_out(why: String) -> String {
+    format!("{why}. When that is put right, rang apply renews it")
+}
+
 /// Renews what is stale. Whether something was, or why it stays so, and what to do.
 fn follow(who: &str, io: &mut Io) -> Result<bool, String> {
-    let way_out = |why: String| format!("{why}. When that is put right, rang apply renews it");
     // Where no boot image is made, and without the package, there is nothing to follow.
     if !on_disk(boot::PROGRAM).exists() || !on_disk(SOURCE).exists() {
         return Ok(false);
     }
     let wanted = read(&on_disk(SOURCE)).and_then(|f| unsigned(f).ok_or(format!("{SOURCE} is not an EFI program"))).map_err(way_out)?;
     let loader = Loader { tools: &System, wanted, copies: COPIES.map(on_disk) };
-    if loader.is_done() {
+    let current = loader.is_current();
+    if current && !loader.has_litter() {
         return Ok(false);
     }
+    // What is left beside two good copies is no stale loader: the next operation tries again.
+    write(&loader, who, io).or_else(|why| if current { Ok(false) } else { Err(why) })
+}
+
+/// With the lock and the guards of the boot image.
+fn write(loader: &Loader, who: &str, io: &mut Io) -> Result<bool, String> {
     let _lock = Lock::take(&on_disk(LOCK), LOCK_WAIT, &mut || io.fail(&format!("{who}: the boot image is being made: waiting for that"))).map_err(|e| {
         way_out(match e {
             LockError::Busy => format!("The lock {LOCK} could not be taken in {} seconds: another run holds it", LOCK_WAIT.as_secs()),
@@ -198,7 +213,7 @@ fn follow(who: &str, io: &mut Io) -> Result<bool, String> {
     if let Some(why) = boot::barred("rang apply renews it") {
         return Err(why);
     }
-    is_ours().and_then(|()| loader.renew()).map(|()| true).map_err(way_out)
+    is_ours().and_then(|()| loader.renew()).map_err(way_out)
 }
 
 /// At the end of an operation of `who`. True when this machine may still start a loader that is
@@ -280,6 +295,10 @@ mod tests {
                 false => Ok(()),
             }
         }
+    }
+
+    fn is_done(fake: &Fake) -> bool {
+        loader(fake).is_current() && !loader(fake).has_litter()
     }
 
     fn both() -> [Option<Vec<u8>>; 2] {
@@ -382,9 +401,9 @@ mod tests {
         for (i, state) in states.into_iter().enumerate() {
             let _root = Root::new("state", state.clone());
             let fake = Fake::new(0, false);
-            assert_eq!(loader(&fake).is_done(), i == 7, "state {i}");
-            loader(&fake).renew().unwrap();
-            assert!(loader(&fake).is_done(), "state {i}");
+            assert_eq!(is_done(&fake), i == 7, "state {i}");
+            assert_eq!(loader(&fake).renew(), Ok(i != 7), "state {i}");
+            assert!(is_done(&fake), "state {i}");
             for (path, was) in COPIES.iter().zip(state).filter(|(_, was)| *was == new) {
                 assert_eq!(std::fs::read(on_disk(path)).ok(), was, "state {i}: a copy that was right is left alone");
             }
@@ -413,10 +432,10 @@ mod tests {
                         assert!(litter().iter().all(|l| l.ends_with("boot-loader.efi")), "{at}: {:?}", litter());
                     }
                     let fake = Fake::new(0, false);
-                    if !loader(&fake).is_done() {
+                    if !is_done(&fake) {
                         loader(&fake).renew().unwrap();
                     }
-                    assert!(loader(&fake).is_done(), "{at}");
+                    assert!(is_done(&fake), "{at}");
                     stop += 1;
                 }
             }
@@ -429,9 +448,9 @@ mod tests {
         let _root = Root::new("litter", [good.clone(), good]);
         put("/boot/efi/EFI/BOOT/BOOTX64.EFI.new", b"half");
         let fake = Fake::new(0, false);
-        assert!(!loader(&fake).is_done());
-        loader(&fake).renew().unwrap();
-        assert!(loader(&fake).is_done());
+        assert!(!is_done(&fake));
+        assert_eq!(loader(&fake).renew(), Ok(false), "no copy was replaced");
+        assert!(is_done(&fake));
     }
 
     #[test]
