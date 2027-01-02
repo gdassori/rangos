@@ -2,13 +2,16 @@
 # T03.1 (and T10.5) end-to-end: this system joins a Wi-Fi network the way the product does it,
 # NetworkManager with iwd. core-hw boots in one VM without a network card. The kernel simulates
 # two radios there (mac80211_hwsim); the second one goes into a network namespace, where hostapd
-# runs an access point of a WPA2 and of a WPA3 network, and dnsmasq gives addresses. Checked:
+# runs an access point of a WPA2, of a WPA3 and of an open network, and dnsmasq gives addresses.
+# Checked:
 #   - the unprivileged user joins with `nmcli --ask device wifi connect`: `nmcli -t device` shows
 #     wlan0:wifi:connected and wlan0 has an address of the namespace; a wrong passphrase is
 #     refused in words before;
 #   - out of range and back in range, it joins again by itself, if the last scan is over half a
 #     minute old when the link is lost. The other case mostly fails (F116): it is measured, one
 #     line that is neither ok nor FAIL;
+#   - the installer joins an open network whose name begins with a dash, and carries it over, twice
+#     with the same answer; of a network whose name is not UTF-8 it says that it cannot be joined;
 #   - the installer's wizard lists the networks and joins the selected one (WPA3), also after a
 #     mistyped passphrase;
 #   - what the installer carries over to the disk is enough to join by itself at a first start;
@@ -38,9 +41,9 @@ hide() {
 }
 if [ "${1:-}" = hide ]; then shift; hide "$@"; exit; fi
 
-# ---- in the guest: sh wifi.sh guest <unprivileged user> <WPA2 network> <WPA3 network> ----
+# ---- in the guest: sh wifi.sh guest <unprivileged user> <WPA2 network> <WPA3 network> <open network> ----
 if [ "${1:-}" = guest ]; then
-	user=$2 net=$3 net3=$4
+	user=$2 net=$3 net3=$4 open=$5
 	export NO_COLOR=1
 	cd /run/kit || exit 1
 	R=/run/kit/root
@@ -49,10 +52,19 @@ if [ "${1:-}" = guest ]; then
 	# The programs of the kit run with the kit's own libraries.
 	kit() { k=$1; shift; "$R/lib/ld-musl-x86_64.so.1" --library-path "$R/usr/lib" "$R/usr/sbin/$k" "$@"; }
 	in_ap() { k=$1; shift; ip netns exec ap "$R/lib/ld-musl-x86_64.so.1" --library-path "$R/usr/lib" "$R/usr/sbin/$k" "$@"; }
-	connected() { nmcli -t device | grep -qxF "wlan0:wifi:connected:$1"; }
+	connected() { nmcli -t -e no device | grep -qxF "wlan0:wifi:connected:$1"; }
 	address() { ip -4 addr show wlan0 | grep -q "inet 10[.]77[.]$1[.]" && ip -br addr show wlan0 | grep -q " 10[.]77[.]$1[.]"; }
 	joined() { connected "$1" && address "$2"; }
-	lists() { installer wifi-list | grep -qxE "[0-9]+:$net" && installer wifi-list | grep -qxE "[0-9]+:$net3"; }
+	lists() { for l in "$net" "$net3" "$open"; do installer wifi-list | grep -qxE -- "[0-9]+:$l" || return 1; done; }
+	# disk <directory>: an empty one for the disk, with what `installer-wifi carry` needs there. Its
+	# git is a stand-in that ignores every file it is asked about: the real one is
+	# test/installed-network.sh's.
+	disk() {
+		mkdir -p "$1/bin" "$1/lib" "$1/etc/NetworkManager"
+		cp /bin/busybox "$1/bin/" && cp /lib/ld-musl-x86_64.so.1 "$1/lib/"
+		printf '#!/bin/busybox sh\nexec /bin/busybox cat\n' > "$1/bin/git" && chmod 755 "$1/bin/git"
+	}
+	one="Wi-Fi networks joined on this medium and carried over: 1"
 	# said <lines>: the last ones of iwd, NetworkManager and the kernel's Wi-Fi. Not what iwd says
 	# a radio can do: a hundred lines that begin with a tab.
 	said() { logread | grep -E 'iwd: [^	]|NetworkManager\[|kernel:.*(wlan|phy|80211)' | cut -c 1-220 | tail -n "$1"; }
@@ -93,9 +105,9 @@ if [ "${1:-}" = guest ]; then
 	for i in $(in_ap iw dev | sed -n 's/^.*Interface //p'); do in_ap iw dev "$i" del; done
 	in_ap iw phy phy1 interface add ap0 type __ap
 	in_ap hostapd -B -t hostapd.conf > hostapd.log || cat hostapd.log
-	for i in 0 1; do ip -n ap addr add "10.77.$((i + 1)).1/24" dev ap$i; done
+	for i in 0 1 2; do ip -n ap addr add "10.77.$((i + 1)).1/24" dev ap$i; done
 	in_ap dnsmasq --user=root --conf-file=/dev/null --bind-dynamic --dhcp-range=10.77.1.10,10.77.1.50 \
-		--dhcp-range=10.77.2.10,10.77.2.50 '--address=/#/10.77.1.1' --pid-file=/run/kit/dnsmasq.pid \
+		--dhcp-range=10.77.2.10,10.77.2.50 --dhcp-range=10.77.3.10,10.77.3.50 '--address=/#/10.77.1.1' --pid-file=/run/kit/dnsmasq.pid \
 		--dhcp-leasefile=/run/kit/leases
 	# Every command line from here on, looked through for the passphrases.
 	{ cat right; echo; cat wrong; echo; } > secrets
@@ -112,7 +124,7 @@ if [ "${1:-}" = guest ]; then
 		for i in "ip link" "kit iw dev" "ip -n ap link" "in_ap iw dev" "nmcli device"; do echo "-- $i"; $i 2>&1; done
 		said 60
 	}
-	check "the installer's list has both networks" within 60 lists
+	check "the installer's list has the three networks, each with its name as it is" within 60 lists
 	connect() { term "$user" "nmcli --ask device wifi connect \"$net\"; echo RC=\$?; sleep 1000"; within 60 asks && type_in "$1" && within 120 shows RC=; }
 	connect wrong
 	check "a wrong passphrase is refused, in words" eval \
@@ -160,8 +172,25 @@ if [ "${1:-}" = guest ]; then
 		;;
 	esac
 
-	echo "== the installer's wizard"
+	echo "== names"
 	nmcli connection delete "$net" >/dev/null
+	term root "installer wifi-join --ssid=$open; installer ask; echo RC=\$?; sleep 1000"
+	check "an open network whose name begins with a dash is joined, without a question" eval 'within 120 shows RC=0 && within 30 joined "$open" 3'
+	show; close
+	disk open
+	check "it is carried over, with a file of iwd's for an open network" eval \
+		'[ "$(/usr/libexec/os/installer-wifi carry /run/kit/open)" = "$one" ] && [ "$(ls open/var/lib/iwd/*.open | wc -l)" = 1 ]'
+	check "carried a second time it counts the same" [ "$(/usr/libexec/os/installer-wifi carry /run/kit/open)" = "$one" ]
+	nmcli connection delete id "$open" >/dev/null
+	# iwd takes no such network (D03.5), so only who types the name comes here.
+	check "a network whose name is not UTF-8 is on the air, and not in the list" eval \
+		'kit iw dev wlan0 scan dump | grep -qF "SSID: caf\xe9" && no eval "installer wifi-list | grep -q caf"'
+	term root "installer wifi-join --ssid=\$(printf %b caf\\\\0351); installer ask; echo RC=\$?; sleep 1000"
+	check "and who asks for it is told that it cannot be joined" within 30 shows "no network with such a name can be joined here"
+	show; close
+	rm -rf /run/installer
+
+	echo "== the installer's wizard"
 	term root "/usr/libexec/os/installer-wizard; sleep 1000"
 	keys() { tm "send-keys -t t $1"; sleep 0.5; }
 	# choose: the row of the WPA3 network, then the button.
@@ -186,19 +215,16 @@ if [ "${1:-}" = guest ]; then
 	check "at the second attempt it joins" within 120 joined "$net3" 2
 	check "and the step says so" within 30 shows "joined $net3"
 	check "the only Wi-Fi profile is this network's, with its plain name and the passphrase" eval \
-		'[ "$(nmcli -g type,name connection show | grep ^802-11-wireless:)" = "802-11-wireless:$net3" ] &&
+		'[ "$(nmcli -e no -g type,name connection show | grep ^802-11-wireless:)" = "802-11-wireless:$net3" ] &&
 			grep -rqF -f right /etc/NetworkManager/system-connections'
 	show; close
 
 	echo "== the first start of the installed system"
-	# What the installer calls, with an empty directory for the disk. Its git is a stand-in that
-	# ignores every file it is asked about: the real one is test/installed-network.sh's.
-	mkdir -p disk/bin disk/lib disk/etc/NetworkManager
-	cp /bin/busybox disk/bin/ && cp /lib/ld-musl-x86_64.so.1 disk/lib/
-	printf '#!/bin/busybox sh\nexec /bin/busybox cat\n' > disk/bin/git && chmod 755 disk/bin/git
+	# What the installer calls.
+	disk disk
 	/usr/libexec/os/installer-wifi carry /run/kit/disk > carried
 	cat carried
-	check "one joined network is carried over" grep -qx "Wi-Fi networks joined on this medium and carried over: 1" carried
+	check "one joined network is carried over" grep -qx "$one" carried
 	wifi_stop
 	rm -f /etc/NetworkManager/system-connections/*.nmconnection /var/lib/iwd/*.psk /var/lib/NetworkManager/timestamps
 	cp -p disk/etc/NetworkManager/system-connections/* /etc/NetworkManager/system-connections/
@@ -286,7 +312,8 @@ random() { tr -dc "$1" < /dev/urandom | head -c "$2"; }
 random a-zA-Z0-9 20 > "$right"
 random a-zA-Z0-9 20 > "$wrong"
 id=$(random a-z0-9 6)
-net="net $id" net3="lab.$id"  # the second with a character iwd does not take into a file's name
+# The second with a character that iwd does not take into a file's name, and that nmcli -t escapes.
+net="net $id" net3="lab:$id" open="-open:$id"
 cat > "$conf" <<CONF
 interface=ap0
 driver=nl80211
@@ -304,6 +331,10 @@ wpa_key_mgmt=SAE
 rsn_pairwise=CCMP
 ieee80211w=2
 sae_password=$(cat "$right")
+bss=ap2
+ssid=$open
+bss=ap3
+ssid2=636166e9
 CONF
 text=$(printf 'Password: %s.\n  | %.12s\n  | %s\n' "$(cat "$right")" "$(cat "$right")" "$(tail -c 11 "$wrong")"; echo another line)
 check "a planted passphrase, whole or broken by a screen, is not printed, and other lines are" [ "$(printf '%s\n' "$text" | hide "$right" "$wrong")" = "$HIDDEN
@@ -314,7 +345,7 @@ another line" ]
 out=$(GUEST_FILES="$right:/run/right $wrong:/run/wrong $conf:/run/hostapd.conf" \
 	EXTRA_DISK="$kitimg" IMAGE="$hw/$PRODUCT_ID.efi" CMD_TIMEOUT=900 test/run.sh \
 	"mkdir /run/kit && cd /run/kit && tar -xf /dev/vda && mv /run/right /run/wrong /run/hostapd.conf . &&
-	{ timeout 840 sh wifi.sh guest '$DEFAULT_USER' '$net' '$net3' > output 2>&1; sh wifi.sh hide right wrong < output; }" 2>&1 |
+	{ timeout 840 sh wifi.sh guest '$DEFAULT_USER' '$net' '$net3' '$open' > output 2>&1; sh wifi.sh hide right wrong < output; }" 2>&1 |
 	hide "$right" "$wrong")
 printf '%s\n' "$out"
 # printed <pattern>: a line of the guest's output matches it.
