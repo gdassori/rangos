@@ -1,0 +1,2 @@
+# F55: a package request killed half-way is finished, or taken back, by the next one (no VM).
+test/request-cut.sh

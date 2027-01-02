@@ -205,6 +205,22 @@ design (9, 6); views (7).
   name is a word of one of those scripts. `ao add`, `ao rm` and `ao try` still commit or
   record every path that became dirty, as before T05.11; routing them through the same
   rule is a follow-up.
+- A request that is stopped half-way (F55, `cli/src/pkg/request.rs`). Before its first
+  change, `ao add`, `ao rm` and `ao try` write a note, `request.begun` in the state
+  directory of the system, synced: what they are to do, the last commit, what was dirty, the
+  world and lock files, the links of the desktop's services, what a vendor's install adds to,
+  apk's database and its scripts. It goes when the change is recorded or taken back, after a
+  sync. The next operation that takes the lock and changes something finds it, waits for an
+  apk that is still at work (apk's own lock, ten minutes at most), and forgets it if a commit
+  made since has the change. Otherwise it finishes the request: what apk has in its world file
+  and its database is installed, for the rest the same `apk add` or `apk del` runs again, and
+  the commit is the one the request would have made. An install that cannot be finished is
+  taken back as a failed one is; a try is never started again. Since nobody knows how long ago
+  it was stopped, the rule of T05.11 decides what goes into that commit, a file somebody has
+  changed since is named and not touched, and neither is a service link or the repositories
+  file if it is not as the request left it. The cleanup of tries at the start of the machine
+  and a list of generations leave the note alone. Checked with a real apk, killed in a script
+  of a package, around the commit, and at thirty moments of an install: `test/request-cut.sh`.
 - This replaces, for the installed system only, D02.7's `recipe.conf`/`recipe.lock`/
   `overlay/` and the `/data/recipe` user layer of the old D05.1: **the recipe and
   `./build.sh` now build only the live/installer ISO** (ruling 1.29); they do not describe

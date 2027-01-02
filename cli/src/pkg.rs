@@ -27,7 +27,8 @@
 //!
 //! One lock (`Lock`) is held by the root half from before it looks at `/etc` until the
 //! change is recorded or undone, the try records included: two requests never work on the
-//! `/etc` repository at the same time.
+//! `/etc` repository at the same time. The lock goes with a process that is killed, and what it
+//! had begun does not: module `request` writes that down, and the next operation finishes it.
 //!
 //! A package published in a vendor's own apk repository (`vendor`: Claude Code, T06.1) is
 //! the same `core` route with one step before it: the root half adds the repository line
@@ -68,6 +69,7 @@
 //! package name is accepted only if it is made of the characters package names are made of.
 pub mod update;
 
+use self::request::Begun;
 use crate::etcown;
 use crate::json::quote;
 use crate::sub;
@@ -86,6 +88,7 @@ mod branch;
 mod cache;
 mod inputs;
 mod loader;
+mod request;
 pub mod rollback;
 mod settle;
 
@@ -1314,10 +1317,12 @@ pub(crate) fn lock_path() -> PathBuf {
 /// Takes the lock for one request, or says in one line why not. A request that finds it
 /// held says so and waits, `LOCK_WAIT_SECS` at most, then gives up without having changed
 /// anything. What an operation that was stopped left of git's index is put right first
-/// (`settle`), or the request ends here with what to type.
+/// (`settle`), or the request ends here with what to type; then a request that was cut off is
+/// finished (`request::finish`).
 fn lock_settled(who: &str, io: &mut Io) -> Result<Lock, String> {
     let held = lock_for(who, io)?;
     settle::settle(who, io)?;
+    request::finish(who, io)?;
     Ok(held)
 }
 
@@ -2481,6 +2486,12 @@ fn apk_status(io: &Io, args: &[&str], names: &[String]) -> Option<i32> {
     c.status().ok()?.code()
 }
 
+/// Whether apk has all of `names` in its world file and in its database.
+fn is_installed(names: &[String]) -> bool {
+    let (world, pkgs) = (read_world().unwrap_or_default(), installed_pkgs().unwrap_or_default());
+    names.iter().all(|n| names_in(&world).contains(&n.as_str()) && pkgs.iter().any(|p| p.name == *n))
+}
+
 /// After a failed `apk add`: removes again whichever of `names` it still put into the
 /// world file, so that nothing half-installed is left behind (D05.1 step 4). False if that
 /// could not be done, or could not be known: the world file unreadable, or apk failing.
@@ -2568,7 +2579,7 @@ impl AddedVendors {
         for k in &self.keys {
             failed.extend(restore(k, &Kept::Absent).err());
         }
-        if let Some(old) = &self.repositories {
+        if let Some(old) = self.repositories.as_ref().filter(|old| keep(Path::new(vendor::REPOSITORIES)).as_ref() != Ok(old)) {
             failed.extend(restore(Path::new(vendor::REPOSITORIES), old).err());
         }
         if failed.is_empty() {
@@ -2634,6 +2645,11 @@ fn nothing_pending(b: &Before, vendors: &[&Vendor]) -> Result<(), String> {
     }
 }
 
+/// The repositories file `old` with the lines of `vendors` in it.
+fn with_vendors(old: &[u8], vendors: &[&Vendor]) -> Vec<u8> {
+    vendors.iter().filter(|v| !vendor::has_line(old, v.repository)).fold(old.to_vec(), |new, v| vendor::with_line(&new, v.repository))
+}
+
 /// Makes the vendor repositories of a request usable by apk (T06.1, D06.1): for each, the
 /// signing key under `/etc/apk/keys` and the line in `/etc/apk/repositories`. The key is
 /// the pinned one or nothing is written: a key already there must hash to the pin, a
@@ -2673,12 +2689,7 @@ fn add_vendors(b: &Before, vendors: &[&Vendor]) -> Result<AddedVendors, String> 
         Kept::File { bytes, mode, uid, gid } => (bytes.as_slice(), *mode, Some((*uid, *gid))),
         Kept::Absent => (&[][..], 0o644, None),
     };
-    let mut new = old.to_vec();
-    for v in vendors {
-        if !vendor::has_line(&new, v.repository) {
-            new = vendor::with_line(&new, v.repository);
-        }
-    }
+    let new = with_vendors(old, vendors);
     let done: Result<(), String> = (|| {
         for (path, key) in &keys {
             write_atomic(path, key, 0o644, None)?;
@@ -2713,26 +2724,40 @@ fn starts(v: &Vendor) -> bool {
 /// (promoted) by the same commit.
 fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let b = before_commit("ao", io)?;
-    let id = product_id();
-    let services = DesktopServices::snapshot(&id)?;
-    let wanted_before = wanted_desktop_services(&id)?;
+    begin(Verb::Add, names, b, add, io)
+}
+
+/// Writes down what is about to be done (`request`), does it with `does`, and takes the note away.
+fn begin(verb: Verb, names: &[String], b: Before, does: fn(&Begun, &mut Io) -> Result<Option<String>, String>, io: &mut Io) -> Result<Option<String>, String> {
+    let r = Begun::now(verb, names, b).and_then(|r| r.write().map(|()| r)).map_err(|e| format!("ao: {e}; nothing was changed"))?;
+    let done = does(&r, io);
+    r.over(io);
+    done
+}
+
+/// The install of a request that has begun. A late one (`request::finish`) may find it done.
+fn add(r: &Begun, io: &mut Io) -> Result<Option<String>, String> {
+    let (names, b) = (&r.names[..], &r.b);
     let tried: Vec<String> = try_names().into_iter().filter(|n| names.contains(n)).collect();
     let list = names.join(" ");
     let vendors = vendor::of_packages(names);
-    let added = add_vendors(&b, &vendors)?;
     // What this install put on the system, taken back; what could not be taken back.
     let undo = |io: &Io| -> Vec<String> {
         let mut left = Vec::new();
         if !undo_add(io, &b.world, names) {
             left.push(format!("{list} could not be removed again (apk info -e {list})"));
         }
-        if let Err(e) = services.restore() {
+        if let Err(e) = r.undo_services() {
             left.push(format!("the service links of the desktop could not be put back: {e}"));
         }
-        left.extend(added.undo().err());
+        left.extend(r.undo_vendors().err());
         left
     };
-    let mut installed = apk(io, &["--no-progress", "add"], names);
+    if let Err(e) = add_vendors(b, &vendors) {
+        return Err(if r.late { after_undo(e, &undo(io)) } else { e });
+    }
+    // apk writes its world file and its database at the end: what both have is installed.
+    let mut installed = r.late && is_installed(names) || apk(io, &["--no-progress", "add"], names);
     if !installed && !vendors.is_empty() {
         // D06.1: a download of this size was seen to fail once and succeed when repeated.
         io.say(&format!("ao: installing {list} failed; trying once more"));
@@ -2747,8 +2772,8 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     }
     // F138: when the desktop comes, its services are enabled; an unrelated install leaves
     // what a person set alone (only a dangling link is healed). Put back if this is taken back.
-    let said = match wanted_desktop_services(&id).and_then(|wanted| services.apply(&wanted_before, &wanted)) {
-        Ok((_, said)) => said,
+    let (serviced, said) = match r.serve() {
+        Ok(done) => done,
         Err(e) => return Err(after_undo(format!("ao: {e}; what this install added was removed again"), &undo(io))),
     };
     for m in said {
@@ -2759,7 +2784,7 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let recorded = (|| -> Result<Option<Recorded>, NotRecorded> {
-        let mut paths = changed_since(&b)?;
+        let mut paths = if r.late { BTreeSet::new() } else { changed_since(b)? };
         if !tried.is_empty() {
             // What the try itself changed in /etc was dirty before this operation; it
             // belongs to the package now being kept.
@@ -2771,7 +2796,11 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         }
         let after = read_world()?;
         let world = world_for_add(&b.head, &after, names);
-        commit(&hold_paths(&paths)?, &world, &lock_text(&after, &world)?, &format!("add: {list}"))
+        let mut held = hold_paths(&paths)?;
+        if r.late {
+            held.extend(r.paths(serviced, io)?);
+        }
+        commit(&held, &world, &lock_text(&after, &world)?, &format!("add: {list}"))
     })();
     match recorded {
         Ok(recorded) => {
@@ -2790,7 +2819,7 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
             // D05.1 step 4: the record never lists something that is not installed, and the
             // system never keeps something the record could not take.
             let mut left = e.left;
-            left.extend(unrecord(&b));
+            left.extend(unrecord(b));
             left.extend(undo(io));
             Err(after_undo(format!("ao: could not record the change in {ETC}: {}; {list} was removed again", e.why), &left))
         }
@@ -2805,14 +2834,19 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     }
     desktop_free(names, Path::new("/proc"))?;
     let b = before_commit("ao", io)?;
-    let id = product_id();
-    let services = DesktopServices::snapshot(&id)?;
-    let wanted_before = wanted_desktop_services(&id)?;
     let listed = names_in(&b.world);
     if let Some(n) = names.iter().find(|n| !listed.contains(&n.as_str())) {
         return Err(format!("ao rm: {n} is not in {WORLD} (not installed by name); nothing was changed"));
     }
-    if !apk(io, &["--no-progress", "del"], names) {
+    begin(Verb::Rm, names, b, rm, io)
+}
+
+/// The removal of a request that has begun. A late one (`request::finish`) may find it done.
+fn rm(r: &Begun, io: &mut Io) -> Result<Option<String>, String> {
+    let (names, b) = (&r.names[..], &r.b);
+    let world = if r.late { read_world().map_err(|e| format!("ao: {e}"))? } else { b.world.clone() };
+    let there: Vec<String> = names.iter().filter(|n| names_in(&world).contains(&n.as_str())).cloned().collect();
+    if !there.is_empty() && !apk(io, &["--no-progress", "del"], &there) {
         return Err(format!("ao: removing {} failed", names.join(" ")));
     }
     let list = names.join(" ");
@@ -2820,8 +2854,8 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     try_publish();
     // F138: when the desktop goes, its services are disabled; an unrelated removal leaves
     // what a person set alone (only a dangling link is healed).
-    let said = match wanted_desktop_services(&id).and_then(|wanted| services.apply(&wanted_before, &wanted)) {
-        Ok((_, said)) => said,
+    let (serviced, said) = match r.serve() {
+        Ok(done) => done,
         Err(e) => {
             let unrecorded = if b.repo { ", and the change is not recorded" } else { "" };
             return Err(format!("ao: {e}; {list} was removed, but the services of the desktop could not be put right{unrecorded}"));
@@ -2835,10 +2869,10 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let recorded = (|| -> Result<Option<Recorded>, NotRecorded> {
-        let paths = changed_since(&b)?;
+        let held = if r.late { r.paths(serviced, io)? } else { hold_paths(&changed_since(b)?)? };
         let after = read_world()?;
         let world = world_for_rm(&b.head, &after, names);
-        commit(&hold_paths(&paths)?, &world, &lock_text(&after, &world)?, &format!("rm: {list}"))
+        commit(&held, &world, &lock_text(&after, &world)?, &format!("rm: {list}"))
     })();
     match recorded {
         Ok(Some(Recorded { sha, staged })) => {
@@ -2853,7 +2887,7 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         Err(e) => {
             // The removal stands; what is taken back is the attempt to record it.
             let mut left = e.left;
-            left.extend(unrecord(&b));
+            left.extend(unrecord(b));
             let also = if left.is_empty() { String::new() } else { format!("; and {}", left.join("; ")) };
             Err(format!("ao: {list} was removed, but the change could not be recorded in {ETC}: {} (git -C {ETC} status shows it){also}", e.why))
         }
@@ -2948,6 +2982,7 @@ pub(crate) fn to_commit() -> Result<Vec<String>, String> {
     rollback::under_way()?;
     settle::standing()?;
     update::under_way()?;
+    request::under_way()?;
     Ok(by_hand(&look_commit()?)?.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect())
 }
 
@@ -3297,36 +3332,52 @@ fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     if new.is_empty() {
         return Ok(None);
     }
-    let abandon = |io: &Io, new: &[String]| {
-        let _ = undo_add(io, &b.world, new);
-        for n in new {
-            let _ = try_forget(n);
-        }
-        try_publish();
-    };
     for n in &new {
         if let Err(e) = try_record(n, owner.as_deref(), &BTreeSet::new()) {
-            abandon(io, &new);
+            new.iter().for_each(|n| drop(try_forget(n)));
             return Err(e);
         }
     }
-    try_publish();
-    if !apk(io, &["--no-progress", "add"], &new) {
-        abandon(io, &new);
-        return Err(format!("ao: installing {} failed (apk's own messages are above); nothing was changed", new.join(" ")));
-    }
-    if b.repo {
-        if let Ok(paths) = changed_since(&b) {
-            for n in &new {
-                let _ = try_record(n, owner.as_deref(), &paths);
-            }
-        }
+    if let Err(e) = begin(Verb::Try, &new, b, tried, io) {
+        new.iter().for_each(|n| drop(try_forget(n)));
+        return Err(e);
     }
     if let (Some((pid, start)), Some(_)) = (&session, &owner) {
         watch_session(pid, start);
     }
     let list = new.join(" ");
     io.say(&format!("ao: trying {list}: not recorded; removed when this session ends or at the next boot (keep it with: ao try --promote {list})"));
+    Ok(None)
+}
+
+/// The install of a try that has begun and whose records are there. A late one
+/// (`request::finish`) is not started again: what apk has done of it stays tried, or goes.
+fn tried(r: &Begun, io: &mut Io) -> Result<Option<String>, String> {
+    let (new, list) = (&r.names, r.names.join(" "));
+    try_publish();
+    let installed = if r.late { is_installed(new) } else { apk(io, &["--no-progress", "add"], new) };
+    if !installed {
+        let _ = undo_add(io, &r.b.world, new);
+        new.iter().for_each(|n| drop(try_forget(n)));
+        try_publish();
+        return Err(if r.late {
+            format!("ao: the try of {list} was cut off before it was done, and is taken back")
+        } else {
+            format!("ao: installing {list} failed (apk's own messages are above); nothing was changed")
+        });
+    }
+    if r.b.repo {
+        let paths = if r.late { r.paths(BTreeSet::new(), io).map(|held| held.into_keys().collect()) } else { changed_since(&r.b) };
+        if let Ok(paths) = paths {
+            for n in new {
+                let owner = std::fs::read(try_dir().join(n)).ok().and_then(|record| decode_record(&record).owner);
+                let _ = try_record(n, owner.as_deref(), &paths);
+            }
+        }
+    }
+    if r.late {
+        io.say(&format!("ao: {list} is installed, and only tried: removed at the next boot at the latest (keep it with: ao try --promote {list})"));
+    }
     Ok(None)
 }
 
@@ -3343,7 +3394,9 @@ fn do_promote(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
 /// (its watcher, when the session has ended); without, everything still being tried
 /// (`ao-priv gc`: the service `os-try-gc`, at boot and on request).
 fn gc(owner: Option<&str>, io: &mut Io) -> u8 {
-    let collected = lock_settled("ao", io).and_then(|_lock| {
+    // A request that was cut off is not finished here: at the start of the machine there may be no
+    // network to do that with. It waits for the next operation.
+    let collected = lock_for("ao", io).and_then(|lock| settle::settle("ao", io).map(|()| lock)).and_then(|_lock| {
         let (image, was) = (boot::before(), installed_pkgs());
         collect(owner, io)?;
         // What a try has put into the boot image goes with it. That is no failure of this.

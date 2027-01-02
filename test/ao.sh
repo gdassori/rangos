@@ -633,7 +633,7 @@ if all "$out" "RACE-NEW-COMMITS: 2" "RACE-COMMITS-tree: 1" "RACE-WORLD-tree: [+t
 else
 	bad "two requests at once: two commits, add: tree holds tree and add: figlet holds figlet (world file and lock file), nothing else; /etc clean"
 fi
-if all "$out" "KILL-HOLDER-IN-APK: 1" "KILL-SECOND-WAITS: 1" "KILL-RC=0" "KILL-SECOND-RC=0" "KILL-INSTALLED: [dos2unix ]" \
+if all "$out" "KILL-HOLDER-IN-APK: 1" "KILL-SECOND-WAITS: 1" "KILL-RC=0" "KILL-SECOND-RC=0" "KILL-INSTALLED: [dos2unix pv ]" \
 	"KILL-SUBJECT: add: dos2unix" "KILL-STATUS-LINES: 0"; then
 	ok "the request holding the lock is killed: the waiting one gets the lock and completes, /etc clean"
 else
@@ -665,11 +665,11 @@ if all "$out" "SES-AFTER-S2: [htop ]" "SES-RECORDS: [htop ]" "SES-TRY-LIST: [hto
 else
 	bad "S2 ends: its jq is removed, the htop of the live session S1 stays, recorded as S1's and still watched"
 fi
-if all "$out" "SES-GC-RC=0" "SES-AFTER-GC: []" "REVIEW-END-STATE-RC=0" "REVIEW-END-COMMITS: 9" "REVIEW-END-STATUS-LINES: 0" \
+if all "$out" "SES-GC-RC=0" "SES-AFTER-GC: []" "REVIEW-END-STATE-RC=0" "REVIEW-END-COMMITS: 10" "REVIEW-END-STATUS-LINES: 0" \
 	"REVIEW-END-TRY-LIST: []" "REVIEW-END-TRY-RECORDS: 0"; then
-	ok "the service still removes every try, S1's included; four commits in this boot, /etc clean"
+	ok "the service still removes every try, S1's included; five commits in this boot (pv, whose ao was killed, has one), /etc clean"
 else
-	bad "the service still removes every try, S1's included; four commits in this boot, /etc clean"
+	bad "the service still removes every try, S1's included; five commits in this boot (pv, whose ao was killed, has one), /etc clean"
 fi
 
 check "no generated secret in any captured output or serial log" [ "$leaked" -eq 0 ]
