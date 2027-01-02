@@ -525,6 +525,11 @@ A profile is written to the firmware's own setting where there is one
 the machine comes to mains power the profile becomes balanced, and when its battery falls below 30
 percent, saver; between these two moments the one you chose stays.
 .PP
+From 10 percent of the battery down, an installed system says so above the launcher, at a login
+and, once, as a notification of the desktop (/run/os/battery.notice). At 4 percent it puts the
+machine to sleep, which keeps what is open for as long as the battery lasts. Woken without a
+charger, it sleeps again at every percent less. cron runs this every minute (os\-battery).
+.PP
 suspend, off and reboot are asked of the login manager. The answer is printed when it has
 taken the request, a moment before the machine does it.
 .PP

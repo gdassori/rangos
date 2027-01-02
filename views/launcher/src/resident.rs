@@ -143,7 +143,10 @@ fn window() -> io::Result<Shown> {
     let mut foot = Command::new(FOOT);
     foot.arg(format!("--config={}", config(std::env::var("XDG_CONFIG_DIRS").as_deref().unwrap_or(""))));
     foot.arg(format!("--app-id={PRODUCT_ID}.launcher")).args(["--title=launcher", "--"]).arg(me);
-    foot.args(["--window", "--notice", "/run/os/disk.notice", "--notice", "/run/os/esp.notice"]);
+    foot.arg("--window");
+    for file in ["/run/os/battery.notice", "/run/os/disk.notice", "/run/os/esp.notice"] {
+        foot.args(["--notice", file]);
+    }
     // What the login has to say (`session-tty`): the services that did not start.
     if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
         foot.arg("--notice").arg(Path::new(&dir).join("os-login.notice"));

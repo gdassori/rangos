@@ -17,7 +17,7 @@
 //! (T08.5, `netlogin`), `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7,
 //! `usb`).
 //! Five are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
-//! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6),
+//! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6), `battery` the other one (F106),
 //! `installwifi` what the installer does with Wi-Fi networks (T03.1), `diskswait` what `os-data`
 //! waits with for the disks of the live medium (F120), `iwdwait` what the service of NetworkManager
 //! waits with (F126).
@@ -30,6 +30,7 @@ mod agentfile;
 pub mod apkver;
 pub mod audit;
 pub mod backup;
+pub mod battery;
 mod boxes;
 mod cnf;
 pub mod desk;

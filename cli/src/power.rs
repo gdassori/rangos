@@ -13,8 +13,9 @@
 //! `rang power auto` is what the udev rule for power supplies runs, as root: `balanced` when
 //! the machine comes to mains power, `saver` when the battery falls below 30 %. It acts when
 //! that changes and not before, so that a profile chosen in between stays. A change counts as
-//! done when the profile was taken: after a refusal the next event tries again.
-use crate::{agent::json_string, pkg, sub};
+//! done when the profile was taken: after a refusal the next event tries again. At the end it takes the
+//! notice of a low battery away when a charger came (`battery.rs`).
+use crate::{agent::json_string, battery, pkg, sub};
 use std::io::Write;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -74,6 +75,11 @@ A profile is written to the firmware's own setting where there is one
 (/sys/firmware/acpi/platform_profile), and as the energy preference of each processor. When
 the machine comes to mains power the profile becomes balanced, and when its battery falls below 30
 percent, saver; between these two moments the one you chose stays.
+.PP
+From 10 percent of the battery down, an installed system says so above the launcher, at a login
+and, once, as a notification of the desktop (/run/os/battery.notice). At 4 percent it puts the
+machine to sleep, which keeps what is open for as long as the battery lasts. Woken without a
+charger, it sleeps again at every percent less. cron runs this every minute (os\\-battery).
 .PP
 suspend, off and reboot are asked of the login manager. The answer is printed when it has
 taken the request, a moment before the machine does it.
@@ -256,15 +262,15 @@ fn choose_by_hand(root: &Path, p: Profile) -> Result<(), String> {
 }
 
 #[derive(Debug, PartialEq)]
-struct Battery {
-    percent: u64,
-    status: String,
+pub(crate) struct Battery {
+    pub(crate) percent: u64,
+    pub(crate) status: String,
 }
 
 /// The power supplies of the machine itself: mains power, and its battery. The battery of a mouse is
 /// in the same directory, with the scope `Device`. Of several batteries: the mean, and the
 /// status of the first that is doing something.
-fn supplies(root: &Path) -> (Option<bool>, Option<Battery>) {
+pub(crate) fn supplies(root: &Path) -> (Option<bool>, Option<Battery>) {
     let dir = root.join("sys/class/power_supply");
     let (mut mains, mut batteries) = (vec![], vec![]);
     for name in names(&dir) {
@@ -294,7 +300,7 @@ fn supplies(root: &Path) -> (Option<bool>, Option<Battery>) {
 }
 
 /// Why this machine cannot be put to sleep, or that it can.
-fn can_suspend(root: &Path) -> Result<(), &'static str> {
+pub(crate) fn can_suspend(root: &Path) -> Result<(), &'static str> {
     let states = read(&root.join("sys/power/state")).unwrap_or_default();
     if !states.split_whitespace().any(|s| s == "mem" || s == "freeze" || s == "standby") {
         return Err("this machine cannot sleep: its kernel offers no sleep state");
@@ -395,7 +401,7 @@ fn show(root: &Path, json: bool, out: &mut dyn Write) {
 }
 
 /// Asks the login manager for `word`.
-fn login_manager(word: &str) -> Result<(), String> {
+pub(crate) fn login_manager(word: &str) -> Result<(), String> {
     let mut c = Command::new(LOGINCTL);
     c.args(["--no-wall", word]).env_clear().stdout(Stdio::null());
     match sub::status(&mut c, Duration::from_secs(30)) {
@@ -461,7 +467,9 @@ fn power(root: &Path, args: &[String], way: Way, out: &mut dyn Write, err: &mut 
                 let _ = writeln!(err, "rang power auto: the system runs this itself, as root");
                 return DENIED;
             }
-            return match auto(root) {
+            let end = auto(root);
+            battery::charger(root);
+            return match end {
                 Ok(()) => 0,
                 Err(e) => {
                     let _ = writeln!(err, "rang power auto: {e}");

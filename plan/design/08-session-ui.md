@@ -619,8 +619,8 @@ the TTY variants have it as well as the desktop.)
   for the programs started from the box. A file of the user that ends the shell, or that starts something else in
   its place on this console, does so here as it did in the shell of D08.1.
 - What a login has to be told stands above the box, a line each, from files named by `--notice`: the notice of a
-  full disk (`/run/os/disk.notice`, T04.6), that of the partition the machine starts from
-  (`/run/os/esp.notice`, F93) and the services that did not start (F97). The files are read when the
+  battery that is nearly empty (`/run/os/battery.notice`, F106), that of a full disk
+  (`/run/os/disk.notice`, T04.6), that of the partition the machine starts from (`/run/os/esp.notice`, F93) and the services that did not start (F97). The files are read when the
   launcher starts, each time a file in `/run/os` changes and with the clock, so a disk that fills up while the box
   is on the screen is told at once; a login shell alone tells it only when it starts. On a console of 25 rows the
   box moves down to make room and keeps the ten rows it needs.
