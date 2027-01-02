@@ -139,25 +139,6 @@ fn idle_draw(was_animating: bool, pending_now: bool, dirty: bool) -> bool {
     was_animating || pending_now || dirty
 }
 
-/// Bookkeeping at the top of the resident loop (F173): `settling` remembers that a previous
-/// iteration had an animation pending. If it has settled since (the 16 ms timer expired before
-/// the loop looked again), the settled frame must be painted once before blocking on fds;
-/// otherwise the last intermediate opacity/rise/input region stays on screen (seen in CI as
-/// light card #fafafa). Returns whether to paint the settled frame now.
-fn settled_due(visible: bool, pending_now: bool, settling: &mut bool) -> bool {
-    if !visible {
-        *settling = false;
-        return false;
-    }
-    if pending_now {
-        *settling = true;
-        return false;
-    }
-    let due = *settling;
-    *settling = false;
-    due
-}
-
 /// The surface skin's process: the Wayland surface, the core's state, the palette, the fonts.
 struct Shell {
     surface: Option<wayland::Surface>,
@@ -172,6 +153,11 @@ struct Shell {
     /// Visible state changed (for example after a socket command refreshed the index) and
     /// has not been painted yet.
     dirty: bool,
+    /// The motion sampled by the last committed frame was still pending (F173). The loop
+    /// keeps the timer armed while this is true, even if the clock has since passed the
+    /// deadline: what was painted, not what the clock now says, decides whether a settled
+    /// frame is still owed (Codex/Claude review of run 53238760254).
+    unsettled: bool,
     /// A key has arrived; draw at once, and record how long the frame took.
     key_to_frame: Option<(Instant, Duration)>,
 }
@@ -197,6 +183,7 @@ impl Shell {
             from_row: 0.0,
             pointer: None,
             dirty: false,
+            unsettled: false,
             key_to_frame: None,
         };
         if show {
@@ -211,13 +198,14 @@ impl Shell {
 
     fn draw(&mut self, from_key: bool, err: &mut dyn Write) {
         let Some(surface) = self.surface.as_mut() else { return };
-        let (motion, _) = motion_at(self.shown_at, self.from_row, self.st.selected, self.palette.motion_ms, Instant::now());
+        let (motion, pending) = motion_at(self.shown_at, self.from_row, self.st.selected, self.palette.motion_ms, Instant::now());
         let (w, h) = surface.size();
         // Follow the card: rows and status set its height, the palette its scale, motion its rise.
         surface.set_input(input_rect(self.st.rows.len(), self.palette.scale, !self.status.is_empty(), h, motion.rise));
         let mut c = Canvas::new(w as usize, h as usize);
         paint::frame(&mut c, &self.st, &self.palette, &self.fonts, motion, &self.status);
         let took = surface.draw(&c);
+        self.unsettled = pending;
         self.dirty = false;
         if from_key {
             if let Some((at, _)) = self.key_to_frame.take() {
@@ -234,6 +222,7 @@ impl Shell {
     }
 
     fn hide(&mut self) {
+        self.unsettled = false;
         if let Some(surface) = self.surface.take() {
             surface.close();
         }
@@ -517,22 +506,17 @@ pub fn resident_run(show: bool, err: &mut dyn Write) -> u8 {
             return 1;
         }
     };
-    let mut settling = false;
     loop {
         let (visible, animating, repeat_due) = match shell.as_ref() {
             Some(s) => {
                 let vis = s.surface.is_some();
-                let anim = vis && s.next_frame().is_some();
+                // What the last committed frame was, not only what the clock says now.
+                let anim = vis && (s.unsettled || s.next_frame().is_some());
                 let rep = s.surface.as_ref().and_then(|w| w.repeat_due());
                 (vis, anim, rep)
             }
             None => (false, false, None),
         };
-        if settled_due(visible, animating, &mut settling) {
-            if let Some(s) = shell.as_mut() {
-                s.draw(false, err);
-            }
-        }
         let wait = wait_timeout(visible, animating, repeat_due, Instant::now());
         let mut fds = vec![reading(place.listener.as_raw_fd()), reading(desktop.as_raw_fd())];
         if let Some(fd) = shell.as_ref().and_then(|s| s.surface.as_ref()).map(|w| w.poll_fd()) {
@@ -579,10 +563,8 @@ pub fn resident_run(show: bool, err: &mut dyn Write) -> u8 {
             let pending_now = s.next_frame().is_some();
             if s.surface.is_some() && idle_draw(animating, pending_now, s.dirty) {
                 s.draw(false, err);
-                settling = pending_now;
             }
         } else {
-            s.dirty = false;
             let visible = events.into_iter().try_fold(true, |shown, event| Some(s.event(event, &setup, &loaded, err) && shown));
             if visible == Some(false) {
                 // A launch or hide ended the surface; the core's box is fresh on the next show.
@@ -802,31 +784,25 @@ mod tests {
 
     #[test]
     fn the_final_animation_frame_and_refresh_are_painted_before_idle() {
-        // Timer armed while pending; by the time the loop looks again motion_at reports settled
-        // (next_frame None). The settling flag must remember the pending frame and paint the
-        // settled one once, instead of blocking with the last intermediate frame on screen.
-        let shown = Instant::now() - Duration::from_millis(200);
-        let (_, was_animating) = motion_at(shown, 0.0, 1, 120, shown + Duration::from_millis(50));
-        let (_, pending_now) = motion_at(shown, 0.0, 1, 120, Instant::now());
-        assert!(was_animating && !pending_now);
-        let mut settling = false;
-        // Loop while the animation is still pending: arm the timer, no final paint yet.
-        assert!(!settled_due(true, true, &mut settling));
-        assert!(settling);
-        // Loop after the deadline: pending_now is false, settling remembers -> paint final once.
-        assert!(settled_due(true, false, &mut settling), "final settled frame missed");
-        assert!(!settling);
-        // Next loop truly idle: no draw, block forever.
-        assert!(!settled_due(true, false, &mut settling));
-        // Hidden clears any settling state.
-        assert!(!settled_due(true, true, &mut settling));
-        assert!(!settled_due(false, false, &mut settling));
-        assert!(!settling);
-        // idle_draw for eventless timer wake / dirty refresh / truly idle / still pending.
-        assert!(idle_draw(true, false, false));
-        assert!(idle_draw(false, true, false));
+        // A frame sampled at 108 ms was still pending, even if painting it finishes at 123 ms
+        // and the clock then says settled. What was painted (unsettled) arms the timer; the
+        // clock alone would block with the intermediate alpha (CI #fafafa instead of #ffffff).
+        let shown = Instant::now();
+        let (_, painted_pending) = motion_at(shown, 0.0, 1, 120, shown + Duration::from_millis(108));
+        let (_, clock_settled) = motion_at(shown, 0.0, 1, 120, shown + Duration::from_millis(123));
+        assert!(painted_pending && !clock_settled);
+        // The next loop sees the last painted frame was pending -> timer stays armed, draw owed.
+        assert!(idle_draw(painted_pending, clock_settled, false), "settled frame after a pending paint missed");
+        // That draw samples the clock at 123 ms: settled, so the last painted frame is settled.
+        let settled = clock_settled;
+        assert!(!idle_draw(settled, settled, false), "truly idle must not redraw");
+        // A visible state refresh is painted without an event.
         assert!(idle_draw(false, false, true), "refreshed visible state not painted");
-        assert!(!idle_draw(false, false, false));
+        // A frame sampled at 120 ms or later is itself the settled one.
+        let (_, at_deadline) = motion_at(shown, 0.0, 1, 120, shown + Duration::from_millis(120));
+        assert!(!at_deadline);
+        // Hidden: no animation timeout.
+        assert_eq!(wait_timeout(false, true, None, shown), None);
     }
 
     #[test]
