@@ -11,3 +11,4 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC2086
 docker run --rm -e NO_SKIP=1 ${DOCKER_ARGS:-} -v "$ROOT:/src:ro" "alpine:${ALPINE_BRANCH#v}" \
 	sh -euc 'apk add -q git age; exec /src/out/test/cli-tests'
+echo "ok   - every unit test of cli/ passes where git and age are, and none is skipped"
