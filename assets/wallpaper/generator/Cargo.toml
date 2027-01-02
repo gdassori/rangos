@@ -1,0 +1,10 @@
+[package]
+name = "wallpaper"
+version = "0.1.0"
+edition = "2021"
+description = "Authoring tool, never shipped: draws the wallpapers of assets/wallpaper from the palette"
+license = "MIT"
+publish = false
+
+[profile.release]
+opt-level = 2

@@ -4,6 +4,7 @@ cli/target/
 verify/target/
 test/guest-check/target/
 test/rollback-check/target/
+assets/wallpaper/generator/target/
 .claude/*
 !.claude/settings.json
 __pycache__/

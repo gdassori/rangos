@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check}
+# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
@@ -616,11 +616,15 @@ first_programs() {
 # PRODUCT_ID goes to the compiler: `vw catalog` names its directories after it (T07.4).
 views() {
   views_gui=
-  if [ "$VARIANT" = desktop ]; then views_gui=vw-gui; fi
+  views_surface=
+  if [ "$VARIANT" = desktop ]; then views_gui=vw-gui; views_surface="--features launcher/surface"; fi
   # shellcheck disable=SC2086 # one word or none
   if first_programs vw os-launcher $views_gui; then return 0; fi
   install_tools || return 1
   export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
+  # The desktop skin's feature set differs from the other variants': its own target dir keeps
+  # parallel builds from overwriting one another's os-launcher before it is installed.
+  [ -z "$views_gui" ] || export CARGO_TARGET_DIR=/tmp/views-target-surface
   # The target is named even though it is the host's: RUSTFLAGS then apply to vw only.
   # Without it the procedural macros of the TUI dependencies would be built static too,
   # which the compiler refuses ("cannot produce proc-macro").
@@ -629,10 +633,10 @@ views() {
   # Checked by hand, as is every step here: called as `views || ...`, errexit is off.
   mkdir -p "$OUT/bin" || return 1
   views_log=$PWD/$OUT/views-test.log
-  (cd views && cargo test --release --target "$views_target" ${views_gui:+--workspace} > "$views_log" 2>&1) \
+  (cd views && cargo test --release --target "$views_target" ${views_gui:+--workspace $views_surface} > "$views_log" 2>&1) \
     || { cat "$views_log"; return 1; }
   cat "$views_log"
-  (cd views && cargo build --release -p vw -p launcher --target "$views_target") || return 1
+  (cd views && cargo build --release -p vw -p launcher $views_surface --target "$views_target") || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw" || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/os-launcher" "$OUT/bin/os-launcher" || return 1
   # By itself, so that vw and os-launcher are built from the same features everywhere.
@@ -716,6 +720,17 @@ rollback_check() {
     return 1
   fi
   echo "built out/test/rollback-check"
+}
+
+# wallpaper: run the unit tests of the generator of assets/wallpaper, then have it compare the
+# checked-in pictures with what it writes (test/wallpaper.py calls this). Nothing is built into
+# out/, and `all` does not run it: the generator is an authoring tool, no part of an image.
+wallpaper() {
+  install_tools || return 1
+  export CARGO_TARGET_DIR=/tmp/wallpaper-target
+  (cd assets/wallpaper/generator && cargo test --release --locked && cargo build --release --locked) || return 1
+  "$CARGO_TARGET_DIR/release/wallpaper" --check . || return 1
+  echo "checked assets/wallpaper"
 }
 
 # has_net_pack: does this variant's medium carry a network pack (T02.17)?
@@ -1276,9 +1291,9 @@ verify() {
   return "$rc"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check}" 2; fi
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check) ;;
+  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
@@ -1326,6 +1341,7 @@ case "$CMD" in
   os-verify) os_verify || rc=$? ;;
   guest-check) guest_check || rc=$? ;;
   rollback-check) rollback_check || rc=$? ;;
+  wallpaper) wallpaper || rc=$? ;;
   lock) lock || rc=$? ;;
   sbom) sbom || rc=$? ;;
   all) { check && rootfs && iso && sbom; } || rc=$? ;;

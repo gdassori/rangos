@@ -163,7 +163,24 @@ fn query(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Writ
     0
 }
 
+/// Surface-only paths in a core/text build: fail clearly instead of compiling the skin in.
+#[cfg(not(feature = "surface"))]
+fn no_surface(err: &mut dyn Write) -> u8 {
+    let _ = writeln!(err, "rang launcher: this os-launcher was built without the surface skin (desktop variant)");
+    1
+}
+
 fn bench(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+    if args == ["--show"] {
+        #[cfg(feature = "surface")]
+        {
+            return crate::surface::bench_show(out, err);
+        }
+        #[cfg(not(feature = "surface"))]
+        {
+            return no_surface(err);
+        }
+    }
     let as_json = match args {
         [] => false,
         [a] if a == "--json" => true,
@@ -199,7 +216,33 @@ pub fn run(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Wr
         // What a window opened from the popup or on the desktop runs, and what the desktop
         // starts; not verbs for a person.
         Some("run") => window::run(&args[1..], setup, err),
-        Some("--resident") => resident::run(args[1..].iter().any(|a| a == "--show"), err),
+        Some("--resident") => {
+            // The surface skin is selected by the desktop session once its budgets are measured;
+            // until then the foot-hosted skin stays the default (D08.10, "Fallback").
+            if std::env::var_os("RANG_SURFACE").is_some() {
+                #[cfg(feature = "surface")]
+                {
+                    crate::surface::resident_run(args[1..].iter().any(|a| a == "--show"), err)
+                }
+                #[cfg(not(feature = "surface"))]
+                {
+                    no_surface(err)
+                }
+            } else {
+                resident::run(args[1..].iter().any(|a| a == "--show"), err)
+            }
+        }
+        // T08.19 layer-surface spike: kept apart from the resident skin until it meets D08.10.
+        Some("--surface-spike") => {
+            #[cfg(feature = "surface")]
+            {
+                crate::surface::spike(err)
+            }
+            #[cfg(not(feature = "surface"))]
+            {
+                no_surface(err)
+            }
+        }
         Some("--help") => {
             let _ = write!(out, "{USAGE}");
             0
