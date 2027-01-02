@@ -67,7 +67,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   is no `os-data`/`os-state` step (D03.9, superseded) because `/etc` and `/var` are already
   the persistent root, not a RAM overlay needing bind mounts from `/data`. `zram` swap is
   started in `boot` (`os-zram`, D04.6); no hibernation, no resume cmdline.
-- `hwdrivers`, `udev-settle` and `acpid` are not enabled (D03.2, D03.7); `mdev` runs on core-vm only.
+- `udev-settle` and `acpid` are not enabled (D03.2, D03.7); `mdev` and `hwdrivers` run on core-vm only (F16).
 - iwd is started by its own init script (`iwd` in `default`); on core-vm it exits because linux-virt
   has no cfg80211 (measured, spike S2: `iwd [stopped]`, harmless, disabled on core-vm).
 - **As built (T03.9), core-hw and desktop, live medium.** Started: `sysinit` devfs, dmesg, udev,

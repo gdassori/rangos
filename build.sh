@@ -653,15 +653,15 @@ views() {
   [ -n "$views_target" ] || return 1
   mkdir -p "$OUT/bin" || return 1
   views_log=$PWD/$OUT/views-test.log
-  (cd views && cargo test --release --target "$views_target" ${views_gui:+--workspace $views_surface} > "$views_log" 2>&1) \
+  (cd views && cargo test --release --locked --target "$views_target" ${views_gui:+--workspace $views_surface} > "$views_log" 2>&1) \
     || { cat "$views_log"; return 1; }
   cat "$views_log"
-  (cd views && cargo build --release -p vw -p launcher $views_surface --target "$views_target") || return 1
+  (cd views && cargo build --release --locked -p vw -p launcher $views_surface --target "$views_target") || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw" || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/os-launcher" "$OUT/bin/os-launcher" || return 1
   # By itself, so that vw and os-launcher are built from the same features everywhere.
   if [ -n "$views_gui" ]; then
-    (cd views && cargo build --release -p vw-gui --target "$views_target") || return 1
+    (cd views && cargo build --release --locked -p vw-gui --target "$views_target") || return 1
     install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw-gui" "$OUT/bin/vw-gui" || return 1
   fi
   echo "built $OUT/bin/vw $OUT/bin/os-launcher${views_gui:+ $OUT/bin/vw-gui}"
@@ -674,7 +674,7 @@ cli() {
   if first_programs rang ao; then return 0; fi
   install_tools
   export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
-  (cd cli && cargo test --release && cargo build --release) || return 1
+  (cd cli && cargo test --release --locked && cargo build --release --locked) || return 1
   mkdir -p "$OUT/bin" || return 1
   install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang" || return 1
   install -m 755 "$CARGO_TARGET_DIR/release/ao" "$OUT/bin/ao" || return 1
