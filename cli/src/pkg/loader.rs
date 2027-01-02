@@ -173,7 +173,7 @@ impl Loader<'_> {
 
 /// What is mounted at the ESP's place is the partition that `/etc/fstab` names, which is the one
 /// that was checked at boot.
-fn is_ours() -> Result<(), String> {
+pub(super) fn is_ours() -> Result<(), String> {
     let table = std::fs::read_to_string("/etc/fstab").map_err(|e| format!("cannot read /etc/fstab: {e}"))?;
     let lines = table.lines().map(|l| l.split_whitespace().collect::<Vec<_>>());
     let named = lines.filter(|w| w.len() > 1 && !w[0].starts_with('#') && w[1] == ESP).next_back().ok_or(format!("/etc/fstab does not name {ESP}"))?[0].to_string();

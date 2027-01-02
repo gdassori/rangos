@@ -1203,6 +1203,8 @@ install_boot_image() {
 	[ -x /usr/libexec/os/boot-image ] || die "no /usr/libexec/os/boot-image on this medium (it is part of the image)"
 	[ -d "$target/etc/kernel-hooks.d" ] || die "no kernel-hooks in $target (it is part of the base package set)"
 	mkdir -p "$target/usr/libexec/os" "$target/etc/kernel"
+	# It asks ao-priv (install_ao brings the rest of it).
+	cp /usr/bin/ao "$target/usr/bin/ao" && ln -sf /usr/bin/ao "$target/usr/libexec/os/ao-priv" || die "cannot copy ao to $target"
 	sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" /usr/libexec/os/boot-image > "$target/usr/libexec/os/boot-image"
 	chown 0:0 "$target/usr/libexec/os/boot-image"
 	chmod 755 "$target/usr/libexec/os/boot-image"
@@ -2220,13 +2222,16 @@ ENTRY
 title $PRETTY_NAME (previous kernel)
 efi ${BOOT_IMAGE#/boot/efi}.bak
 ENTRY
-	# Both copies follow the package from here on (F147). Each operation of ours sees to that; this
-	# hook of apk does it for an apk by hand. Not in /etc/apk, which is in the history of /etc.
+	# Both copies follow the package from here on (F147), and the boot image all that is in it (F90).
+	# Each operation of ours sees to that; this hook of apk does it for an apk by hand. Not in /etc/apk, which is in the history of /etc.
 	mkdir -p "$target/lib/apk/commit_hooks.d"
 	cat > "$target/lib/apk/commit_hooks.d/50-boot-loader" <<'HOOK'
 #!/bin/sh
-# Written by the installer: keeps the boot loader the one of the package systemd-boot.
-[ "$1" != post-commit ] || exec /usr/libexec/os/ao-priv boot-loader
+# Written by the installer: keeps the boot loader the one of the package systemd-boot, and the
+# boot image made of what is installed.
+[ "$1" = post-commit ] || exit 0
+/usr/libexec/os/ao-priv boot-image
+exec /usr/libexec/os/ao-priv boot-loader
 HOOK
 	chmod 755 "$target/lib/apk/commit_hooks.d/50-boot-loader"
 }
