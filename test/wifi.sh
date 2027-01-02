@@ -7,9 +7,10 @@
 #   - the unprivileged user joins with `nmcli --ask device wifi connect`: `nmcli -t device` shows
 #     wlan0:wifi:connected and wlan0 has an address of the namespace; a wrong passphrase is
 #     refused in words before, and the installer then asks for another one;
-#   - out of range and back in range, it joins again by itself, if the last scan is over half a
-#     minute old when the link is lost. The other case mostly fails (F116): it is measured, one
-#     line that is neither ok nor FAIL;
+#   - out of range and back in range, it joins again by itself within a minute, also when the link
+#     is lost right after a scan, so that iwd tries the access point that has just gone, and when
+#     NetworkManager hears of that late (F116); not if its profile has autoconnect off, or if the
+#     person has left it. A refused passphrase is not tried again;
 #   - the installer joins an open network whose name begins with a dash, and carries it over, twice
 #     with the same answer; of a network whose name is not UTF-8 it says that it cannot be joined,
 #     and of one that is not there that it is not in reach;
@@ -131,6 +132,7 @@ if [ "${1:-}" = guest ]; then
 	check "a wrong passphrase is refused, in words" eval \
 		'shows "Error: Connection activation failed" && no shows RC=0 && no connected "$net"'
 	show; close
+	./guest-check wifi-refused "$user" 1 || fail=1
 	term root "/usr/libexec/os/installer-wifi join \"$net\"; echo RC=\$?; sleep 1000"
 	check "the installer asks anew where the saved passphrase was refused, and joins" eval \
 		'within 60 asks && type_in right && within 60 shows RC=0 && connected "$net"'
@@ -149,36 +151,8 @@ if [ "${1:-}" = guest ]; then
 	check "the access point answers, and the installer says online" eval 'ping -c 1 -W 5 10.77.1.1 && installer net-state'
 
 	echo "== out of range and back"
-	# lose <seconds>: out of range for 5 s, then so long at most until it has joined again; $n is
-	# how long that took. 2: there was no link, or it was not lost, so nothing is known.
-	lose() {
-		n=
-		connected "$net" || return 2
-		echo 2 > "$range"
-		within 60 no connected "$net" || { echo 1 > "$range"; return 2; }
-		sleep 5
-		echo 1 > "$range"
-		t=$(date +%s)
-		within "$1" joined "$net" 1; rc=$?
-		n=$(($(date +%s) - t))
-		return $rc
-	}
-	# What the kernel saw in a scan it forgets after 30 s.
-	sleep 35
-	check "a link lost 35 s after a scan: back in range it joins again by itself" lose 180
-	if [ -z "$n" ]; then echo "no link was lost"; else echo "after $n s"; fi
-	# Until then iwd tries the access point that has just gone, and mostly nothing joins after
-	# that: an open defect (F116, D03.5). Measured here, not judged.
-	nmcli device wifi list --rescan yes >/dev/null
-	lose 100; rc=$?
-	case $rc in
-	0) echo "F116  - a link lost right after a scan: joined again by itself after $n s" ;;
-	2) echo "F116  - a link lost right after a scan: not measured, no link was lost" ;;
-	*)
-		echo "F116  - a link lost right after a scan: not joined again in $n s"
-		timeout 60 nmcli connection up "$net" >/dev/null 2>&1
-		;;
-	esac
+	# test/guest-check/src/wifi.rs
+	./guest-check wifi-lost "$user" 1 "$net" "$range" || fail=1
 
 	echo "== names"
 	nmcli connection delete "$net" >/dev/null

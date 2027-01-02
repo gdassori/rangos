@@ -1010,7 +1010,7 @@ rootfs() {
   # What the installed system has in common with the hardware variants (T11.21): the installer
   # copies it to the disk from here, whichever variant it runs on. Any other file of
   # overlay-hw/ is for the medium only.
-  for p in etc/NetworkManager etc/conf.d etc/network etc/elogind etc/init.d etc/sysctl.d etc/udev; do
+  for p in etc/NetworkManager etc/iwd etc/conf.d etc/network etc/elogind etc/init.d etc/sysctl.d etc/udev; do
     mkdir -p "$OUT/rootfs/usr/share/os/installed/$p" &&
       cp -R "overlay-hw/$p/." "$OUT/rootfs/usr/share/os/installed/$p/" || die "cannot copy overlay-hw/$p"
   done
