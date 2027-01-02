@@ -3,7 +3,7 @@ name = "vw-gui"
 version = "0.1.0"
 edition = "2021"
 description = "Views in a window of the desktop: draws the model of view-core with egui, in software, on Wayland"
-license = "MIT"
+license = "Apache-2.0"
 
 [[bin]]
 name = "vw-gui"
