@@ -15,9 +15,10 @@
 # Whatever can wait for the network or for another program runs under `timeout` ($T) and prints
 # its exit status with a tag of its own: 143 says that this is the step that did not end (F125).
 #
-# Hosts the guest contacts: registry-1.docker.io, auth.docker.io and the storage host they
-# name (the images), deb.debian.org (the packages of the box); the build of the disk asks the
-# package mirror. test.deb is made here, with ar and tar: nothing of a vendor is downloaded.
+# Hosts the guest contacts: mirror.gcr.io first and docker.io if the mirror lacks the image
+# (F184: Docker Hub refuses pulls without a login after a few runs in an hour), deb.debian.org
+# (the packages of the box); the build of the disk asks the package mirror. test.deb is made
+# here, with ar and tar: nothing of a vendor is downloaded.
 #
 # Secrets (F30) are only ever in mode-600 files under out/test; values inside the guest are
 # printed as distinct tags, each on its own line, and matched as whole lines (F29).
@@ -94,11 +95,23 @@ boot() {
 		fi
 	done
 	echo "$out"
+	if printf '%s\n' "$out" | grep -qi toomanyrequests; then
+		bad "the registry did not refuse the pull (F184: Docker Hub rate limit, the mirror was not used)"
+	fi
 }
 
 # --- 2. boot 1, with a network interface. ---
 script1=$(cat <<'GUEST'
 data=$HOME/.local/share/@ID@
+# F184: Docker Hub refuses pulls without a login after a few runs in an hour. The test
+# account's podman asks a mirror first; the image name stays docker.io's.
+mkdir -p "$HOME/.config/containers"
+cat > "$HOME/.config/containers/registries.conf" <<'REG'
+[[registry]]
+location = "docker.io"
+[[registry.mirror]]
+location = "mirror.gcr.io"
+REG
 T="timeout @STEP@"
 # inbox <TAG> <command...>: what the command prints in the box, by way of a file: what a stopped
 # distrobox leaves behind would hold a pipe open.
