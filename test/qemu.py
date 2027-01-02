@@ -165,8 +165,11 @@ class Vm:
                 args += ["-bios", FW, "-drive", f"file=fat:rw:{esp},format=raw,if=virtio"]
         extra_disk = os.environ.get("EXTRA_DISK")
         if extra_disk and not rawdisk:  # extra virtio-blk disk (/dev/vda in the guest; the ESP shifts to vdb), e.g. a FAT test image
-            args += ["-drive", f"file={extra_disk},format=raw,if=none,id=extra",
-                     "-device", "virtio-blk-pci,drive=extra"]
+            args += ["-drive", f"file={extra_disk},format=raw,if=none,id=extra"]
+            if os.environ.get("EXTRA_BUS") == "usb":  # F120: the kernel finds it a second or more after its controller
+                args += ["-device", "qemu-xhci,id=extrausb", "-device", "usb-storage,drive=extra,bus=extrausb.0"]
+            else:
+                args += ["-device", "virtio-blk-pci,drive=extra"]
             # A second one (T11.3: the disk an install must leave alone).
             extra_disk2 = os.environ.get("EXTRA_DISK2")
             if extra_disk2:

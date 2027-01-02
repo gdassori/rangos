@@ -1,7 +1,8 @@
 #!/sbin/openrc-run
 # Finds the /data disk by filesystem label and mounts it; binds /home/<user> onto it
 # (D04.7). No matching disk means an ephemeral boot: /home/<user> stays on the
-# initramfs root (gone at reboot) and OS-READY is still reached (T04.10).
+# initramfs root (gone at reboot) and OS-READY is still reached (T04.10). A disk that the
+# kernel is still at work on is waited for, ten seconds at most (F120, disks-wait).
 # LUKS (D04.3-D04.5) is out of scope here: /data is a plain ext4 filesystem.
 description="Mount the labelled /data disk and bind /home/<user> onto it"
 
@@ -29,9 +30,15 @@ start() {
 	label="${ID}-data"
 	home=/home/@DEFAULT_USER@
 	mkdir -p /data "$home"
+	# The home of a boot without the disk is the account's too (F129).
+	chown @DEFAULT_USER@:@DEFAULT_USER@ "$home" && chmod 0700 "$home"
 	modprobe ext4 >/dev/null 2>&1
 
-	dev=$(find_data_disk "$label") || dev=""
+	# After a wait twice: with the first look the kernel reads the partitions of a disk that
+	# has just come, and only then they have names.
+	dev=$(find_data_disk "$label") ||
+		{ /usr/libexec/os/disks-wait && { dev=$(find_data_disk "$label") || dev=$(find_data_disk "$label"); }; } ||
+		dev=""
 	if [ -z "$dev" ]; then
 		einfo "no disk labelled $label found, continuing with an ephemeral $home"
 		return 0
