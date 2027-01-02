@@ -16,7 +16,8 @@
 //!   file by file; see `repeat`;
 //! - `net-pack...` (F167, F169, test/net-medium.sh): the network pack of the medium, when its last step
 //!   fails, when it was changed and on another medium; see `netpack`;
-//! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`.
+//! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`;
+//! - `wifi-...` (F116, test/wifi.sh): a Wi-Fi link that is lost, and a refused passphrase; see `wifi`.
 //!
 //! Under the name `iwd` it checks nothing: it is an iwd that is slow to start (F126, test/wifi.sh);
 //! see `lateiwd`.
@@ -32,6 +33,7 @@ mod rebuild;
 mod repeat;
 mod terminal;
 mod views;
+mod wifi;
 
 use std::process::ExitCode;
 
@@ -108,6 +110,8 @@ fn main() -> ExitCode {
         "views-image" => views::image(&m, &mut report),
         "views-session" => views::session(&m, &mut report),
         "views-disk" => views::disk(&mut m, &mut report),
+        "wifi-lost" => wifi::lost(&m, &mut report, more),
+        "wifi-refused" => wifi::refused(&m, &mut report),
         _ => return usage(),
     };
     // What could not be done at all: then there is no check of it.
