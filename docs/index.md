@@ -4,8 +4,8 @@
   <img class="rang-raft rang-raft--dark" src="assets/raft-dark.svg" alt="" aria-hidden="true">
   <img class="rang-raft rang-raft--light" src="assets/raft-light.svg" alt="" aria-hidden="true">
   <div class="rang-hero-copy">
-    <h2>An agent-first Linux system</h2>
-    <p>Keep your shell, choose your agent, and turn command-line tools into task-oriented interfaces. Rang OS (Betta) starts from a small Alpine base and a conventional encrypted installation.</p>
+    <h2>Rang OS. The smart OS.</h2>
+    <p>A small Linux for developers. Keep your shell, choose your agent, and turn command-line tools into task-oriented interfaces. Rang OS (Betta) starts from an Alpine base and a conventional encrypted installation.</p>
     <div class="rang-actions">
       <a class="rang-button rang-button--primary" href="getting-started.html">Get started</a>
       <a class="rang-button" href="architecture.html">Explore the architecture</a>
