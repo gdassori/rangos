@@ -1,0 +1,272 @@
+{
+  "product": "Rang OS",
+  "vw_mode": "run",
+  "format": 2,
+  "captures": [
+    {
+      "id": "vw-services",
+      "title": "vw: a table and its selection",
+      "command": "vw run services.view",
+      "kind": "screen",
+      "file": "vw-services.ansi",
+      "exit_status": 0,
+      "note": "The services of this machine (views/examples/services.view: the output of rc-status -s, read again every 5 s). j moves the selection down: the third row is the selected one, and the buttons under the table act on it.",
+      "keys": [
+        "j",
+        "j"
+      ],
+      "shows": "data"
+    },
+    {
+      "id": "vw-filter",
+      "title": "vw: the filter of a table",
+      "command": "vw run packages.view",
+      "kind": "screen",
+      "file": "vw-filter.ansi",
+      "exit_status": 0,
+      "note": "The installed packages (a view written for the showcase: the output of apk list -I). / opens the filter; the rows that contain the text typed after it stay, and the heading counts them against all the rows.",
+      "keys": [
+        "/",
+        "l",
+        "i",
+        "b"
+      ],
+      "shows": "data"
+    },
+    {
+      "id": "vw-processes",
+      "title": "vw: text, a chart, a table and buttons in one view",
+      "command": "vw run processes.view",
+      "kind": "screen",
+      "file": "vw-processes.ansi",
+      "exit_status": 0,
+      "note": "views/examples/processes.view: two lines of text (uname -sr, /proc/loadavg), a chart that gains one value every two seconds (the memory available, flat on an idle machine), the processes, two buttons. No key was pressed.",
+      "shows": "data"
+    },
+    {
+      "id": "vw-form",
+      "title": "vw: a stream and a form",
+      "command": "vw run syslog.view",
+      "kind": "screen",
+      "file": "vw-form.ansi",
+      "exit_status": 0,
+      "note": "views/examples/syslog.view: the system log followed as it grows, and a form whose field becomes the argument of logger. The first note was typed and sent with Enter: it is the last line of the log. The second is typed and not sent. The system logger does not run in the live image: the showcase starts it before opening the view, and says so in the log.",
+      "keys": [
+        "Tab",
+        "sent from the form of this view",
+        "Enter",
+        "typed, not sent"
+      ],
+      "shows": "data"
+    },
+    {
+      "id": "vw-confirm",
+      "title": "vw: an action asks before it runs",
+      "command": "vw run disk.view",
+      "kind": "screen",
+      "file": "vw-confirm.ansi",
+      "exit_status": 0,
+      "note": "views/examples/disk.view: j selects the next file system, Tab goes to the Unmount button, Enter presses it. The confirmation shows the command exactly as it would run, for the selected row, with No in focus. It was left unanswered: nothing was unmounted.",
+      "keys": [
+        "j",
+        "Tab",
+        "Enter"
+      ],
+      "shows": "data"
+    },
+    {
+      "id": "vw-broken",
+      "title": "vw: a view with a mistake is refused, with the place of the mistake",
+      "command": "vw check unknown-field.view",
+      "kind": "screen",
+      "file": "vw-broken.ansi",
+      "exit_status": 0,
+      "note": "The file, then its check: the line and column of the mistake, exit status 1. No view is drawn."
+    },
+    {
+      "id": "installer-plan",
+      "title": "installer: the plan for a blank disk (nothing is changed)",
+      "command": "installer plan --disk /dev/vda --dry-run",
+      "kind": "text",
+      "file": "installer-plan.txt",
+      "exit_status": 0
+    },
+    {
+      "id": "rang-help",
+      "title": "rang: the system command",
+      "command": "rang --help",
+      "kind": "text",
+      "file": "rang-help.txt",
+      "exit_status": 0
+    },
+    {
+      "id": "ao-help",
+      "title": "ao: the package command",
+      "command": "ao --help",
+      "kind": "text",
+      "file": "ao-help.txt",
+      "exit_status": 0
+    },
+    {
+      "id": "installer-help",
+      "title": "installer: usage",
+      "command": "installer help",
+      "kind": "text",
+      "file": "installer-help.txt",
+      "exit_status": 0
+    },
+    {
+      "id": "launcher-surface-dark",
+      "title": "The launcher layer surface: in os-dark",
+      "command": "rang launcher show",
+      "kind": "picture",
+      "file": "launcher-surface-dark.png",
+      "exit_status": 0,
+      "note": "Captured by test/launcher_surface.rs with grim over a fullscreen foot (T08.19, D08.10)."
+    },
+    {
+      "id": "launcher-surface-light",
+      "title": "The launcher layer surface: in os-light",
+      "command": "rang launcher show",
+      "kind": "picture",
+      "file": "launcher-surface-light.png",
+      "exit_status": 0,
+      "note": "Captured by test/launcher_surface.rs with grim over a fullscreen foot (T08.19, D08.10)."
+    },
+    {
+      "id": "login",
+      "title": "The login screen of an installed system",
+      "command": "logout",
+      "kind": "text",
+      "file": "login.txt",
+      "exit_status": 0,
+      "note": "The first console after a logout, read from the screen of the virtual machine. After a start of the machine at which the passphrase of the disk was typed, the user is logged in without it."
+    },
+    {
+      "id": "launcher-desktop",
+      "title": "The launcher on the desktop: as a login finds it",
+      "command": "rang launcher show",
+      "kind": "picture",
+      "file": "launcher-desktop.png",
+      "exit_status": 0,
+      "note": "Taken by test/launcher-desktop.sh with grim. The launcher is there when the session starts, and Mod+Space hides it and brings it back."
+    },
+    {
+      "id": "launcher-desktop-dark",
+      "title": "The launcher on the desktop: two letters typed",
+      "command": "rang launcher show",
+      "kind": "picture",
+      "file": "launcher-desktop-dark.png",
+      "exit_status": 0,
+      "note": "Taken by test/launcher-desktop.sh with grim. The launcher is there when the session starts, and Mod+Space hides it and brings it back."
+    },
+    {
+      "id": "launcher-desktop-light",
+      "title": "The launcher on the desktop: the light theme",
+      "command": "rang launcher show",
+      "kind": "picture",
+      "file": "launcher-desktop-light.png",
+      "exit_status": 0,
+      "note": "Taken by test/launcher-desktop.sh with grim. The launcher is there when the session starts, and Mod+Space hides it and brings it back."
+    },
+    {
+      "id": "view-disk-dark",
+      "title": "The view disk in a window, dark",
+      "command": "vw-gui disk",
+      "kind": "picture",
+      "file": "view-disk-dark.png",
+      "exit_status": 0,
+      "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own."
+    },
+    {
+      "id": "view-processes-dark",
+      "title": "The view processes in a window, dark",
+      "command": "vw-gui processes",
+      "kind": "picture",
+      "file": "view-processes-dark.png",
+      "exit_status": 0,
+      "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own."
+    },
+    {
+      "id": "view-services-dark",
+      "title": "The view services in a window, dark",
+      "command": "vw-gui services",
+      "kind": "picture",
+      "file": "view-services-dark.png",
+      "exit_status": 0,
+      "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own."
+    },
+    {
+      "id": "view-syslog-dark",
+      "title": "The view syslog in a window, dark",
+      "command": "vw-gui syslog",
+      "kind": "picture",
+      "file": "view-syslog-dark.png",
+      "exit_status": 0,
+      "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own."
+    },
+    {
+      "id": "view-wifi-dark",
+      "title": "The view wifi in a window, dark",
+      "command": "vw-gui wifi",
+      "kind": "picture",
+      "file": "view-wifi-dark.png",
+      "exit_status": 0,
+      "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own."
+    },
+    {
+      "id": "view-disk-light",
+      "title": "The view disk in a window, light",
+      "command": "vw-gui disk",
+      "kind": "picture",
+      "file": "view-disk-light.png",
+      "exit_status": 0,
+      "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own."
+    },
+    {
+      "id": "view-processes-light",
+      "title": "The view processes in a window, light",
+      "command": "vw-gui processes",
+      "kind": "picture",
+      "file": "view-processes-light.png",
+      "exit_status": 0,
+      "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own."
+    },
+    {
+      "id": "view-services-light",
+      "title": "The view services in a window, light",
+      "command": "vw-gui services",
+      "kind": "picture",
+      "file": "view-services-light.png",
+      "exit_status": 0,
+      "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own."
+    },
+    {
+      "id": "view-syslog-light",
+      "title": "The view syslog in a window, light",
+      "command": "vw-gui syslog",
+      "kind": "picture",
+      "file": "view-syslog-light.png",
+      "exit_status": 0,
+      "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own."
+    },
+    {
+      "id": "view-wifi-light",
+      "title": "The view wifi in a window, light",
+      "command": "vw-gui wifi",
+      "kind": "picture",
+      "file": "view-wifi-light.png",
+      "exit_status": 0,
+      "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own."
+    },
+    {
+      "id": "view-confirm-dark",
+      "title": "A view asks before it runs a command",
+      "command": "vw-gui processes",
+      "kind": "picture",
+      "file": "view-confirm-dark.png",
+      "exit_status": 0,
+      "note": "Taken by test/vw-gui.sh with grim, on a machine without a GPU. That machine has no radio: the networks, and most lines of the log, are the test's own."
+    }
+  ]
+}
