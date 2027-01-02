@@ -206,6 +206,9 @@ def main(q, image):
         at = foot["rect"] if foot else {"x": 0, "y": 0}
         out = d.in_session(f"grim -s 1 -t ppm -g '{at['x'] + 5},{at['y'] + 5} 1x1' - | tail -c 3 | od -An -tx1")
         check("foot has the colours from there: the light ground", foot and out.split("\n")[-1].split() == ["f6", "f7", "f9"], f"{foot}\n{out}\n{d.why()}")
+        # How wide a column of it is, test/desktop_check.rs looks at (F133).
+        size = d.root(f"stty size < /proc/$(pgrep -P {foot['pid']} | head -n 1)/fd/0") if foot else ""
+        print(f"OBSERVED foot: {size} in {foot['rect']['width'] if foot else 0}", flush=True)
         d.key("meta_l", "shift", "e")
         d.until("pgrep -x swaynag >/dev/null")
         out = d.root("tr '\\0' '\\n' < /proc/$(pgrep -x swaynag)/cmdline")

@@ -448,7 +448,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   muted text of D08.10 (`#a9b4c6`, 8.6:1, seen on a picture) and its `regular7` the foreground, or foot does not
   apply it. The film's test disk has both; no file of the product configures foot yet.
 - Accessibility v1: keyboard-only operation for everything in the table below; font and UI scale
-  (`rang ui scale <1.0-2.5>` sets sway output scale and foot font size); high-contrast variant of the palette
+  (`rang ui scale <1.0-2.5>` sets the scale of sway's outputs, with which windows and text grow; the font size of foot,
+  swaynag and mako stays, or text would grow twice, F133); high-contrast variant of the palette
   (`rang theme contrast`); 32 px cursor option; no flashing animations (sway has none). Screen readers
   (`brltty`, `espeakup`) are not in v1.0 (Q08.3).
 - i18n-ready: all OS strings in `os` tools go through one catalogue directory `/usr/share/PRODUCT_ID/i18n/<lang>.po`

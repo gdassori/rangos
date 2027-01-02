@@ -88,4 +88,4 @@ A name that nothing above knows is one line on stderr, and exit status 1. Only o
 Every verb accepts \-\-json. A verb not yet implemented by its owning task is a stub: with \-\-json it prints {} and exits 0; otherwise it prints a one-line notice to stderr and exits 0.
 .SH EXIT STATUS
 0 ok, 1 the verb's own failure, 2 usage error (unknown subcommand or bad flag), 3 denied.
-\fBadd\fR, \fBtry\fR and \fBrm\fR of packages also exit with 5: the change is done and recorded, but the boot image could not be made for the kernel it installed, and the machine still starts the kernel it had. When what boot\-image reported is put right, \fBrang apply\fR makes the image again.
+\fBadd\fR, \fBtry\fR and \fBrm\fR of packages also exit with 5: the change is done and recorded, but the boot image could not be made for the kernel it installed, or the boot loader could not be made that of its package, and the machine still starts with what it had. When what was reported is put right, \fBrang apply\fR does it.

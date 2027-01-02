@@ -5,7 +5,7 @@
 # Only what touches no file is repaired: the mark of a power cut, a wrong count of the free space.
 # Everything else is told, and the partition is left as it is: a repair can cut the image this
 # machine starts from to nothing, and what it takes to prove that it did not is a person's work,
-# with a copy at hand (docs/recovery.md). So the check of /etc/fstab is off (a 0 in its line), for
+# with a copy at hand (docs/recovery.md, which `rang repair --guide` shows). So the check of /etc/fstab is off (a 0 in its line), for
 # it would repair everything.
 #   - a clean partition costs one look, and nothing is said;
 #   - nothing is asked, and whatever happens the boot goes on;
@@ -36,7 +36,7 @@ notice() {
 	printf '%s\n' "$1" | while IFS= read -r l; do say "$l"; done
 	exit 1
 }
-WAY_OUT='docs/recovery.md, "The partition the machine starts from".'
+WAY_OUT='rang repair --guide, "The partition the machine starts from".'
 fail() {
 	why="The partition this machine starts from ($ESP) was not checked: $1."
 	if [ -e "$NOTICE" ]; then say "$why"; exit 1; fi
