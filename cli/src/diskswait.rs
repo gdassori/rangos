@@ -24,6 +24,9 @@ const AT_MOST: Duration = Duration::from_secs(10);
 const AGAIN: Duration = Duration::from_millis(50);
 /// A hub or a USB disk that is there for less time than this can still have something to say.
 const YOUNG_MS: u64 = 1000;
+/// The kernel has configured what was plugged into a hub at the start by this age of the hub, or it
+/// most likely will not: a port can stay in a state of `between` for good, with nothing in it.
+const PORTS_MS: u64 = 2000;
 
 pub fn run(args: &[String], err: &mut dyn Write) -> u8 {
     if !args.is_empty() {
@@ -76,9 +79,9 @@ impl Sys {
     }
 
     /// A controller of disks or of USB that udev has not finished with. Without work left to udev
-    /// (`/run/udev/queue` is there as long as it has some) a controller stays what it is.
+    /// a controller stays what it is.
     fn controller(&self) -> Option<String> {
-        if !self.root.join("run/udev/queue").exists() {
+        if !self.udev_works() {
             return None;
         }
         let bus = |name: &str| entries(&self.root.join("sys/bus").join(name).join("devices"));
@@ -89,20 +92,25 @@ impl Sys {
         Some(format!("the controller {}", first.file_name()?.to_string_lossy()))
     }
 
+    /// udev has this file as long as it has work left.
+    fn udev_works(&self) -> bool {
+        self.root.join("run/udev/queue").exists()
+    }
+
     fn usb(&self) -> Option<String> {
         let all = entries(&self.root.join("sys/bus/usb/devices"));
         for intf in all.iter().filter(|d| d.join("bInterfaceClass").exists()) {
             let name = || intf.file_name().unwrap_or_default().to_string_lossy().into_owned();
             // `..` is that of the device the link leads to: the whole USB device.
-            let young = || word(&intf.join("../power"), "connected_duration").and_then(|ms| ms.parse().ok()).is_some_and(|ms: u64| ms < YOUNG_MS);
+            let younger = |than: u64| word(&intf.join("../power"), "connected_duration").and_then(|ms| ms.parse().ok()).is_some_and(|ms: u64| ms < than);
             match word(intf, "bInterfaceClass").as_deref() {
-                Some("09") if young() => return Some(format!("what is plugged into the USB hub {}", name())),
-                Some("09") => {
+                Some("09") if younger(YOUNG_MS) => return Some(format!("what is plugged into the USB hub {}", name())),
+                Some("09") if younger(PORTS_MS) => {
                     if let Some(port) = entries(intf).iter().find(|p| word(p, "state").is_some_and(|s| between(&s))) {
                         return Some(format!("the USB device at {}", port.file_name()?.to_string_lossy()));
                     }
                 }
-                Some("08") if young() || intf.join("driver").exists() && !asked(intf) => return Some(format!("the USB disk {}", name())),
+                Some("08") if younger(YOUNG_MS) || (intf.join("driver").exists() || self.udev_works()) && !asked(intf) => return Some(format!("the USB disk {}", name())),
                 _ => {}
             }
         }
@@ -183,8 +191,10 @@ mod tests {
         m.put("sys/devices/usb2/power/connected_duration", "1000").put(&format!("{hub}/usb2-port1/state"), "not attached");
         assert_eq!(m.coming(), None);
         for state in ["attached", "powered", "default", "addressed"] {
-            m.put(&format!("{hub}/usb2-port1/state"), state);
+            m.put(&format!("{hub}/usb2-port1/state"), state).put("sys/devices/usb2/power/connected_duration", "1999");
             assert_eq!(m.coming().unwrap(), "the USB device at usb2-port1", "{state}");
+            m.put("sys/devices/usb2/power/connected_duration", "2000");
+            assert_eq!(m.coming(), None, "a port that stays {state} holds no boot up");
         }
         m.put(&format!("{hub}/usb2-port1/state"), "configured");
         let stick = m.usb("2-1", "08", "10");
@@ -192,6 +202,9 @@ mod tests {
         // Not young any more, and its driver has not asked it.
         m.put("sys/devices/2-1/power/connected_duration", "4000");
         assert_eq!(m.coming(), None, "no driver takes it");
+        m.put("run/udev/queue", "");
+        assert_eq!(m.coming().unwrap(), "the USB disk 2-1:1.0", "udev may still load its driver");
+        m.gone("run/udev/queue");
         m.put(&format!("{stick}/driver/x"), "").put(&format!("{stick}/host6/x"), "");
         assert!(m.coming().is_some());
         let unit = format!("{stick}/host6/target6:0:0/6:0:0:0");

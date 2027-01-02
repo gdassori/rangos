@@ -34,11 +34,13 @@ start() {
 	chown @DEFAULT_USER@:@DEFAULT_USER@ "$home" && chmod 0700 "$home"
 	modprobe ext4 >/dev/null 2>&1
 
-	# After a wait twice: with the first look the kernel reads the partitions of a disk that
-	# has just come, and only then they have names.
-	dev=$(find_data_disk "$label") ||
-		{ /usr/libexec/os/disks-wait && { dev=$(find_data_disk "$label") || dev=$(find_data_disk "$label"); }; } ||
-		dev=""
+	if ! dev=$(find_data_disk "$label"); then
+		/usr/libexec/os/disks-wait
+		# Twice, and also when there was nothing to wait for: a disk may have come since the
+		# first look, and reading it has the kernel find its partitions, which only then
+		# have names.
+		dev=$(find_data_disk "$label") || dev=$(find_data_disk "$label") || dev=""
+	fi
 	if [ -z "$dev" ]; then
 		einfo "no disk labelled $label found, continuing with an ephemeral $home"
 		return 0

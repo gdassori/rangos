@@ -188,7 +188,8 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
 - What is left of it on the live medium (F120, F129, 2027-01-02). `os-data` binds `/home/<user>` to the disk labelled
   `PRODUCT_ID-data` if there is one. When its first look finds none, `disks-wait` (`cli/src/diskswait.rs`) asks /sys
   whether a disk is on its way: a controller udev still works on, a USB hub or storage device less than a second old,
-  a port whose device is not configured, a storage device whose disks are not there. It waits until nothing is, ten
+  a port whose device is not configured while the hub is less than two seconds old (a port can stay so for good with
+  nothing in it: seen on a real machine), a storage device whose disks are not there. It waits until nothing is, ten
   seconds at most, and then `os-data` looks again. Rejected: `udev-settle` at every boot (0.3 s, and it does not cover
   USB, which goes on after udev is done); a fixed pause. Without the disk the home is in memory, and the account's.
   Nothing says on the login screen that an earlier boot had the disk: without it there is nowhere to have noted that.
