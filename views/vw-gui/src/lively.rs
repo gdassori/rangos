@@ -221,6 +221,8 @@ impl Rows {
         let sign = |key: &Key| {
             let (sign, since) = *self.signs.get(key)?;
             let seen = if now < since + HOLD { 1.0 } else { 1.0 - part(since + HOLD, 2 * unit, now) };
+            // In four steps: a picture for every one of sixty a second is not worth it for a sign.
+            let seen = (seen * 4.0).ceil() / 4.0;
             (seen > 0.0).then_some((sign, seen))
         };
         let leaving = self.ways.iter().filter(|(_, (w, _))| !w.over(now)).filter_map(|(k, _)| self.places.get(k)).filter(|p| !here.contains(p));
@@ -489,6 +491,7 @@ mod tests {
         assert!(!t.l.moves(t.now));
         let (_, seen) = of(&t.later(60), 1).sign.unwrap();
         assert!(seen > 0.0 && seen < 1.0 && t.l.fades(t.now) && !t.l.moves(t.now));
+        assert_eq!((seen * 4.0).fract(), 0.0, "a picture for every step, not for every frame");
         assert_eq!(of(&t.later(240), 1).sign, None);
         assert!(!t.l.fades(t.now));
     }
