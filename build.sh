@@ -1061,6 +1061,9 @@ rootfs() {
   if [ "$VARIANT" = desktop ]; then
     install -m 755 "$OUT/bin/vw-gui" "$OUT/rootfs/usr/bin/vw-gui" || return 1
   fi
+  # The views of the product (D07.8): `vw run <name>` and the launcher find them there.
+  install -d -m 755 "$OUT/rootfs/usr/share/$PRODUCT_ID/views" || return 1
+  install -m 644 views/examples/*.view "$OUT/rootfs/usr/share/$PRODUCT_ID/views/" || return 1
   # os-launcher (T08.13, D08.10): what `rang launcher` starts.
   install -m 755 "$OUT/bin/os-launcher" "$OUT/rootfs/usr/libexec/os/os-launcher" || return 1
   # The login on the first console of the installed system and the status line of

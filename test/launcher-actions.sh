@@ -4,7 +4,7 @@
 #   test/launcher-actions.sh    needs out/<PRODUCT_ID>.efi (./build.sh all)
 #
 #   1. test/mkinstalled.sh builds a disk through `installer run`, with tmux on it to type
-#      into (PACKAGES_EXTRA) and DOAS=1, a test-only doas rule: root puts the two fixtures
+#      into (PACKAGES_EXTRA) and DOAS=1, a test-only doas rule: root puts the fixture
 #      below in place;
 #   2. one boot, with a network interface, logged in as the user:
 #      test/launcher-actions-guest.sh. `rang launcher query --json` for htop against
@@ -12,9 +12,8 @@
 #      terminal, driven with keys: the choice, Esc, `a` (ao, its question, the password,
 #      htop), `t`, a view, an entry nothing can install, one of the sandbox, and system rows.
 #
-# The fixtures, root's: the file views/examples/disk.view as a shipped view (in
-# /usr/share/<product id>/views: no image ships a view yet, F63), and an entry of the
-# sandbox in /etc/<product id>/commands.
+# The fixture, root's: an entry of the sandbox in /etc/<product id>/commands. The view is `disk`
+# of the product.
 # Host the guest contacts: the package mirror (`ao htop`, `ao try jq`).
 #
 # Secrets (F30): the password of the user is typed by qemu.py at a prompt of the guest
@@ -83,10 +82,6 @@ export LOGIN_PASS_FILE=$userpassf
 export NET=1
 export CMD_TIMEOUT=${CMD_TIMEOUT:-900}
 script="PRODUCT_ID=$PRODUCT_ID
-view_src=\$(cat <<'@@VIEW@@'
-$(cat "$ROOT/views/examples/disk.view")
-@@VIEW@@
-)
 $(cat "$TESTDIR/view-wait.sh")
 $(cat "$TESTDIR/launcher-actions-guest.sh")"
 set +e
