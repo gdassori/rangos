@@ -1,0 +1,2 @@
+# F89: each firmware file of the medium has the original text of its licence next to it (no VM).
+test/firmware-licences.sh

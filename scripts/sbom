@@ -9,6 +9,8 @@
 #     copied as it is), upstream URL, origin package, and the SHA-256 of its .apk from the
 #     lock file. The kernel is the linux-<flavor> package (marked with the kernel release);
 #     packages built from the linux-firmware origin get the type "firmware".
+#   - every package that the network pack of the medium is made from (F89): the same, from
+#     NET_PACK_DB, with the property <id>:part "network-pack", because it is not installed.
 #   - every crate in the Cargo lock files of the workspaces built into the image: name,
 #     version, the lock file's checksum when it has one (registry crates), and for a
 #     workspace's own crates the licence from their Cargo.toml.
@@ -26,16 +28,20 @@
 #   KERNEL_FLAVOR  the kernel is the package linux-<flavor> (default: the recipe's)
 #   LOCAL_LOCK   same format, for the .apk files the build made itself (default
 #                out/local.lock, written by `./build.sh rootfs`)
+#   NET_PACK_LOCK, NET_PACK_DB  for a variant whose medium has a network pack: the lock file of
+#                its packages, and what they say of themselves, in the form of an apk database
+#                (out/<variant>/net-pack.installed, written by `./build.sh rootfs`)
 #   CARGO_LOCKS  Cargo lock files (default "cli/Cargo.lock views/Cargo.lock")
 #   SOURCE_DATE_EPOCH  if set, becomes metadata.timestamp; otherwise there is no timestamp
 # What the environment gives wins over the recipe's line of the same name. The defaults
-# describe the recipe's own variant; for another one give its rootfs, LOCK_FILE, LOCAL_LOCK
-# and KERNEL_FLAVOR, as `VARIANT=<variant> ./build.sh sbom` does.
+# describe the recipe's own variant; for another one give its rootfs, LOCK_FILE, LOCAL_LOCK,
+# KERNEL_FLAVOR and NET_PACK_*, as `VARIANT=<variant> ./build.sh sbom` does.
 #
 # The output is deterministic: the same inputs give the same bytes. The serial number is
 # derived from the SHA-256 of the rest of the document. Fails (exit 1, nothing written) if
 # an installed package has no SHA-256 in the lock files or its version differs from the
-# locked one, or if a lock file lists a package that is not installed.
+# locked one, if a lock file lists a package that is not installed, or if the rootfs knows of a
+# network pack and NET_PACK_LOCK is not given.
 #
 # <out-file> is written whole or not at all: the document goes to a temporary file in the
 # same directory, is compared with what was meant to be written, and is renamed into place.
@@ -61,6 +67,7 @@ db=$rootfs/lib/apk/db/installed
 lock=${given_lock:-${LOCK_FILE:-recipe.lock}}
 kernel_flavor=${given_flavor:-$KERNEL_FLAVOR}
 local_lock=${LOCAL_LOCK:-out/local.lock}
+pack_lock=${NET_PACK_LOCK:-} pack_db=${NET_PACK_DB:-}
 cargo_locks=${CARGO_LOCKS:-cli/Cargo.lock views/Cargo.lock}
 
 # need <file> [hint]: an input must be a readable regular file.
@@ -74,6 +81,12 @@ sha256_of() { digest=$(sha256sum "$1") || return 1; printf '%s\n' "${digest%% *}
 need "$db" "run ./build.sh rootfs first"
 need "$lock"
 need "$local_lock" "run ./build.sh rootfs first"
+if [ -n "$pack_lock$pack_db" ]; then
+  need "$pack_lock"
+  need "$pack_db" "run ./build.sh rootfs first"
+elif [ -f "$rootfs/etc/os/net-pack.conf" ]; then
+  die "the medium of $rootfs has a network pack: NET_PACK_LOCK and NET_PACK_DB say what is in it"
+fi
 for f in $cargo_locks; do need "$f"; done
 [ ! -d "$out" ] || die "$out is a directory, not a file to write"
 
@@ -132,6 +145,7 @@ EOF
 
 # apk packages. Lock lines are "name version sha256"; which file a package is locked in
 # decides its purl namespace: the mirror's packages are Alpine's, the others are ours.
+# part: what the packages are in, when it is not the root filesystem.
 cat > "$tmp/apk.awk" <<'EOF'
 function fail(msg) { printf "sbom: %s\n", msg > "/dev/stderr"; bad = 1 }
 function readlock(f, ns,    l, a, r) {
@@ -160,21 +174,26 @@ function emit(    purl, type, o) {
   o = o ", \"purl\": " js(purl)
   if (p["U"] != "") o = o ", \"externalReferences\": [{\"type\": \"website\", \"url\": " js(p["U"]) "}]"
   o = o ", \"properties\": [" prop(id ":apk:origin", p["o"] == "" ? n : p["o"])
+  if (part != "") o = o ", " prop(id ":part", part)
   if (n == kernel && kver != "") o = o ", " prop(id ":kernel-release", kver)
   print purl "\t" o "]}"
 }
-BEGIN { readlock(lockf, "alpine"); readlock(localf, id) }
+BEGIN { readlock(lockf, "alpine"); if (localf != "") readlock(localf, id) }
 /^$/ { emit(); split("", p); next }
 /^[A-Za-z]:/ { p[substr($0, 1, 1)] = substr($0, 3) }
 END {
   emit()
-  for (n in sum) if (!(n in seen)) fail("locked package " n "-" ver[n] " is not installed in the rootfs")
+  for (n in sum) if (!(n in seen)) fail("locked package " n "-" ver[n] " is not in " (part == "" ? "the rootfs" : "the " part))
   exit bad
 }
 EOF
 awk -v id="$PRODUCT_ID" -v branch="${ALPINE_BRANCH#v}" -v kernel="linux-$kernel_flavor" \
   -v kver="$kver" -v lockf="$lock" -v localf="$local_lock" -f "$tmp/lib.awk" -f "$tmp/apk.awk" \
   "$db" > "$tmp/apk" || die "the apk database and the lock files do not agree"
+: > "$tmp/pack"
+[ -z "$pack_lock" ] || awk -v id="$PRODUCT_ID" -v branch="${ALPINE_BRANCH#v}" -v part=network-pack \
+  -v lockf="$pack_lock" -f "$tmp/lib.awk" -f "$tmp/apk.awk" "$pack_db" > "$tmp/pack" \
+  || die "$pack_db and $pack_lock do not agree"
 
 # Crates. A lock entry with a "source" is a registry (or git) crate and has a checksum; one
 # without is a crate of the workspace itself, whose licence is in its own Cargo.toml.
@@ -229,7 +248,7 @@ done
 
 # One line per component, sorted by bom-ref. The same crate locked by both workspaces is one
 # component; two different components with one bom-ref would be an invalid document.
-sort -u "$tmp/apk" "$tmp/cargo" > "$tmp/components"
+sort -u "$tmp/apk" "$tmp/pack" "$tmp/cargo" > "$tmp/components"
 cut -f1 "$tmp/components" > "$tmp/refs"
 dup=$(uniq -d "$tmp/refs")
 [ -z "$dup" ] || die "two different components share a bom-ref: $dup"

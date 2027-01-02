@@ -30,4 +30,4 @@ rtlwifi/*                          LICENCE.rtlwifi_firmware.txt
 rtw88/*                            LICENCE.rtlwifi_firmware.txt
 rtw89/*                            LICENCE.rtlwifi_firmware.txt
 tigon/*                            LICENCE.tigon
-regulatory.db*                     NOTICE.wireless-regdb
+regulatory.db*                     LICENSE.wireless-regdb

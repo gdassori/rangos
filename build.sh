@@ -604,15 +604,18 @@ iso() {
 }
 
 # sbom: write out/<PRODUCT_ID>.cdx.json, the CycloneDX 1.5 SBOM of the image (D09.9, T09.3):
-# the installed apk packages of out/rootfs and the crates of cli/ and views/. The generator
-# is scripts/sbom; it needs the rootfs and out/local.lock of the same build. For another
+# the installed apk packages of out/rootfs, those the network pack of the medium is made from, and
+# the crates of cli/ and views/. The generator is scripts/sbom; it needs the rootfs, out/local.lock
+# and, with a network pack, out/net-pack.installed of the same build. For another
 # variant than the recipe's own all of this is under out/<variant>/, and the generator is
 # told that variant's lock files and kernel one by one: left to itself it reads recipe.conf
 # and takes the recipe's own. Its only timestamp is a SOURCE_DATE_EPOCH the caller gave
 # (T09.3): the commit time the build falls back to (need_epoch) is not handed on.
 sbom() {
-  if [ ! -f "$OUT/rootfs/lib/apk/db/installed" ] || [ ! -f "$OUT/local.lock" ]; then rootfs; fi
+  if [ ! -f "$OUT/rootfs/lib/apk/db/installed" ] || [ ! -f "$OUT/local.lock" ] \
+    || { has_net_pack && [ ! -f "$OUT/net-pack.installed" ]; }; then rootfs; fi
   (
+    if has_net_pack; then export NET_PACK_LOCK NET_PACK_DB="$OUT/net-pack.installed"; else unset NET_PACK_LOCK NET_PACK_DB; fi
     [ -n "$EPOCH_GIVEN" ] || unset SOURCE_DATE_EPOCH
     LOCK_FILE=${LOCK_FILE:-recipe.lock} LOCAL_LOCK=$OUT/local.lock KERNEL_FLAVOR=$KERNEL_FLAVOR \
       sh scripts/sbom "$OUT/rootfs" "$OUT/$PRODUCT_ID.cdx.json"
@@ -758,7 +761,9 @@ has_net_pack() { [ -n "${NET_PACK_PACKAGES:-}" ]; }
 # prune_modules left in $OUT/net-pack/modules and the firmware the drivers ask for, taken
 # from the packages of NET_PACK_LOCK, as one squashfs image, $OUT/net-pack.img. The root gets
 # the image's name and dm-verity root hash, with which overlay-hw/usr/libexec/os/net-pack
-# finds and checks it on the medium. scripts/net-pack makes the image.
+# finds and checks it on the medium. scripts/net-pack makes the image. What the packages say of
+# themselves goes to $OUT/net-pack.installed, in the form of an apk database: the SBOM needs it,
+# and no database has it, as they are not installed (F89).
 net_pack() {
   fwd=$OUT/.net-pack.fw; rm -rf "$fwd"; mkdir -p "$fwd"
   for p in $NET_PACK_PACKAGES; do
@@ -766,7 +771,11 @@ net_pack() {
   done
   for f in $(lock_files "$NET_PACK_LOCK"); do
     tar -xzf "$f" -C "$fwd" lib/firmware || die "cannot unpack $f"
+    tar -xzOf "$f" .PKGINFO > "$fwd/info" || die "$f does not say what it is"
+    awk 'BEGIN { split("pkgname P pkgver V arch A pkgdesc T url U license L origin o", w, " "); for (i = 1; i in w; i += 2) k[w[i]] = w[i + 1] }
+      $2 == "=" && $1 in k { print k[$1] ":" substr($0, length($1) + 4) } END { print "" }' "$fwd/info" >> "$fwd/installed"
   done
+  mv "$fwd/installed" "$OUT/net-pack.installed" || die "the network pack is made from no package"
   lock_entries "$NET_PACK_LOCK" > "$fwd/packages" || die "cannot read $NET_PACK_LOCK"
   mkdir -p "$1/etc/os"
   sh scripts/net-pack "$1" "$fwd" "$OUT/net-pack" "$OUT/net-pack.img" "$PRODUCT_ID" > "$1/etc/os/net-pack.conf" \
@@ -904,7 +913,7 @@ rootfs() {
   stub=$PRODUCT_ID-initramfs-stub
   # The initramfs of an earlier build does not outlive the start of this one: if this one
   # stops, `efi` must not find it and take it for the result.
-  rm -f "$OUT/initrd.img" "$OUT/net-pack.img"
+  rm -f "$OUT/initrd.img" "$OUT/net-pack.img" "$OUT/net-pack.installed"
 
   # The lock decides what is installed (D02.6, D09.9): its .apk files, each with the
   # lock's SHA-256 and a signature of a pinned Alpine key, and nothing else. A version the

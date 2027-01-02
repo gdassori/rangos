@@ -60,7 +60,8 @@ root filesystem again, with the programs already compiled, and names the files t
 
 `./build.sh all` also writes `out/rangos.cdx.json`, a CycloneDX 1.5 SBOM of the image
 (`./build.sh sbom` regenerates it alone, `scripts/sbom` is the generator): every installed apk
-package with its licence and the SHA-256 of its `.apk`, and the crates of `cli/` and `views/`.
+package with its licence and the SHA-256 of its `.apk`, those the network pack of the medium is
+made from, and the crates of `cli/` and `views/`.
 The same inputs give the same bytes; the only timestamp is `SOURCE_DATE_EPOCH`, when the caller
 sets it.
 It describes the image as built: packages installed on a machine afterwards are not in it.
