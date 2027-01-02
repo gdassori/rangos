@@ -23,7 +23,7 @@ selected must have contrast >= 7:1; the console box line against background >= 3
 
 The user's settings are under the product directory in `XDG_CONFIG_HOME` (or
 `~/.config`). `theme/ui.conf` stores theme, scale and motion. The generated `theme/`
-directory is an atomic pointer to one of two managed snapshots, and contains `foot.ini`, `launcher.ini` (the window of the launcher), `sway.conf`, `swaynag.conf`, `mako.conf`, `swaylock.conf`,
+directory is an atomic pointer to one of two managed snapshots, and contains `foot.ini`, `launcher.ini` (the launcher, where it opens in a terminal window), `sway.conf`, `swaynag.conf`, `mako.conf`, `swaylock.conf`,
 `tmux.conf` and `console.palette`. Updates are serialized; if fragment generation fails, the previous snapshot stays active. These are managed files. User-authored application
 configuration is never overwritten. A consumer can include the relevant fragment,
 or pass the generated file to the respective program as its config. The console palette

@@ -43,14 +43,14 @@ const KIND: u16 = 15;
 const KEYS: &str = "Tab  M-Enter shell";
 const KEYS_JOB: &str = "Ctrl-k end it";
 /// The lines the footer takes at most.
-const FOOTER_MAX: usize = 3;
+pub(crate) const FOOTER_MAX: usize = 3;
 /// Below this size there is no box: the typed line, the selected row and the footer.
 const BOX_MIN_W: u16 = 44;
 const BOX_MIN_H: u16 = 10;
 
 /// `s` on lines of at most `max` cells, `lines` of them at most; what does not fit is
 /// cut with `...`. A footer that names an argv shows as much of it as three lines hold.
-fn wrap(s: &str, max: u16, lines: usize) -> Vec<String> {
+pub(crate) fn wrap(s: &str, max: u16, lines: usize) -> Vec<String> {
     let mut out = vec![String::new()];
     for c in s.chars() {
         let n = out.len();

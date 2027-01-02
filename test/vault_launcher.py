@@ -109,7 +109,7 @@ printf '%s\\n' "$text" | sed 's/^/12: /; s/ *$//'""", seconds + 60)
     def choose(self):
         """The launcher is shown, `card` typed: its first row is the entry."""
         self.desk("rang launcher show")
-        self.window(rf"^{ID}\.launcher$", 30)
+        self.launcher(True, 30)
         time.sleep(2 * SLOW)
         self.type("card")
         time.sleep(1 * SLOW)

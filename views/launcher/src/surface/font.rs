@@ -7,34 +7,49 @@ use skrifa::font::Font;
 use skrifa::{DrawMemory, ScalerFont};
 use std::path::Path;
 
+/// Which of the fonts a text is in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Face {
+    Sans,
+    Mono,
+    MonoBold,
+}
+
 /// One font file, kept in memory for the life of the resident surface.
-pub struct Face {
+struct File {
     font: Font,
 }
 
-/// DejaVu Sans and DejaVu Sans Mono, at the sizes of `rang ui scale`.
+/// DejaVu Sans and DejaVu Sans Mono. Every size is in pixels.
 pub struct Fonts {
-    sans: Face,
-    mono: Face,
-    scale: f32,
+    sans: File,
+    mono: File,
+    mono_bold: File,
 }
 
 impl Fonts {
-    pub fn load(dir: &Path, scale: f32) -> Result<Fonts, String> {
-        let face = |name: &str| -> Result<Face, String> {
+    pub fn load(dir: &Path) -> Result<Fonts, String> {
+        let file = |name: &str| -> Result<File, String> {
             let path = dir.join(format!("{name}.ttf"));
             let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             let font = Font::new(data, 0).ok_or_else(|| format!("{}: not a font", path.display()))?;
-            Ok(Face { font })
+            Ok(File { font })
         };
-        Ok(Fonts { sans: face("DejaVuSans")?, mono: face("DejaVuSansMono")?, scale })
+        Ok(Fonts { sans: file("DejaVuSans")?, mono: file("DejaVuSansMono")?, mono_bold: file("DejaVuSansMono-Bold")? })
     }
 
-    /// Width of `s` in pixels at `size` (unscaled points) in `mono` or `sans`.
-    pub fn width(&self, s: &str, size: f32, mono: bool) -> f32 {
-        let face = if mono { &self.mono } else { &self.sans };
-        let font = face.font.clone();
-        let ppem = size * self.scale;
+    fn of(&self, face: Face) -> &Font {
+        match face {
+            Face::Sans => &self.sans.font,
+            Face::Mono => &self.mono.font,
+            Face::MonoBold => &self.mono_bold.font,
+        }
+    }
+
+    /// Width of `s` in pixels at `size` in `face`.
+    pub fn width(&self, s: &str, size: f32, face: Face) -> f32 {
+        let font = self.of(face).clone();
+        let ppem = size;
         let scaler = ScalerFont::force_unhinted(font.clone(), Some(ppem));
         let metrics = scaler.linear_glyph_metrics();
         s.chars().map(|c| {
@@ -45,15 +60,14 @@ impl Fonts {
 
     /// Draws `s` with its top at `(x, top)` and its baseline at `top + size * 0.92`, in
     /// `rgb` with alpha `a`. `underline` marks the matched letters of a selected row.
-    pub fn text(&self, c: &mut Canvas, x: i32, top: i32, s: &str, size: f32, mono: bool, rgb: (u8, u8, u8), a: u8, underline: bool) {
-        let face = if mono { &self.mono } else { &self.sans };
-        let font = face.font.clone();
-        let ppem = size * self.scale;
+    pub fn text(&self, c: &mut Canvas, x: i32, top: i32, s: &str, size: f32, face: Face, rgb: (u8, u8, u8), a: u8, underline: bool) {
+        let font = self.of(face).clone();
+        let ppem = size;
         let scaler = ScalerFont::force_unhinted(font.clone(), Some(ppem));
         let metrics = scaler.linear_glyph_metrics();
         let mut pen = x as f32;
         let baseline = top as f32 + ppem * 0.92;
-        let right = x + self.width(s, size, mono).ceil() as i32 + 4;
+        let right = x + self.width(s, size, face).ceil() as i32 + 4;
         for ch in s.chars() {
             let id = font.charmap().map_unicode(ch).unwrap_or_default();
             if let Some(outline) = scaler.outline(id) {
@@ -68,7 +82,7 @@ impl Fonts {
         }
         if underline && !s.is_empty() && a > 0 {
             let y = top + (ppem * 1.05) as i32;
-            for px in x..x + pen.ceil() as i32 {
+            for px in x..pen.round() as i32 {
                 c.blend(px as usize, y as usize, rgb, a);
             }
         }
@@ -180,13 +194,13 @@ mod tests {
     /// The builder of the CI image need not have the desktop's DejaVu fonts: when they are
     /// absent (or RANG_FONT_DIR points somewhere without them), skip instead of panicking.
     fn load_for_test(dir: &Path) -> Option<Fonts> {
-        let missing: Vec<&str> = ["DejaVuSans.ttf", "DejaVuSansMono.ttf"]
+        let missing: Vec<&str> = ["DejaVuSans.ttf", "DejaVuSansMono.ttf", "DejaVuSansMono-Bold.ttf"]
             .into_iter().filter(|name| !dir.join(name).is_file()).collect();
         if !missing.is_empty() {
             eprintln!("font test skipped: {} lacks {}", dir.display(), missing.join(", "));
             return None;
         }
-        match Fonts::load(dir, 1.0) {
+        match Fonts::load(dir) {
             Ok(fonts) => Some(fonts),
             Err(e) => {
                 eprintln!("font test skipped: {e}");
@@ -199,12 +213,12 @@ mod tests {
     fn glyphs_are_rasterised_above_the_baseline() {
         let Some(fonts) = load_for_test(&crate::surface::palette::font_dir()) else { return; };
         let mut c = Canvas::new(40, 40);
-        fonts.text(&mut c, 2, 4, "A", 22.0, false, (255, 255, 255), 255, false);
+        fonts.text(&mut c, 2, 4, "A", 22.0, Face::Sans, (255, 255, 255), 255, false);
         let ink = |y: usize| (0..30).filter(|x| (c.px[y * c.w + *x] >> 24) > 0).count();
         assert_eq!(ink(2), 0);
         assert!(ink(10) > 0 && ink(20) > 0);
         assert_eq!(ink(30), 0);
-        assert!(fonts.width("A", 22.0, false) > 10.0);
+        assert!(fonts.width("A", 22.0, Face::Sans) > 10.0);
     }
 
     #[test]

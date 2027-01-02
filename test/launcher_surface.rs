@@ -232,6 +232,28 @@ impl Serial {
         }
         Err(format!("could not read {path} whole over serial: {last}"))
     }
+
+    /// Reads a picture of the whole screen, a file of grim's `-t ppm`. It is packed in the guest:
+    /// its 3 MB take more than a minute over the serial line, and do not arrive whole (F123).
+    fn read_picture(&mut self, path: &str) -> Result<check::Picture, String> {
+        let said = self.run(&format!("gzip -c '{path}' > '{path}.gz' && echo PACKED"), Duration::from_secs(30))?;
+        if !said.contains("PACKED") {
+            return Err(format!("{path} cannot be packed: {said}"));
+        }
+        check::Picture::read(&unpack(&self.read_file(&format!("{path}.gz"))?)?)
+    }
+}
+
+fn unpack(packed: &[u8]) -> Result<Vec<u8>, String> {
+    let file = std::env::temp_dir().join(format!("launcher-surface-{}-{:?}.gz", std::process::id(), thread::current().id()));
+    fs::write(&file, packed).map_err(|e| e.to_string())?;
+    let out = Command::new("gzip").arg("-dc").arg(&file).output();
+    let _ = fs::remove_file(&file);
+    let out = out.map_err(|e| format!("gzip: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("gzip: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(out.stdout)
 }
 
 fn clean(s: &str) -> String {
@@ -596,10 +618,8 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
         Ok(last)
     };
 
-    // End the foot-hosted resident of T08.18 and start the measured layer-surface resident.
-    serial.run("pkill -x os-launcher || true", Duration::from_secs(20))?;
-    thread::sleep(Duration::from_secs(2));
-    let started = in_session(serial, "(RANG_SURFACE=1 /usr/libexec/os/os-launcher --resident --show > /tmp/surface-resident.log 2>&1 &); sleep 3; pgrep -f 'os-launcher --resident'; cat /tmp/surface-resident.log")?;
+    // The resident launcher that the configuration of sway started: a surface, and no window.
+    let started = in_session(serial, "i=0; until rang launcher shown; do i=$((i+1)); [ $i -lt 60 ] || break; sleep 1; done; pgrep -f 'os-launcher --resident'")?;
     let pid = started.lines().find_map(|l| l.trim().parse::<u64>().ok());
     let Some(pid) = pid else { return Err(format!("surface resident did not start: {started}")) };
     fails_counter(fails, "the layer-surface resident is running", Ok(format!("pid {pid}")));
@@ -613,14 +633,19 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
         Err("no fullscreen foot in sway tree".to_string())
     });
 
-    let measure = |serial: &mut Serial, name: &str, want: check::Rgb, shot: &str, out: &Path, fails: &mut usize| -> Result<(), String> {
+    let measure = |serial: &mut Serial, name: &str, shot: &str, out: &Path, fails: &mut usize| -> Result<(), String> {
+        let json = in_session(serial, "rang theme --json")?;
+        let see = |serial: &mut Serial| -> Result<check::Picture, String> {
+            in_session(serial, "grim -t ppm /tmp/launcher-surface.ppm")?;
+            serial.read_picture("/tmp/launcher-surface.ppm")
+        };
+        in_session(serial, "rang launcher hide")?;
+        thread::sleep(Duration::from_millis(500));
+        let behind = see(serial)?.at(640, 400).ok_or("an empty picture")?;
         in_session(serial, "rang launcher show")?;
         thread::sleep(Duration::from_millis(1500));
-        let ppm_path = "/tmp/launcher-surface.ppm";
-        in_session(serial, &format!("grim -t ppm -g '600,190 64x20' {ppm_path}"))?;
-        let ppm = serial.read_file(ppm_path)?;
-        let (hits, _total, said) = check::ppm_exact(&ppm, want);
-        fails_counter(fails, &format!("{name} card pixels"), if hits >= 1000 { Ok(said) } else { Err(said) });
+        fails_counter(fails, &format!("T08.24: {name}: the field and the body are round, and what is behind them shows around them"),
+            check::launcher_shapes(&see(serial)?, &json, behind));
 
         let tree_text = sway_tree(serial)?;
         fs::write(out.join(format!("{name}.tree")), &tree_text).map_err(|e| e.to_string())?;
@@ -650,17 +675,20 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
         Ok(())
     };
 
-    measure(serial, "launcher-surface-dark", [0x1b, 0x1e, 0x25], "launcher-surface-dark", out, fails)?;
+    measure(serial, "launcher-surface-dark", "launcher-surface-dark", out, fails)?;
 
     // Keys go to the layer surface, not to the fullscreen foot beneath it.
     for key in ["d", "i"] {
         qmp.key(key)?;
     }
     thread::sleep(Duration::from_millis(1000));
-    in_session(serial, "grim -t ppm -g '315,200 60x25' /tmp/launcher-surface-typed.ppm")?;
-    let typed = serial.read_file("/tmp/launcher-surface-typed.ppm")?;
-    let (hits, _, said) = check::ppm_exact(&typed, [216, 222, 233]);
-    fails_counter(fails, "typing reaches the surface over fullscreen foot", if hits >= 30 { Ok(said) } else { Err(said) });
+    in_session(serial, "grim -t ppm /tmp/launcher-surface-typed.ppm")?;
+    let typed = serial.read_picture("/tmp/launcher-surface-typed.ppm")?;
+    let hits = typed.count((464, 182, 40, 24), [216, 222, 233]);
+    let said = format!("{hits} pixels of the typed line in the field");
+    fails_counter(fails, "typing reaches the surface over fullscreen foot", if hits >= 12 { Ok(said) } else { Err(said) });
+    let json = in_session(serial, "rang theme --json")?;
+    fails_counter(fails, "T08.24: the selected row is a pill with a dot", check::selected_row(&typed, &json));
     in_session(serial, "grim /tmp/launcher-surface-typed.png")?;
     fs::write(out.join("launcher-surface-typed.png"), serial.read_file("/tmp/launcher-surface-typed.png")?).map_err(|e| e.to_string())?;
     qmp.key("esc")?;
@@ -669,7 +697,22 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
 
     in_session(serial, "rang theme os-light")?;
     thread::sleep(Duration::from_millis(1000));
-    measure(serial, "launcher-surface-light", [0xff, 0xff, 0xff], "launcher-surface-light", out, fails)?;
+    measure(serial, "launcher-surface-light", "launcher-surface-light", out, fails)?;
+
+    // A notification has the same round shape. mako read its settings when the session began. It is
+    // not seen over a fullscreen window: on another workspace, before a ground of one colour.
+    in_session(serial, "rang launcher hide; swaymsg -q 'workspace number 9, output * bg #305070 solid_color'; sleep 1; export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus; makoctl reload; notify-send 'A notification' 'with two lines'")?;
+    thread::sleep(Duration::from_millis(1500));
+    in_session(serial, "grim -t ppm /tmp/note.ppm; grim /tmp/note.png; export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus; makoctl dismiss -a; swaymsg -q 'workspace number 1'")?;
+    let json = in_session(serial, "rang theme --json")?;
+    let note = serial.read_picture("/tmp/note.ppm")?;
+    fs::write(out.join("notification-light.png"), serial.read_file("/tmp/note.png")?).map_err(|e| e.to_string())?;
+    let behind = note.at(640, 400).ok_or("an empty picture")?;
+    fails_counter(fails, "T08.24: a notification is round, with the accent as its edge", check::note_shapes(&note, &json, behind));
+
+    in_session(serial, "rang theme contrast")?;
+    thread::sleep(Duration::from_millis(1000));
+    measure(serial, "launcher-surface-contrast", "launcher-surface-contrast", out, fails)?;
 
     let bench = in_session(serial, "rang launcher bench --show")?;
     fails_counter(fails, "Done-check: rang launcher bench --show", check::bench_ok(&bench));
@@ -682,4 +725,20 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
         .and_then(|_| check::validate_showcase_file(&root.join("out/ci/showcase/index.json"), &ids));
     fails_counter(fails, "Done-check: the two screenshots are added to the published report", published);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_was_packed_is_the_same_again() {
+        let plain: Vec<u8> = b"P6\n2 1\n255\n".iter().chain(&[1, 2, 3, 250, 251, 252]).copied().collect();
+        let mut gzip = Command::new("gzip").arg("-c").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        gzip.stdin.take().unwrap().write_all(&plain).unwrap();
+        let packed = gzip.wait_with_output().unwrap().stdout;
+        assert_eq!(unpack(&packed).unwrap(), plain);
+        assert!(check::Picture::read(&unpack(&packed).unwrap()).is_ok());
+        assert!(unpack(&packed[..12]).is_err());
+    }
 }

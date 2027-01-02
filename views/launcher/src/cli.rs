@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use view_core::commands::Target as Cmd;
 use view_core::{runtime, sanitize};
 
-pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]\n                     [--popup] [--notice <file>]\n       rang launcher show | hide | toggle\n       rang launcher query [--json] [--] <text>\n       rang launcher query --json --state\n       rang launcher bench [--json]\n";
+pub const USAGE: &str = "usage: rang launcher [--plain] [--dry-run] [--print-timings] [--home]\n                     [--popup] [--notice <file>]\n       rang launcher show | hide | toggle | shown\n       rang launcher query [--json] [--] <text>\n       rang launcher query --json --state\n       rang launcher bench [--json]\n";
 
 /// The product id of the recipe, handed over by `build.rs`: the name of the product's
 /// directories. Never a constant in a source file.
@@ -217,31 +217,18 @@ pub fn run(args: &[String], setup: &Setup, out: &mut dyn Write, err: &mut dyn Wr
         // starts; not verbs for a person.
         Some("run") => window::run(&args[1..], setup, err),
         Some("--resident") => {
-            // The surface skin is selected by the desktop session once its budgets are measured;
-            // until then the foot-hosted skin stays the default (D08.10, "Fallback").
-            if std::env::var_os("RANG_SURFACE").is_some() {
-                #[cfg(feature = "surface")]
-                {
-                    crate::surface::resident_run(args[1..].iter().any(|a| a == "--show"), err)
-                }
-                #[cfg(not(feature = "surface"))]
-                {
-                    no_surface(err)
-                }
-            } else {
-                resident::run(args[1..].iter().any(|a| a == "--show"), err)
-            }
-        }
-        // T08.19 layer-surface spike: kept apart from the resident skin until it meets D08.10.
-        Some("--surface-spike") => {
+            let show = args[1..].iter().any(|a| a == "--show");
+            // On the desktop it draws a surface of its own. Where that cannot be (no such
+            // protocol, no fonts; or `RANG_SURFACE=0`) it is the text skin in a window of foot
+            // (D08.10, "Fallback").
             #[cfg(feature = "surface")]
-            {
-                crate::surface::spike(err)
+            if std::env::var_os("RANG_SURFACE").is_none_or(|v| v != "0") {
+                match crate::surface::resident_run(show, err) {
+                    Ok(code) => return code,
+                    Err(why) => _ = writeln!(err, "rang launcher: {why}; it opens in a terminal window instead"),
+                }
             }
-            #[cfg(not(feature = "surface"))]
-            {
-                no_surface(err)
-            }
+            resident::run(show, err)
         }
         Some("--help") => {
             let _ = write!(out, "{USAGE}");

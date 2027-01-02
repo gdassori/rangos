@@ -233,14 +233,14 @@ def main(q, image):
         d.root(PREPARE)
         if not check("a login of the account reaches sway", d.login(), d.why()):
             return 1
-        d.window(r"\.launcher$")
+        d.launcher()
         d.in_session("rang launcher hide; swaymsg 'input type:keyboard repeat_delay 5000'")  # a slow machine is no held key
         size = d.root("stat -c %s /usr/bin/vw-gui")
         check(f"Done-check: vw-gui is {size} bytes (at most 15 MB)", size.isdigit() and int(size) <= 15_000_000, size)
 
         # From the launcher, as a user opens a view.
         d.key("meta_l", "spc")
-        d.window(r"\.launcher$")
+        d.launcher()
         time.sleep(3 * SLOW)
         d.type("disk")
         time.sleep(2 * SLOW)

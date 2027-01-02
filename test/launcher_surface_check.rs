@@ -6,45 +6,127 @@ use std::path::Path;
 
 pub type Rgb = [u8; 3];
 
-/// Counts P6 PPM pixels equal to `want` (fixed-point colour check against a palette token).
-pub fn ppm_exact(bytes: &[u8], want: Rgb) -> (usize, usize, String) {
-    let mut at = 0;
-    let mut tokens: Vec<&[u8]> = Vec::new();
-    while tokens.len() < 4 && at < bytes.len() {
-        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
-            at += 1;
-        }
-        if at < bytes.len() && bytes[at] == b'#' {
-            while at < bytes.len() && bytes[at] != b'\n' {
+/// A picture of grim, as P6.
+pub struct Picture {
+    pub w: usize,
+    pub h: usize,
+    px: Vec<Rgb>,
+}
+
+impl Picture {
+    pub fn read(bytes: &[u8]) -> Result<Picture, String> {
+        let mut at = 0;
+        let mut tokens: Vec<&[u8]> = Vec::new();
+        while tokens.len() < 4 && at < bytes.len() {
+            while at < bytes.len() && bytes[at].is_ascii_whitespace() {
                 at += 1;
             }
-            continue;
-        }
-        let start = at;
-        while at < bytes.len() && !bytes[at].is_ascii_whitespace() {
-            at += 1;
-        }
-        tokens.push(&bytes[start..at]);
-    }
-    assert_eq!(tokens.first().copied(), Some(b"P6".as_slice()), "grim did not write a P6 ppm");
-    let num = |t: &[u8]| std::str::from_utf8(t).unwrap().parse::<usize>().unwrap();
-    let (w, h, max) = (num(tokens[1]), num(tokens[2]), num(tokens[3]));
-    assert_eq!(max, 255, "ppm maxval is not 255");
-    at += 1; // the single whitespace byte after maxval
-    let px = &bytes[at..];
-    let mut hits = 0;
-    let mut other = 0;
-    for i in 0..w * h {
-        let off = i * 3;
-        if let Some(rgb) = px.get(off..off + 3) {
-            if rgb == want {
-                hits += 1;
-            } else {
-                other += 1;
+            if at < bytes.len() && bytes[at] == b'#' {
+                while at < bytes.len() && bytes[at] != b'\n' {
+                    at += 1;
+                }
+                continue;
             }
+            let start = at;
+            while at < bytes.len() && !bytes[at].is_ascii_whitespace() {
+                at += 1;
+            }
+            tokens.push(&bytes[start..at]);
         }
+        let num = |i: usize| tokens.get(i).and_then(|t| std::str::from_utf8(t).ok()?.parse::<usize>().ok());
+        let (Some(b"P6"), Some(w), Some(h), Some(255)) = (tokens.first().copied(), num(1), num(2), num(3)) else {
+            return Err("grim did not write a P6 picture".into());
+        };
+        let px: Vec<Rgb> = bytes.get(at + 1..).unwrap_or_default().chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+        if px.len() != w * h {
+            return Err(format!("{} pixels in a picture of {w}x{h}", px.len()));
+        }
+        Ok(Picture { w, h, px })
     }
-    (hits, w * h, format!("{hits} of {} pixels equal #{:02x}{:02x}{:02x}, {other} other", w * h, want[0], want[1], want[2]))
+
+    pub fn at(&self, x: usize, y: usize) -> Option<Rgb> {
+        if x < self.w { self.px.get(y * self.w + x).copied() } else { None }
+    }
+
+    /// How many pixels of a part (left, top, width, height) are `want`.
+    pub fn count(&self, (x, y, w, h): (usize, usize, usize, usize), want: Rgb) -> usize {
+        (y..y + h).flat_map(|y| (x..x + w).map(move |x| (x, y))).filter(|&(x, y)| self.at(x, y) == Some(want)).count()
+    }
+
+    /// Every named place that is not of its colour.
+    pub fn wrong(&self, places: &[(&str, (usize, usize), Rgb)]) -> Result<String, String> {
+        let said: Vec<String> = places.iter().filter(|(_, (x, y), want)| self.at(*x, *y) != Some(*want))
+            .map(|(what, (x, y), want)| format!("{what} at {x},{y}: {:?}, not {want:?}", self.at(*x, *y))).collect();
+        if said.is_empty() { Ok(format!("{} places", places.len())) } else { Err(said.join("; ")) }
+    }
+}
+
+/// A colour of the JSON that `rang theme --json` prints.
+pub fn token(json: &str, name: &str) -> Result<Rgb, String> {
+    let value = json.split_once(&format!("\"{name}\":\"#")).and_then(|(_, rest)| rest.get(..6));
+    let part = |i: usize| value.and_then(|v| u8::from_str_radix(v.get(i..i + 2)?, 16).ok());
+    match (part(0), part(2), part(4)) {
+        (Some(r), Some(g), Some(b)) => Ok([r, g, b]),
+        _ => Err(format!("no colour {name} in {json}")),
+    }
+}
+
+/// The launcher on a screen of 1280x800 (D08.10, T08.24): a field of 460x56 on a body of 700 with
+/// round corners, and around both what was there before.
+pub fn launcher_shapes(p: &Picture, json: &str, behind: Rgb) -> Result<String, String> {
+    let of = |name: &str| token(json, name);
+    let (card, edge) = (of("card")?, of("box_line")?);
+    if (p.w, p.h) != (1280, 800) {
+        return Err(format!("a screen of {}x{}", p.w, p.h));
+    }
+    let all = p.wrong(&[
+        ("a corner of the field", (412, 168), behind),
+        ("beside the field, above the body", (350, 190), behind),
+        ("a corner of the body", (292, 204), behind),
+        ("the other corner", (987, 204), behind),
+        ("left of the body: no shadow", (286, 400), behind),
+        ("the edge of the field", (640, 166), edge),
+        ("the edge of the field on the body", (640, 221), edge),
+        ("the edge of the body", (290, 400), edge),
+        ("the body beside the field", (320, 212), card),
+    ])?;
+    // The ring in the field: round, with nothing in its middle.
+    p.wrong(&[("the middle of the ring", (441, 194), card)])?;
+    if p.at(431, 194) == Some(card) || p.at(451, 194) == Some(card) {
+        return Err("no ring in the field".into());
+    }
+    Ok(all)
+}
+
+/// The first row of the same launcher, selected: a pill with a full dot, so that the selection is
+/// not told by its colour alone.
+pub fn selected_row(p: &Picture, json: &str) -> Result<String, String> {
+    let (card, selected) = (token(json, "card")?, token(json, "selected")?);
+    p.wrong(&[
+        ("its dot", (322, 254), token(json, "accent")?),
+        ("the row", (970, 240), selected),
+        ("the row between its texts", (480, 234), selected),
+        ("its round end", (301, 233), card),
+        ("the next row has no dot", (322, 298), card),
+    ])
+}
+
+/// The notification (T08.24) in the upper right corner: 16 from the edges, round, its edge in the
+/// accent and its surface inside.
+pub fn note_shapes(p: &Picture, json: &str, behind: Rgb) -> Result<String, String> {
+    let (card, accent) = (token(json, "card")?, token(json, "accent")?);
+    let right = p.w - 16;
+    let middle = right - 150;
+    let below = (18..p.h).find(|&y| p.at(middle, y) == Some(accent)).ok_or("no lower edge of a notification")?;
+    p.wrong(&[
+        ("above it", (middle, 14), behind),
+        ("its upper edge", (middle, 16), accent),
+        ("its surface", (middle, 20), card),
+        ("its right edge", (right - 1, (16 + below) / 2), accent),
+        ("its corner", (right - 2, 17), behind),
+        ("its lower corner", (right - 2, below), behind),
+        ("below it", (middle, below + 3), behind),
+    ])
 }
 
 pub fn json_number(json: &str, key: &str) -> Option<f64> {
@@ -493,6 +575,22 @@ mod tests {
     fn ids(index: &Json) -> Vec<String> {
         index.get("captures").and_then(Json::as_array).unwrap().iter()
             .map(|cap| cap.get("id").and_then(Json::as_str).unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn a_picture_says_what_is_where() {
+        let mut ppm = b"P6\n# grim\n3 2\n255\n".to_vec();
+        ppm.extend([[1, 2, 3]; 5].concat());
+        ppm.extend([9, 9, 9]);
+        let p = Picture::read(&ppm).unwrap();
+        assert_eq!((p.w, p.h, p.at(2, 1), p.at(3, 0), p.at(0, 2)), (3, 2, Some([9, 9, 9]), None, None));
+        assert_eq!(p.count((0, 0, 3, 2), [1, 2, 3]), 5);
+        assert!(p.wrong(&[("a", (0, 0), [1, 2, 3])]).is_ok());
+        assert!(p.wrong(&[("b", (2, 1), [1, 2, 3])]).unwrap_err().starts_with("b at 2,1"));
+        assert!(Picture::read(&ppm[..ppm.len() - 1]).is_err() && Picture::read(b"P5 1 1 255 x").is_err());
+        let json = r##"{"palette":{"card":"#1b1e25","box_line":"#677286"}}"##;
+        assert_eq!(token(json, "card"), Ok([0x1b, 0x1e, 0x25]));
+        assert!(token(json, "accent").is_err());
     }
 
     #[test]

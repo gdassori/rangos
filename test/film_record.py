@@ -79,16 +79,14 @@ FRAMES_MAX_BYTES = 700 * 1024 * 1024
 # What may stand after a question of the console: nothing, or its cursor, which is like no letter.
 REST = rf"[\s_{film_read.UNKNOWN}]*$"
 BOX = r"Tab +M-Enter shell"  # the footer of the launcher's box on the console, whatever is in it
-WINDOW = r"Esc (hide|clear)"  # and in its window on the desktop
 # From the last character of a secret to the picture that must not show it.
 ECHO = 0.5
 # A secret is typed when nothing but the cursor has changed for STILL seconds, waited for as
 # long as SETTLE; and so often at most is the machine started, if a question was disturbed.
 STILL, SETTLE, TAKES = 1.5, 10, 3
-# The app_id of the launcher's window; and the blanks foot leaves around the text of its windows,
-# left and top (`pad` in cli/data/session/foot.ini and launcher.ini).
-LAUNCHER = r"\.launcher$"
-PADS = {"terminal": (10, 8), "launcher": (0, 10)}
+# The blanks foot leaves around the text of its windows, left and top (`pad` in
+# cli/data/session/foot.ini).
+PAD = (10, 8)
 # Asked for by the browser and shown by it; the smoke test loads the same one.
 PAGE, PAGE_TITLE = "github.com", "GitHub"
 
@@ -427,10 +425,8 @@ class Operator:
             todo += node.get("nodes", []) + node.get("floating_nodes", [])
             if node.get("pid"):
                 r, w = node["rect"], node["window_rect"]
-                app = node.get("app_id") or ""
-                font = "launcher" if re.search(LAUNCHER, app) else "terminal"
-                x, y = PADS[font]
-                found.append({"id": node["id"], "app_id": app, "name": node.get("name") or "", "visible": node.get("visible"), "font": font,
+                x, y = PAD
+                found.append({"id": node["id"], "app_id": node.get("app_id") or "", "name": node.get("name") or "", "visible": node.get("visible"), "font": "terminal",
                               "area": [r["x"] + w["x"] + x, r["y"] + w["y"] + y, w["width"] - 2 * x, w["height"] - 2 * y]})
         return found
 
@@ -450,6 +446,32 @@ class Operator:
             if time.monotonic() > end:
                 raise Stuck(f"{what} did not {'come on' if there else 'leave'} the screen within {timeout:.0f} s")
             time.sleep(0.1)
+
+    def launcher(self, there=True, timeout=WAIT):
+        """Waits until the launcher of the desktop is on the screen (there=False: is hidden);
+        returns the second. It is a surface and no window, and its letters have no cells that
+        could be read: it says itself whether it is shown."""
+        end = time.monotonic() + timeout
+        while True:
+            self.lines()  # the recording is alive
+            self.prime()
+            out, _ = qemu.run_capture(self.vm, "XDG_RUNTIME_DIR=/run/user/1000 /usr/libexec/os/os-launcher shown 2>&1; echo \"SHOWN: $?\"", timeout=20 * SLOW)
+            if ("SHOWN: 0" if there else "it is hidden") in (out or ""):
+                return self.settled()
+            if time.monotonic() > end:
+                raise Stuck(f"the launcher did not {'come on' if there else 'leave'} the screen within {timeout:.0f} s")
+            time.sleep(0.1)
+
+    def settled(self, still=0.5):
+        """Waits until the picture has not changed for a moment; returns the second of it."""
+        end, seen, since = time.monotonic() + SETTLE * SLOW, None, time.monotonic()
+        while time.monotonic() - since < still and time.monotonic() < end:
+            self.alive()
+            at, picture = self.camera.latest
+            if picture is not seen:
+                seen, since = picture, time.monotonic()
+            time.sleep(0.05)
+        return self.camera.latest[0]
 
     # --- the hands ---
 
@@ -636,17 +658,16 @@ def login(op):
     if fault:
         raise Stuck(f"no desktop can start on the graphics card (F107): {fault}")
     try:
-        op.look(op.window("the launcher", LAUNCHER, timeout=60 * SLOW))
+        op.look(None)
+        at = op.launcher(timeout=60 * SLOW)
     except Stuck:
         no_launcher(op)
         raise
-    # In the box is what was started last from it, or a hint: not waited for.
-    op.found("login", op.wait("the launcher", WINDOW), WINDOW, "the launcher on the desktop; nothing was typed after the passphrase")
+    op.found("login", at, "", "the launcher on the desktop; nothing was typed after the passphrase")
     op.move(1180, 690)
     op.pause(1.2)
     op.key("esc")
-    op.window("the launcher", LAUNCHER, there=False)
-    op.look(None)
+    op.launcher(there=False)
     op.pause(0.6)
 
 
@@ -725,23 +746,22 @@ def layout(op):
 def launcher(op, text):
     """The box, with its key, and the first letters of what is started."""
     op.key("meta_l", "d")
-    op.look(op.window("the launcher", LAUNCHER))
-    op.wait("the launcher", WINDOW)
+    op.look(None)
+    op.launcher()
     op.pause(0.6)
     op.type(text, pace=0.25)
+    return op.settled()
 
 
 def program(op):
     here = op.window("the terminal", r"^foot$")
-    launcher(op, "to")
-    text = r"Enter +run /usr/bin/top"
-    op.found("launcher", op.wait("the rows of the launcher", text), text)
+    op.found("launcher", launcher(op, "to"), "", "its rows; the program it starts is the next part")
     op.pause(1.2)
     op.key("tab")
     op.pause(1.0)
     op.key("ret")
     # In a window of its own, next to the terminal.
-    op.window("the launcher", LAUNCHER, there=False)
+    op.launcher(there=False)
     op.look(op.window("the program the launcher started", r"^foot$", other=here))
     text = r"^Load average:"
     op.found("program", op.wait("the program the launcher started", text), text)
@@ -758,7 +778,6 @@ def browser(op):
     op.key("meta_l", "2")
     op.pause(0.5)
     launcher(op, "chrom")
-    op.wait("the browser in the launcher", r"Enter +run \S*chromium")
     op.pause(0.8)
     op.key("ret")
     op.window("the browser", "chromium", timeout=60 * SLOW)

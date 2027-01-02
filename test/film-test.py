@@ -28,7 +28,7 @@ text.
      before leaving, and none on other pictures; a secret that shows in a picture, on the
      console or on the serial line stops the recording, and its words do not repeat it; the
      launcher after the passphrase is the login, and a question before it is none; the launcher
-     of the session is found with a program started before in its box, and without; the
+     of the session is there when it says so itself; the
      parts of the film are each recorded once, in the order of the list.
   5. The secrets: a made-up machine asks for them on its console, and the real recorder types them
      (the film itself types the passphrase only).
@@ -436,21 +436,17 @@ class FakeVm:
 
 
 def test_launcher_of_the_session():
-    """The launcher sway shows at its start (T08.15, T08.22): the box has what was started last from it,
-    or a hint. The part of the film is found in both, by the same text."""
+    """The launcher sway shows at its start (T08.15, T08.22, T08.24): a surface, which says itself
+    whether it is on the screen."""
 
     class Looks(film_record.Operator):
-        """An operator whose window is there at once, and gone when its key is pressed. The shell
-        on its serial line is one that comes late: it answers once somebody has waited for it."""
+        """An operator whose launcher is there at once, and hidden when its key is pressed. The
+        shell on its serial line is one that comes late: it answers once somebody has waited for it."""
 
-        def __init__(self, rows):
-            picture = Picture(colour=NIGHT)
-            for n, row in enumerate(rows):
-                picture.text(AREA[0], AREA[1] + 27 * n, row, "launcher", LIGHT)
-            super().__init__(FakeVm(), None, types.SimpleNamespace(error=None, latest=(2.0, picture.get()), now=lambda: 2.0))
+        shown = True
 
-        def window(self, what, app_id, there=True, name="", timeout=0):
-            return {"area": AREA, "font": "launcher"}
+        def __init__(self):
+            super().__init__(FakeVm(), None, types.SimpleNamespace(error=None, latest=(2.0, Picture(colour=NIGHT).get()), now=lambda: 2.0))
 
         def pause(self, seconds):
             pass
@@ -459,15 +455,23 @@ def test_launcher_of_the_session():
             pass
 
         def key(self, *keys):
-            pass
+            self.shown = False
 
-    def session(op, nodes="GPU-LOOKED\n"):
+    def session(op, resident=True, nodes="GPU-LOOKED\n"):
         """session() on a machine whose look at the nodes of the graphics card says <nodes>: (why it stopped, or "", what it said)."""
         said, qemu, answers = io.StringIO(), film_record.qemu, []
         was = qemu.prime, qemu.run_capture
-        op.primed = False
+        op.primed, op.shown = False, True
+
+        def capture(vm, cmd, **how):
+            if not answers:
+                return None, None
+            if "os-launcher shown" in cmd:
+                return ("the launcher of the desktop does not answer\nSHOWN: 1" if not resident else "SHOWN: 0" if op.shown else "rang launcher: it is hidden\nSHOWN: 1"), 0
+            return (nodes if "GPU-LOOKED" in cmd else ""), 0
+
         qemu.prime = lambda vm: answers.append(True) or True
-        qemu.run_capture = lambda vm, cmd, **how: (nodes if "GPU-LOOKED" in cmd else "", 0) if answers else (None, None)
+        qemu.run_capture = capture
         try:
             with contextlib.redirect_stdout(said):
                 film_record.login(op)
@@ -477,24 +481,19 @@ def test_launcher_of_the_session():
             qemu.prime, qemu.run_capture = was
         return "", said.getvalue()
 
-    recent = "   sway          A tiling Wayland compositor                     program"
-    for what, row, enter in (("a program started before", recent, "Enter  run /usr/bin/sway"), ("nothing started yet", "   Type the name of a program.", "")):
-        op = Looks([" >", "", row, "", f" {enter:<45}Alt+Enter a shell   Esc hide"])
-        stuck, _ = session(op)
-        check(f"sway is up, its launcher with {what} in the box: the part is found", [s["id"] for s in op.steps] == ["login"] and not stuck, stuck)
+    op = Looks()
+    stuck, _ = session(op)
+    check("sway is up, its launcher says that it is shown: the part is found", [s["id"] for s in op.steps] == ["login"] and not stuck, stuck)
     # F107: the order of the looks. The shell on the serial line comes late, and the card has its node.
     stuck, _ = session(op)
     check("a shell on the serial line that comes late is waited for before the nodes of the graphics card are looked at", not stuck, stuck)
-    stuck, _ = session(op, "GPU: /dev/dri/card0: it should be 226:0, it is none\nGPU-LOOKED\n")
+    stuck, _ = session(op, nodes="GPU: /dev/dri/card0: it should be 226:0, it is none\nGPU-LOOKED\n")
     check("a graphics card without its node: the film stops and names it",
           stuck == "no desktop can start on the graphics card (F107): /dev/dri/card0: it should be 226:0, it is none", stuck)
 
-    def window(*_, **__):
-        raise film_record.Stuck("the launcher did not come on the screen")
-
-    op.window = window
-    stuck, said = session(op)
-    check("no launcher: the film says so, and what runs is in the log", stuck == "the launcher did not come on the screen" and "FILM: the windows of sway: none" in said,
+    op.launcher = lambda there=True, timeout=0: film_record.Operator.launcher(op, there, timeout=0.2)
+    stuck, said = session(op, resident=False)
+    check("no launcher: the film says so, and what runs is in the log", stuck == "the launcher did not come on the screen within 0 s" and "FILM: the windows of sway: none" in said,
           stuck + said)
 
 

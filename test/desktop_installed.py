@@ -54,7 +54,7 @@ class Installed(desktop.Desktop):
         """The desktop is there: sway answers, and has the launcher on the screen."""
         if not self.until("swaymsg -t get_version >/dev/null 2>&1", seconds):
             return None
-        return self.window(rf"^{ID}\.launcher$", 30)
+        return self.launcher(True, 30)
 
     def password(self):
         """The login screen has the name of the account already."""
@@ -101,7 +101,7 @@ def with_a_screen(q, disk):
         if not check("the disk starts, and its passphrase is taken", d.boot(), d.vm.text()[-1500:]):
             return
         box = d.up()
-        if not check("Done-check: after the disk's passphrase, and nothing else typed, the login reaches sway with the launcher shown", box and box["visible"], d.why()):
+        if not check("Done-check: after the disk's passphrase, and nothing else typed, the login reaches sway with the launcher shown", box, d.why()):
             return
         out = d.root(f"""for p in $(cat /usr/share/{ID}/desktop.packages); do apk info -e "$p" > /dev/null || echo "MISSING: $p"; grep -qx "$p" /etc/apk/world || echo "NOT ASKED FOR: $p"; done
 echo "LIST: $(wc -l < /usr/share/{ID}/desktop.packages)"; pgrep tuigreet | sed 's/^/GREETER: /'; decision""")

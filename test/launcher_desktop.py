@@ -76,36 +76,33 @@ echo "picture $(($(now) - start))"
 cmp -s there after || echo hidden"""
 
 
+# Where it is on the screen of 1280x800 (D08.10): the field with the body, and the ring at the
+# start of the field.
+CARD = "290,160 700x560"
+RING = "428,184 28x20"
+
+
 def main(q, image):
     d = desktop.Desktop(q, image)
     app_id = desktop.recipe("PRODUCT_ID") + ".launcher"
 
+    there = d.launcher
+
     def boxes():
-        return [w for w in d.windows() if (w.get("app_id") or "").endswith(".launcher")]
+        """The windows the launcher has: none, unless it is the one in foot."""
+        return [w for w in d.windows() if w.get("app_id") == app_id]
 
-    def there(shown, seconds=20):
-        """Waits until the box is there, or is not."""
-        end = time.time() + seconds * SLOW
-        while bool(boxes()) != shown and time.time() < end:
-            time.sleep(0.3)
-        return bool(boxes()) == shown
-
-    def drawn(name, keep=True):
-        """A picture of the box alone, once its fin is on the screen (more than one colour)."""
-        r = boxes()[0]["rect"]
-        at = f"{r['x']},{r['y']} {r['width']}x{r['height']}"
-        d.until(f"grim -g '{at}' /tmp/c.png && [ $(wc -c < /tmp/c.png) -gt 6000 ]")
+    def drawn(name):
+        """A picture of its field and its body alone, once they are on the screen."""
+        d.until(f"grim -g '{CARD}' /tmp/c.png && [ $(wc -c < /tmp/c.png) -gt 6000 ]")
         time.sleep(SLOW)
-        if not keep:
-            return None
-        print(f"card {name} {r['width']}x{r['height']}", flush=True)
-        return d.shot(name, args=f"-g '{at}'")
+        return d.shot(name, args=f"-g '{CARD}'") if name else None
 
     def open_box(line):
         """The box, brought back with its key, with a line typed into it."""
         d.key("meta_l", "spc")
         if there(True):
-            drawn("", keep=False)
+            drawn("")
             d.type(line)
             time.sleep(SLOW)
 
@@ -115,22 +112,19 @@ def main(q, image):
         d.root(FIXTURES)
         if not check("a login of the account reaches sway", d.login(), d.why()):
             return 1
-        there(True, 30)
+        good = there(True, 30)
         d.in_session("swaymsg 'input type:keyboard repeat_delay 5000'")  # a slow machine is no held key
-        found = boxes()
-        good = len(found) == 1 and found[0]["is_floating"] and found[0]["app_id"] == app_id
-        if not check(f"Done-check: the session starts with one floating window whose app_id ends with .launcher ({app_id})", good, f"{found}\n{d.why()}"):
+        if not check("Done-check: the session starts with the launcher on the screen; it is a surface of its own, and no window", good and not boxes(), f"{boxes()}\n{d.why()}"):
             return 1
-        check("it has the keyboard, and stays on the workspace that is shown", found[0]["focused"] and found[0]["sticky"], found)
         check("grim takes a picture of it", drawn("launcher-card"))
         d.shot("launcher-desktop")
 
         said = d.in_session("rang launcher toggle; echo \"status $?\"")
-        check("Done-check: rang launcher toggle removes the window", said == "status 0" and there(False), f"{said}\n{boxes()}")
+        check("Done-check: rang launcher toggle hides it", said == "status 0" and there(False), said)
         said = d.in_session("rang launcher toggle; echo \"status $?\"")
-        check("Done-check: a second call brings it back", said == "status 0" and there(True) and len(boxes()) == 1, f"{said}\n{d.why()}")
+        check("Done-check: a second call brings it back", said == "status 0" and there(True), f"{said}\n{d.why()}")
         said = d.in_session("rang launcher show; rang launcher show; echo \"status $?\"")
-        check("rang launcher show leaves the one that is there", said == "status 0" and len(boxes()) == 1, said)
+        check("rang launcher show leaves the one that is there", said == "status 0" and there(True), said)
 
         # `swaymsg -t get_binding_state` names the mode, not the bindings: the keys are pressed,
         # and counted where they are made and where they are told.
@@ -139,10 +133,9 @@ def main(q, image):
         d.key("meta_l", "d")
         check("Done-check: Mod+Space and Mod+d are the launcher's keys", gone and there(True), d.why())
         d.key("esc")
-        check("Esc in an empty box hides it", there(False), boxes())
+        check("Esc in an empty box hides it", there(False), d.why())
         time.sleep(SLOW)
-        r = found[0]["rect"]
-        said = d.in_session(MEASURE.replace("@AT@", f"{r['x'] + r['width'] // 2},{r['y'] + r['height'] // 6 - 3} 20x4"), timeout=120)
+        said = d.in_session(MEASURE.replace("@AT@", RING), timeout=120)
         took = sorted(int(n) for n in re.findall(r"^box (\d+)$", said, re.M))
         picture = re.findall(r"^picture (\d+)$", said, re.M)
         good = len(took) == 5 and picture and said.endswith("hidden")
@@ -173,7 +166,7 @@ def main(q, image):
         check("Done-check: a text program opens in a window of foot, with its argv after -- and no shell",
               foot and want in args and " sh -c" not in args, f"{foot}\n{args}\n{d.why()}")
         check("and it runs in it, with the words that were typed", d.until("pgrep -x sleep >/dev/null"), d.why())
-        check("the launcher is gone with the launch", there(False), boxes())
+        check("the launcher is gone with the launch", there(False), d.why())
 
         open_box("windowed")
         d.key("ret")
@@ -202,6 +195,21 @@ def main(q, image):
         d.key("esc")
         time.sleep(SLOW)
         drawn("launcher-card-light")
+        d.key("esc")
+        there(False)
+
+        # Where it cannot draw a surface it is a window of foot, with the same words and keys.
+        d.root("pkill -x os-launcher; sleep 1")
+        d.in_session("(RANG_SURFACE=0 /usr/libexec/os/os-launcher --resident --show > /tmp/fallback.log 2>&1 &); sleep 1")
+        shown = there(True, 30)
+        found = d.window(re.escape(app_id) + "$")
+        good = shown and found and found["is_floating"] and found["sticky"] and found["focused"]
+        check("without the surface it is one floating window of foot, with the keyboard, on every workspace", good, f"{found}\n{d.root('cat /tmp/fallback.log')}")
+        said = d.in_session("rang launcher hide; echo \"status $?\"")
+        check("rang launcher hide ends that window", said == "status 0" and there(False) and not boxes(), f"{said}\n{boxes()}")
+        d.root("pkill -x os-launcher; sleep 1")
+        d.key("meta_l", "spc")
+        check("the key starts the resident process again if it is gone", there(True, 30) and not boxes(), f"{boxes()}\n{d.why()}")
         d.type("log out")
         time.sleep(SLOW)
         d.key("ret")

@@ -3,8 +3,8 @@
 //! with the launcher in it (`--window`): shown is started, hidden is ended, so that a box that
 //! comes up is always the first one, and one that fails takes nothing with it.
 //!
-//! What it is asked comes on a socket of the user: one of three words, `show`, `hide` and
-//! `toggle`. There is no word that runs anything. The answer comes when it is done: nothing, or
+//! What it is asked comes on a socket of the user: one of four words, `show`, `hide`,
+//! `toggle` and `shown`. There is no word that runs anything. The answer comes when it is done: nothing, or
 //! the reason why not.
 //!
 //! It sleeps until a word comes, the box is left, or the desktop ends (its connection to the
@@ -22,8 +22,11 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use view_core::sanitize;
 
-/// The three words.
-pub const WORDS: [&str; 3] = ["show", "hide", "toggle"];
+/// The words.
+pub const WORDS: [&str; 4] = ["show", "hide", "toggle", "shown"];
+
+/// The answer to `shown` when it is not.
+pub const HIDDEN: &str = "it is hidden\n";
 
 /// A caller that says nothing, or a box that does not end, is waited for this long.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -49,7 +52,7 @@ fn ask(socket: &Path, word: &str) -> io::Result<String> {
     Ok(answer)
 }
 
-/// `rang launcher show|hide|toggle`. Exit status: 0 done, 1 not.
+/// `rang launcher show|hide|toggle|shown`. Exit status: 0 done, or it is shown; 1 not.
 pub fn say(word: &str, err: &mut dyn Write) -> u8 {
     let answer = runtime().and_then(|dir| {
         ask(&socket(&dir), word).map_err(|e| format!("the launcher of the desktop does not answer ({e}); `rang launcher` by itself is the text box"))
@@ -121,6 +124,8 @@ fn obey(word: &str, shown: &mut Option<Shown>, open: &mut dyn FnMut() -> io::Res
             Err(e) => return format!("cannot open its window: {e}\n"),
         },
         ("hide", None) => {}
+        ("shown", Some(s)) => *shown = Some(s),
+        ("shown", None) => return HIDDEN.to_string(),
         (_, before) => {
             *shown = before;
             return format!("the words are {}\n", WORDS.join(", "));
@@ -137,16 +142,22 @@ fn config(dirs: &str) -> String {
     files.into_iter().find(|f| Path::new(f).is_file()).unwrap_or_else(|| format!("/usr/share/{PRODUCT_ID}/xdg/foot/launcher.ini"))
 }
 
+/// The files with what the system has to say: the disk, the boot partition, and the login
+/// (`session-tty`), which names the services that did not start.
+pub fn notices() -> Vec<PathBuf> {
+    let login = std::env::var_os("XDG_RUNTIME_DIR").map(|dir| Path::new(&dir).join("os-login.notice"));
+    ["/run/os/disk.notice", "/run/os/esp.notice"].map(PathBuf::from).into_iter().chain(login).collect()
+}
+
 /// The terminal window with the launcher in it.
 fn window() -> io::Result<Shown> {
     let me = std::env::current_exe()?;
     let mut foot = Command::new(FOOT);
     foot.arg(format!("--config={}", config(std::env::var("XDG_CONFIG_DIRS").as_deref().unwrap_or(""))));
     foot.arg(format!("--app-id={PRODUCT_ID}.launcher")).args(["--title=launcher", "--"]).arg(me);
-    foot.args(["--window", "--notice", "/run/os/disk.notice", "--notice", "/run/os/esp.notice"]);
-    // What the login has to say (`session-tty`): the services that did not start.
-    if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR") {
-        foot.arg("--notice").arg(Path::new(&dir).join("os-login.notice"));
+    foot.arg("--window");
+    for file in notices() {
+        foot.arg("--notice").arg(file);
     }
     foot.stdin(Stdio::null());
     Shown::start(foot)
@@ -271,7 +282,8 @@ mod tests {
         assert!(said.is_empty() && first.is_some());
         // Shown already: the same box. A word that is none changes nothing.
         assert_eq!(told("show"), (String::new(), first));
-        assert_eq!(told("run"), ("the words are show, hide, toggle\n".to_string(), first));
+        assert_eq!(told("shown"), (String::new(), first));
+        assert_eq!(told("run"), ("the words are show, hide, toggle, shown\n".to_string(), first));
         assert_eq!(told("toggle"), (String::new(), None));
         let (_, second) = told("toggle");
         assert!(second.is_some() && second != first);
@@ -293,7 +305,7 @@ mod tests {
         for _ in 0..3 {
             serve(place.listener.accept().unwrap().0, &mut shown, &mut briefly);
         }
-        let no = "the words are show, hide, toggle\n";
+        let no = "the words are show, hide, toggle, shown\n";
         assert_eq!(caller.join().unwrap(), ["", no, no]);
         // The descriptor says that the box is gone.
         let s = shown.unwrap();

@@ -557,7 +557,7 @@ rendered to `plan/notes/launcher-{desktop,tty}-{dark,light}.png`.
   last row. It is the skin of `core-hw` and `core-vm`, of the tmux popup inside `rang session`, and the
   fallback of the desktop.
 - **Surface skin** (desktop): a `wlr-layer-shell` surface on the `overlay` layer with exclusive keyboard
-  focus, 680 px wide at scale 1, rounded card, its own soft shadow, drawn in software into a `wl_shm` buffer
+  focus, in the Raft look (T08.24, see "Shape"), drawn in software into a `wl_shm` buffer
   (no GL, so it also works on `virtio-gpu` and the headless backend CI uses). Same rows, same keys.
 - Same binary, `os-launcher` (in `/usr/libexec/os/`, like the other session helpers); the user-facing verb is
   `rang launcher [show|hide|toggle|query|bench]`. The name is Q08.6.
@@ -693,6 +693,8 @@ fails, `desktop` ships the text skin inside a dedicated foot window (`app_id` `P
 rule: floating, no border, centred, sticky; its own foot configuration: 14 pt, 16 px padding). That form is
 also the first desktop deliverable (T08.18), so the desktop has a working launcher before the surface skin
 exists. No question to the user: Q07.1 settled the same trade for views ("TUI in foot").
+Since T08.24 the surface skin is what the desktop starts, and this form is used where the surface cannot be: a
+compositor without the protocol, no fonts, or `RANG_SURFACE=0` in the environment of the resident process.
 
 **Completion sources.** All local, all read at open, none started per keystroke.
 
@@ -775,7 +777,7 @@ adds tokens to it rather than colours of its own.
 - Identity. 01-product and 01a-name define a name and a codename, no visual identity. This decision proposes
   the smallest one that the codename gives for free: the **fin**, a three-stop gradient after the fighting
   fish's fins, `#6fb1ff -> #b3a4ff -> #f08bd8` (light: `#0b4a94 -> #4a35b5 -> #8f1f7c`). It is used only where
-  there is no text: the 2 px line under the text field, the 3 px bar on the selected row, the prompt chevron.
+  there is no text: in the text skin the accent marks; on the desktop, since T08.24, the ring in the text field and nothing else.
   Text never sits on it and no meaning depends on it. The wallpaper is not the fin: it is the nest of the
   release (rulings 1.50, 1.51 and 1.53), for Betta the raft of bubbles, in flat tones mixed from `background`,
   `accent` and `fin_middle`, with no gradient. On the console
@@ -793,7 +795,7 @@ adds tokens to it rather than colours of its own.
   background / card; accent 8.1 / 7.5. Muted and accent fall under 7:1 on the selected row (6.9, 6.4), so the
   selected row draws every text in the foreground colour and marks the matched letters by underline, not by
   colour. Light theme: every text pair is 7.3:1 or better, the selected row included. Kinds are words (`program`, `view`, `install · apk`), not colours or icons.
-- Type. Desktop: DejaVu Sans 22 px in the text field, 14 px for descriptions, DejaVu Sans Mono 15 px for names
+- Type. Desktop: DejaVu Sans 20 px in the text field, 14 px for descriptions, DejaVu Sans Mono 15 px for names
   and for the footer's argv (D08.7's fonts; no new font). Console: the console font of D03.7; glyphs are
   limited to ASCII plus the box-drawing set every console font has (`┌ ─ ┐ │ ├ ┤ └ ┘ ▌ ·`), which T08.12
   verifies on the real console. Corrected 2026-12-25 by that measurement and ruling 1.42: `▌` (U+258C) is in
@@ -805,14 +807,22 @@ adds tokens to it rather than colours of its own.
   reversed cell (seen on a picture of vt, kernel 7.3.11). So on the console (`TERM=linux`) muted text is plain
   text, and nothing anywhere is reversed and bold; `dim` is for lines and for what cannot be used. Not solved:
   inside tmux on the console a program does not know where it is, and `dim` is expected to stay dark there (not tried).
-- Shape. Desktop card: 680 px wide, 14 px corner radius, 1 px hairline, a soft shadow drawn by the client
-  (sway draws none), rows 42 px. Text skin: 76 columns, square corners, one blank row above and below the list.
-- Motion. Desktop only: the card fades in and rises 8 px over 120 ms; the selection bar slides 80 ms; hiding
+- Shape. Desktop (T08.24, ruling 1.51, `views/launcher/src/surface/paint.rs`), at scale 1: a pill of 460x56 for the
+  typed line lies 20 px over a body of 700 with corners of 28; rows of 44 as pills, the selected one filled
+  with `selected`, a dot of 10 px in the accent and its name in bold; 8 px of room above the row of the agent;
+  the keys as caps in the foot; the status fields in a bubble 16 px above the bottom of the screen. Every
+  surface is `card` with one edge of 1.5 px in `box_line`; no shadow and no line between the parts. The field
+  is at 150 of 720 of the height and does not move when the number of rows does (at least 6, at most 9 rows).
+  The surface is as high as the screen and takes the pointer only on the field and the body; on a screen under
+  588 points everything is drawn smaller, so that it fits. sway scales the output: the picture has that
+  many more pixels, and the size in points stays. `F1` shows the keys as rows. A notification (mako) has the
+  same body: radius 20, an edge of 2 px in the accent, in `error` when it is critical. Text skin: 76 columns, square corners, one blank row above and below the list.
+- Motion. Desktop only: the launcher fades in and rises 8 px over 120 ms; the pill of the selection slides 80 ms; hiding
   is immediate. The cursor does not blink. With reduced motion (`rang ui motion off`, a new
   key of the same config `rang ui scale` writes) every duration is 0. The text skin has no
   motion at all. Nothing flashes (D08.7).
-- High contrast (`rang theme contrast`): the fin becomes the solid accent, hairlines become 2 px in the
-  foreground colour, the card loses its transparency.
+- High contrast (`rang theme contrast`): the fin becomes the solid accent, and every edge is in the
+  foreground colour (`box_line` of that theme).
 - Configured policy inspection (T08.20): `rang launcher query --json --state` reads the same atomic UI state as
   `rang theme --json`; it is read-only and reports `motion_ms` and `gradient`. The foot-hosted skin uses
   its generated palette and does not animate. This query is not a measurement of the layer surface (T08.19).
@@ -999,6 +1009,19 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   is escaped, and the name of the window has letters, digits and `-_.+` only (a name can hold a format of tmux,
   and a format a command). The agent gets a new window `agent`, not the one of the layout: what runs there is not
   asked to take a text. An install stays in the popup, for its questions; then the command opens its window.
+
+**As built, T08.24 (2027-01-02): the surface is the launcher of the desktop.**
+- `os-launcher --resident --show` opens the surface; if the first one cannot be opened it says why in the log of the
+  desktop and goes on as the window of foot below, with the same socket, words and keys.
+- A fourth word, `shown`, asks whether it is on the screen (status 0, or 1 and "it is hidden"): a surface is not in
+  the tree of sway, where a window could be looked for. `show` leaves one that is there as it is, with what was typed.
+- What the system has to say (`disk.notice`, `esp.notice`, `os-login.notice`) stands between the field and the rows.
+  These and the status fields are read when it is shown, when a file of `/run/os` changes and when the minute does, only
+  while it is shown; hidden it sleeps.
+- A program that cannot be started leaves the launcher on the screen, with the reason in its last line.
+- `Ctrl+V` and `Ctrl+Shift+V` paste the clipboard and `Shift+Insert` what was selected last, with `wl-paste`, which is
+  waited for half a second. A pasted text runs nothing, as in the text skin.
+- No key is written to the log: the line with the time of each frame that the first version wrote is gone.
 
 **As built, T08.18 (2026-12-28).** The text skin in a window of foot; tested by `test/launcher-desktop.sh`.
 - `os-launcher --resident --show` is started by sway's configuration and lasts as long as the desktop. It holds the
