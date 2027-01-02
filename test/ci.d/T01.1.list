@@ -1,2 +1,4 @@
+# T01.1: THIRD_PARTY.md names every package, crate and copy of others, with its licence (no VM; fetches the crates).
+test/third-party.sh
 # F89: each firmware file of the medium has the original text of its licence next to it (no VM).
 test/firmware-licences.sh

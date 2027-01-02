@@ -405,3 +405,5 @@ exception (`privacy-check: allow` on the line) or a local-only denylist entry.
 ## License
 
 Apache-2.0, see [LICENSE](LICENSE). See also the [name and brand-use policy](TRADEMARK.md).
+What is not ours is in [THIRD_PARTY.md](THIRD_PARTY.md): after a change of the packages or the crates,
+`scripts/third-party` writes it again.
