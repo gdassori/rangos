@@ -3,5 +3,6 @@
 0	2	*	*	*	run-parts /etc/periodic/daily
 0	3	*	*	6	run-parts /etc/periodic/weekly
 0	5	1	*	*	run-parts /etc/periodic/monthly
+*	*	*	*	*	/usr/libexec/os/os-battery
 @reboot	/usr/libexec/os/os-diskwatch
 */5	*	*	*	*	/usr/libexec/os/os-diskwatch

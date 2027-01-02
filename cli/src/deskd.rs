@@ -537,11 +537,14 @@ pub fn act(act: &Act) -> Result<(), String> {
 /// Tells the person, on the desktop, and waits for nothing. It is the title of the notification,
 /// in which nothing is markup.
 pub fn notify(uid: u32, text: String) {
-    std::thread::spawn(move || {
-        if let Ok(desk) = Desk::find(uid) {
-            sub::status(desk.program("/usr/bin/notify-send").args(["--app-name", "rang", "--", &text]), TIME);
-        }
-    });
+    std::thread::spawn(move || tell(uid, &text));
+}
+
+/// The same, and waits until it is sent; an account without a desktop gets nothing.
+pub fn tell(uid: u32, text: &str) {
+    if let Ok(desk) = Desk::find(uid) {
+        sub::status(desk.program("/usr/bin/notify-send").args(["--app-name", "rang", "--", text]), TIME);
+    }
 }
 
 #[cfg(test)]

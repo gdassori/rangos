@@ -1707,7 +1707,8 @@ PRIVFILES
 }
 
 # install_power (T03.4, T04.4, D03.7, D04.6): the root half of `rang power` and `rang
-# brightness`, a second name of `rang`, with the doas rule for it, and the swap in memory. The
+# brightness`, a second name of `rang`, with the doas rule for it, the watcher of the battery (F106),
+# which cron starts every minute, and the swap in memory. The
 # service of the swap and the configuration of elogind and of the change of the power profile
 # came with $INSTALLED_FILES.
 # The rule asks for no password: that program can put the machine to sleep, turn it off,
@@ -1724,6 +1725,12 @@ POWERRULE
 	chown 0:0 "$target/etc/doas.d/power.conf"
 	chmod 644 "$target/etc/doas.d/power.conf"
 	in_target doas -C /etc/doas.d/power.conf || die "the doas rule written to $target does not parse"
+	ln -sf /usr/bin/rang "$target/usr/libexec/os/os-battery"
+	cat >> "$target/etc/crontabs/root" <<'BATTERYCRON'
+
+# Written by the installer. A battery that is nearly empty; see POWER in rang(1).
+*	*	*	*	*	/usr/libexec/os/os-battery
+BATTERYCRON
 	[ -x "$target/etc/init.d/os-zram" ] || die "no service os-zram in $target"
 	ln -sf /etc/init.d/os-zram "$target/etc/runlevels/boot/os-zram"
 }
@@ -1849,11 +1856,11 @@ DISKCRON
 	sed -i 's|^CRON_OPTS="-c /etc/crontabs"$|CRON_OPTS="-c /etc/crontabs -l 9"|' "$target/etc/conf.d/crond"
 	ln -sf /etc/init.d/crond "$target/etc/runlevels/default/crond"
 	cat > "$target/etc/profile.d/diskwatch.sh" <<'DISKPROFILE'
-# Written by the installer. What os-diskwatch has to say while the disk is nearly full, and
-# esp-check when the partition the machine starts from is damaged. The launcher on the first
+# Written by the installer. What os-battery has to say while the battery is nearly empty,
+# os-diskwatch while the disk is nearly full, and esp-check when the partition the machine starts from is damaged. The launcher on the first
 # console shows the same files: /usr/libexec/os/session-tty names them for it.
 case $- in
-	*i*) cat /run/os/disk.notice /run/os/esp.notice 2>/dev/null || : ;;
+	*i*) cat /run/os/battery.notice /run/os/disk.notice /run/os/esp.notice 2>/dev/null || : ;;
 esac
 DISKPROFILE
 	chown 0:0 "$target/etc/profile.d/diskwatch.sh"

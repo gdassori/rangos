@@ -262,7 +262,7 @@ fn parse_purged(said: &str) -> Option<Purged> {
 }
 
 /// Writes the notice in one step: a login never reads half of one.
-fn write_notice(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn write_notice(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.exists()) {
         std::fs::create_dir_all(dir)?;
         std::fs::set_permissions(dir, PermissionsExt::from_mode(0o755))?;

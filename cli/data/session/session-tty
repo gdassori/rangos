@@ -20,13 +20,14 @@
 # again either.
 #
 # The launcher shows what the system has to say above its box, from files (--notice): the
-# notice of a full disk (rang disk-watch), that of the partition the machine starts from
-# (esp-check), and what this script has to say: the services that did not start (F97), and the
-# desktop. On the desktop it reads the same three. A login shell shows the first two by itself:
+# notice of a full disk (os-diskwatch), that of a battery that is nearly empty (os-battery), that of
+# the partition the machine starts from (esp-check), and what this script has to say: the services that did not start (F97), and the
+# desktop. On the desktop it reads the same four. A login shell shows the first three by itself:
 # /etc/profile.d/diskwatch.sh of the installer names them too.
 LAUNCHER=/usr/libexec/os/os-launcher
 DESKTOP=/usr/libexec/os/session-sway
 DISK=/run/os/disk.notice
+BATTERY=/run/os/battery.notice
 ESP=/run/os/esp.notice
 
 not_started() {
@@ -73,7 +74,7 @@ fi
 # files of the user) holds for the programs started from it. With job control, so that the
 # terminal comes back here when the launcher is killed while a program of its has it.
 set -m
-"$SHELL" -lc "exec $LAUNCHER --home --notice $DISK --notice $ESP --notice $said"
+"$SHELL" -lc "exec $LAUNCHER --home --notice $BATTERY --notice $DISK --notice $ESP --notice $said"
 status=$?
 set +m
 [ "$status" -ne 0 ] || { rm -f "$said"; exit 0; }
