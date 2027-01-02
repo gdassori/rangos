@@ -5,6 +5,6 @@ description: Inspect the network of this system (addresses, routes, name servers
 
 - State: `ip addr`, `ip route`, `cat /etc/resolv.conf`, `ping -c 3 <host>`, `nmcli device`.
 - NetworkManager runs the network, with iwd for Wi-Fi. A cable needs nothing done. Any user may change it with nmcli.
-- Wi-Fi: `nmcli device wifi list`. Joining asks for the passphrase: let the person run it, never put one in a command.
+- Wi-Fi: `nmcli device wifi list`. Joining asks for the passphrase: let the person run it, never put one in a command. After a wrong one: `nmcli connection delete`.
 - Saved networks: `nmcli connection`. Files: /etc/NetworkManager; the ones with secrets are root's and not in the /etc history.
 - If nmcli is not found, this is the live medium for virtual machines: DHCP on eth0, `/etc/network/interfaces`.

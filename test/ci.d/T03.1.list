@@ -1,0 +1,2 @@
+# T03.1, T10.5: one boot of core-hw with two simulated radios and an access point: joined with nmcli and in the installer's wizard, lost and back, carried over to the disk.
+test/wifi.sh

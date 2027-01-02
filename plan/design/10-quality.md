@@ -95,8 +95,8 @@ x medium (efi file, iso, installed). Not every cell is meaningful; the table is 
   the same UKI (ruling 1.24 removed that distinction: there is only one boot path once
   installed).
 - Smoke suite (all cells, superseded items marked): reaches `OS-READY`; network up from the
-  live image (Ethernet via QEMU user net; Wi-Fi via `mac80211_hwsim` in the guest and
-  `hostapd` in a second container; estimate, T10.5); `ip addr`, `ip route` work; `rang
+  live image (Ethernet via QEMU user net; Wi-Fi in `test/wifi.sh`, `mac80211_hwsim` and
+  `hostapd` in the guest, T03.1, T10.5); `ip addr`, `ip route` work; `rang
   session` starts the tmux layout on demand (superseded: "tmux session exists" assumed a
   boot-time session, area 8 X21.8/X21.9); `rang status`; update dry-run (`apk upgrade
   --simulate` on the installed cells, superseded: was an A/B rollback dry-run); on the
@@ -290,7 +290,7 @@ tolerance; a regression above tolerance fails CI; limits are in `test/budgets.to
 
 ## Risks
 - R10.1 No KVM on free GitHub runners. Likelihood medium, impact high. Mitigation: T10.1 first; fallbacks listed in D10.3.
-- R10.2 Wi-Fi cannot be tested in CI. Likelihood medium, impact medium. Mitigation: `mac80211_hwsim` + hostapd, else hardware-only with a release-gate checklist.
+- R10.2 Wi-Fi cannot be tested in CI. Settled for the software (T03.1): `mac80211_hwsim` + hostapd. Real cards stay with the release-gate checklist.
 - R10.3 Reproducible build is hard (timestamps, xz, ukify). Likelihood high, impact medium. Mitigation: gate is advisory until T10.3 reports; list of causes owned by area 2.
 - R10.4 Flaky VM tests erode trust. Likelihood medium, impact medium. Mitigation: sentinel-framed commands, bounded waits with logs, retry once and report flakiness counts.
 - R10.5 One maintainer owns the reference laptop. Likelihood high, impact medium. Mitigation: community reports and a simple `hw/run.sh`.

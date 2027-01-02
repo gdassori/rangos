@@ -330,7 +330,7 @@ fn wrap(text: &str, cols: usize) -> Vec<String> {
 }
 
 /// Overwrites a password.
-fn wipe(secret: &mut Vec<u8>) {
+pub(crate) fn wipe(secret: &mut Vec<u8>) {
     secret.resize(secret.capacity(), 0);
     for b in secret.iter_mut() {
         // SAFETY: a valid, aligned byte; volatile, so that the write is not left out.
