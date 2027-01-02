@@ -23,8 +23,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-const OLD: &str = "/dev/vda"; // the extra disks come first on the medium (test/qemu.py)
-const NEW: &str = "/dev/vdb";
+pub const OLD: &str = "/dev/vda"; // the extra disks come first on the medium (test/qemu.py)
+pub const NEW: &str = "/dev/vdb";
 const SIZE: u64 = 1536 << 20;
 /// The opened disk.
 const ROOT: &str = "/tmp/m";
@@ -42,12 +42,12 @@ const SOURCE: &str = "127.0.0.1:8099";
 /// Runs a command with the recovery key of an installation kept off the screen (F40).
 const PRIVATE: &str = include_str!("../../private-install.sh");
 
-fn read(path: impl AsRef<Path>) -> Result<String, String> {
+pub fn read(path: impl AsRef<Path>) -> Result<String, String> {
     let path = path.as_ref();
     std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn write(path: impl AsRef<Path>, text: &str) -> Result<(), String> {
+pub fn write(path: impl AsRef<Path>, text: &str) -> Result<(), String> {
     let path = path.as_ref();
     std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
 }
@@ -64,19 +64,19 @@ fn remove(path: impl AsRef<Path>) -> Result<(), String> {
 }
 
 /// What is between `from` and the next `to`; all the rest if that does not follow.
-fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+pub fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
     let after = text.split_once(from).map_or("", |(_, after)| after);
     after.split_once(to).map_or(after, |(part, _)| part)
 }
 
 /// The lines of an answers file for the installer.
-fn answers(disk: &str, hostname: &str) -> String {
+pub fn answers(disk: &str, hostname: &str) -> String {
     let name = disk.trim_start_matches("/dev/");
     format!("disk = \"{disk}\"\nconfirm_name = \"{name}\"\npassphrase_file = \"/tmp/pass\"\nhostname = \"{hostname}\"\nuser_password_file = \"/tmp/userpass\"\nserial_console = \"yes\"\n")
 }
 
 /// An installation that is to succeed, without a terminal.
-fn install(argv: &[&str]) -> Result<Ended, String> {
+pub fn install(argv: &[&str]) -> Result<Ended, String> {
     let script = format!("{PRIVATE}\nprivate_install \"$@\"");
     run(&[&["sh", "-c", &script, "sh"], argv].concat())
 }
@@ -114,13 +114,13 @@ impl Opened {
 
 /// A file or a link of /etc.
 #[derive(PartialEq, Debug)]
-enum Entry {
+pub enum Entry {
     File { bytes: Vec<u8>, mode: u32, owner: (u32, u32) },
     Link(PathBuf),
 }
 
 /// Every file and link below `dir`, but for its `.git`.
-fn entries(dir: &Path) -> Result<BTreeMap<String, Entry>, String> {
+pub fn entries(dir: &Path) -> Result<BTreeMap<String, Entry>, String> {
     let mut found = BTreeMap::new();
     let mut todo = vec![dir.to_path_buf()];
     while let Some(at) = todo.pop() {
@@ -147,13 +147,13 @@ fn entries(dir: &Path) -> Result<BTreeMap<String, Entry>, String> {
 
 /// What is not the same in two directories.
 #[derive(Default, PartialEq, Debug)]
-struct Differ {
-    changed: BTreeSet<String>,
-    added: BTreeSet<String>,
-    removed: BTreeSet<String>,
+pub struct Differ {
+    pub changed: BTreeSet<String>,
+    pub added: BTreeSet<String>,
+    pub removed: BTreeSet<String>,
 }
 
-fn differ(old: &BTreeMap<String, Entry>, new: &BTreeMap<String, Entry>) -> Differ {
+pub fn differ(old: &BTreeMap<String, Entry>, new: &BTreeMap<String, Entry>) -> Differ {
     // The machine id, the SSH host keys (made at its first start) and the backups of the account
     // tools (X22).
     let other = |name: &&String| {
@@ -173,7 +173,7 @@ fn set(names: &[&str]) -> BTreeSet<String> {
 }
 
 /// The name of the product, which the medium has in its os-release.
-fn product() -> Result<String, String> {
+pub fn product() -> Result<String, String> {
     Ok(between(&format!("\n{}", read("/etc/os-release")?), "\nID=", "\n").trim_matches('"').to_string())
 }
 
@@ -218,7 +218,7 @@ fn home(account: &str) -> Result<(u32, u32, u32), String> {
     Ok((meta.mode() & 0o7777, meta.uid(), meta.gid()))
 }
 
-fn blank(disk: &str) -> Result<bool, String> {
+pub fn blank(disk: &str) -> Result<bool, String> {
     let mut from = std::fs::File::open(disk).map_err(|e| format!("{disk}: {e}"))?;
     let mut part = vec![0; 1 << 20];
     let mut size = 0;
@@ -229,6 +229,14 @@ fn blank(disk: &str) -> Result<bool, String> {
             n => size += n as u64,
         }
     }
+}
+
+/// Makes a disk blank again.
+pub fn erase(disk: &str) -> Result<(), String> {
+    let mut to = std::fs::File::options().write(true).open(disk).map_err(|e| format!("{disk}: {e}"))?;
+    std::io::copy(&mut std::io::repeat(0).take(SIZE), &mut to).and_then(|_| to.sync_all()).map_err(|e| format!("{disk}: {e}"))?;
+    drop(to);
+    if blank(disk)? { Ok(()) } else { Err(format!("{disk} is not blank")) }
 }
 
 // --- the old machine -----------------------------------------------------------------------------
@@ -655,12 +663,7 @@ fn from_the_server(m: &Machine, report: &mut Report, heard: &mut Heard, url: &st
 
 /// By the other name of the command, with the bundle as the only source of /etc, and a time zone.
 fn from_the_bundle(report: &mut Report, heard: &mut Heard, commit: &str) -> Result<bool, String> {
-    let mut disk = std::fs::File::options().write(true).open(OLD).map_err(|e| format!("{OLD}: {e}"))?;
-    std::io::copy(&mut std::io::repeat(0).take(SIZE), &mut disk).and_then(|_| disk.sync_all()).map_err(|e| format!("{OLD}: {e}"))?;
-    drop(disk);
-    if !blank(OLD)? {
-        return Err(format!("{OLD} is not blank"));
-    }
+    erase(OLD)?;
     write("/tmp/bundled.toml", &format!("{}from = \"{BUNDLE}\"\nfrom_commit = \"{commit}\"\ntimezone = \"Europe/Rome\"\n", answers(OLD, "bundled")))?;
     let ended = heard.of(install(&["rang", "rebuild", "--answers", "/tmp/bundled.toml"])?);
     print!("{}", ended.said.lines().filter(|l| !l.starts_with('(')).map(|l| format!("  | {l}\n")).collect::<String>());
