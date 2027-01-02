@@ -922,7 +922,9 @@ impl DesktopServices {
         if target == Self::target(service) {
             std::fs::symlink_metadata(self.root.join("init.d").join(service)).is_err()
         } else {
-            std::fs::symlink_metadata(target).is_err()
+            // A relative link is resolved from the directory the link is in, not from the working directory.
+            let at = if target.is_absolute() { target.to_path_buf() } else { self.root.join("runlevels/default").join(target) };
+            std::fs::symlink_metadata(at).is_err()
         }
     }
 
@@ -3570,6 +3572,16 @@ mod tests {
         let (changed, said) = person.apply(&none, &none).unwrap();
         assert!(changed.is_empty() && said.is_empty());
         assert_eq!(std::fs::read_link(&path).unwrap(), PathBuf::from("/etc/init.d/bluetooth"));
+        // A relative link that leads to the script is good too, and is left alone.
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("../../init.d/bluetooth", &path).unwrap();
+        let relative = DesktopServices::of(&root, &services).unwrap();
+        assert!(!relative.would_change(&none, &none));
+        let (changed, said) = relative.apply(&none, &none).unwrap();
+        assert!(changed.is_empty() && said.is_empty());
+        assert_eq!(std::fs::read_link(&path).unwrap(), PathBuf::from("../../init.d/bluetooth"));
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink("/etc/init.d/bluetooth", &path).unwrap();
         // A link whose init script is gone is healed when nothing about the desktop changed.
         std::fs::remove_file(root.join("init.d/bluetooth")).unwrap();
         let dangling = DesktopServices::of(&root, &services).unwrap();

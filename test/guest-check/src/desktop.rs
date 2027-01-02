@@ -14,6 +14,13 @@ fn link() -> Result<String, String> {
     Ok(said.trim().to_string())
 }
 
+/// What is in /etc is recorded as a person would, so that `rang apply` is not refused by what
+/// the test itself left there (the test's own files, and a link turned off or set by hand).
+fn record_etc() -> Result<(), String> {
+    let script = "git -C /etc add -A; if ! git -C /etc diff --cached --quiet; then git -C /etc -c user.name=root -c user.email=root@localhost commit -q -m 'test: by hand'; fi";
+    root(&["sh", "-euc", script]).map(drop)
+}
+
 pub fn services(_machine: &crate::machine::Machine, report: &mut Report, more: &[&str]) -> Result<(), String> {
     let mode = more.first().copied().ok_or("desktop-services needs a part: present, removed or restored")?;
     match mode {
@@ -26,10 +33,12 @@ pub fn services(_machine: &crate::machine::Machine, report: &mut Report, more: &
             let ran = run(&["ao", "--yes", "add", "htop"])?;
             let at = link()?;
             report.check("F138: a service the person turned off stays off through an unrelated ao add", ran.code == Some(0) && at == "none", &format!("{}\nlink {at}", ran.told()));
+            record_etc()?;
             let ran = run(&["rang", "apply"])?;
             let at = link()?;
             report.check("F138: ... and through rang apply", ran.code == Some(0) && at == "none", &format!("{}\nlink {at}", ran.told()));
             root(&["ln", "-s", "/etc/init.d/bluetooth", LINK])?;
+            record_etc()?;
             let ran = run(&["ao", "--yes", "rm", "htop"])?;
             let at = link()?;
             report.check("F138: and a link the person set stays through the removal too", ran.code == Some(0) && at == "/etc/init.d/bluetooth", &format!("{}\nlink {at}", ran.told()));
@@ -39,6 +48,7 @@ pub fn services(_machine: &crate::machine::Machine, report: &mut Report, more: &
             report.check("F138: after ao rm of the desktop the service of bluetooth is gone", at == "none", &format!("link {at}"));
             let status = root(&["git", "-C", "/etc", "status", "--porcelain", "--untracked-files=all", "--", "runlevels/default/bluetooth"])?;
             report.check("F138: ... and its removal is recorded in /etc", status.trim().is_empty(), &status);
+            record_etc()?;
             let ran = run(&["rang", "apply"])?;
             let at = link()?;
             report.check("F138: rang apply does not turn it on again without the desktop", ran.code == Some(0) && at == "none", &format!("{}\nlink {at}", ran.told()));
