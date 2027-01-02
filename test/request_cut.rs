@@ -460,6 +460,20 @@ fn checks(start: &str) -> Vec<Check<'_>> {
             run(&["ao", "try", "--yes", "--promote", one]).good()?;
             recorded(start, &[("add: t-one", &[one])]).and_then(|()| status(" M motd\n?? t-staged\n?? t-theirs"))
         })),
+        ("something is staged in /etc (F70): ao refuses, and the command it names unstages it, after which ao works and the file is as it was", Box::new(move || {
+            put("/etc/motd", "by hand\n", 0o644)?;
+            git(&["add", "motd"])?;
+            let ran = run(&["ao", "--yes", one]);
+            same("the status", &ran.code, &Some(1))?;
+            there(&[])?;
+            // As it stands in the message, without doas: this is root.
+            let (_, rest) = ran.text.split_once("To unstage them: doas ").ok_or(ran.text.clone())?;
+            let (command, _) = rest.split_once(" To record them: ").ok_or(rest.to_string())?;
+            run(&command.split(' ').collect::<Vec<_>>()).good()?;
+            run(&["ao", "--yes", one]).good()?;
+            same("motd", &fs::read_to_string("/etc/motd").unwrap_or_default(), &"by hand\n".to_string())?;
+            recorded(start, &[("add: t-one", &[one])]).and_then(|()| status(" M motd"))
+        })),
         ("a name taken out of the world file by hand (F58): ao add, rm and try refuse and change nothing, until the edit is recorded or taken back", Box::new(move || {
             run(&["ao", "--yes", one, two]).good()?;
             let from = head()?;

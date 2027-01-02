@@ -1726,11 +1726,11 @@ fn look() -> Result<Before, String> {
             let secret = crate::diff::staged_secrets(&status_entries().unwrap_or_default());
             if !secret.is_empty() {
                 return Err(format!(
-                    "ao: {ETC} has staged changes that are not committed, and what is secret among them must not be ({}): unstage it (git -C {ETC} restore --staged); nothing was changed",
+                    "ao: {ETC} has staged changes that are not committed, and what is secret among them must not be ({}): unstage it: doas git -C {ETC} restore --staged . ; nothing was changed",
                     path_list(&secret)
                 ));
             }
-            return Err(format!("ao: {ETC} has staged changes that are not committed (git -C {ETC} status); commit or unstage them first; nothing was changed"));
+            return Err(format!("ao: {ETC} has staged changes that are not committed. To see them: doas git -C {ETC} status. To unstage them: doas git -C {ETC} restore --staged . To record them: doas git -C {ETC} commit. Nothing was changed"));
         }
         _ => return Err(format!("ao: {ETC} is not a usable git repository (git -C {ETC} status); nothing was changed")),
     }
@@ -3179,14 +3179,14 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
         }
         if !commit_pending {
             return Err(format!(
-                "rang apply: {ETC} has uncommitted changes ({}): as root, commit them (git -C {ETC} add, then git -C {ETC} commit) or take them back (git -C {ETC} restore; a file that is new is removed), or use --commit when {WORLD_REL} and its lock file are the only ones; {UNCHANGED}",
+                "rang apply: {ETC} has uncommitted changes ({}): commit them (doas git -C {ETC} add, then doas git -C {ETC} commit) or take them back (doas git -C {ETC} restore; a file that is new is removed), or use --commit when {WORLD_REL} and its lock file are the only ones; {UNCHANGED}",
                 path_list(&pending)
             ));
         }
         let others: Vec<Vec<u8>> = pending.iter().filter(|p| p.as_slice() != WORLD_REL.as_bytes() && p.as_slice() != LOCK_REL.as_bytes()).cloned().collect();
         if !others.is_empty() {
             return Err(format!(
-                "rang apply --commit: {ETC} has uncommitted changes besides {WORLD_REL} ({}): --commit records the world file and its lock file only; as root, commit the others first (git -C {ETC} add, then git -C {ETC} commit) or take them back (git -C {ETC} restore; a file that is new is removed); {UNCHANGED}",
+                "rang apply --commit: {ETC} has uncommitted changes besides {WORLD_REL} ({}): --commit records the world file and its lock file only; commit the others first (doas git -C {ETC} add, then doas git -C {ETC} commit) or take them back (doas git -C {ETC} restore; a file that is new is removed); {UNCHANGED}",
                 path_list(&others)
             ));
         }

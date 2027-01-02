@@ -900,7 +900,7 @@ else
 fi
 
 # --- staged by somebody where a script of the transaction may write (review, round 2, finding 1) ---
-if all "$out" "STAGEDBEFORE-RC=1" "STAGEDBEFORE-LOG: rang apply: /etc has staged changes that are not committed (git -C /etc status); commit or unstage them first; nothing was changed" \
+if all "$out" "STAGEDBEFORE-RC=1" "STAGEDBEFORE-LOG: rang apply: /etc has staged changes that are not committed. To see them: doas git -C /etc status. To unstage them: doas git -C /etc restore --staged . To record them: doas git -C /etc commit. Nothing was changed" \
 	"STAGEDBEFORE-UNCHANGED: yes" "STAGEDBEFORE-APK-CALLS: 0" "STAGEDBEFORE-STAGED: [shells zsh/apply-test.sh ]" "STAGEDBEFORE-SHELLS-STAGED: as it was staged" "STAGEDBEFORE-CLEANED=0" &&
 	[ "$(printf '%s\n' "$out" | grep -c '^STAGEDBEFORE-LOG: ')" -eq 1 ]; then
 	ok "an edit of shells and a new file in /etc/zsh staged before rang apply --commit (zsh added to world): refused in one line, exit 1, nothing changed, both still staged with the same content"
@@ -936,7 +936,7 @@ else
 	bad "shells edited by hand and a file made by hand in /etc/zsh, not staged, while apk installs zsh and its script edits shells: exit 0, the commit (apply: +zsh) holds neither; both are as they were made, named in one line and under uncommitted in --json"
 fi
 if all "$out" "BYHANDNEXT-RC=1" "BYHANDNEXT-UNCHANGED: yes" "BYHANDNEXT-APK-CALLS: 0" \
-	"BYHANDNEXT-LOG: rang apply: /etc has uncommitted changes (shells, zsh/theirs.sh): as root, commit them (git -C /etc add, then git -C /etc commit) or take them back (git -C /etc restore; a file that is new is removed), or use --commit when apk/world and its lock file are the only ones; nothing was changed" \
+	"BYHANDNEXT-LOG: rang apply: /etc has uncommitted changes (shells, zsh/theirs.sh): commit them (doas git -C /etc add, then doas git -C /etc commit) or take them back (doas git -C /etc restore; a file that is new is removed), or use --commit when apk/world and its lock file are the only ones; nothing was changed" \
 	"BYHAND-CLEANED=0" "BYHANDCLEAN-COMMITS: 14" "BYHANDCLEAN-STATUS-LINES: 0" &&
 	[ "$(printf '%s\n' "$out" | grep -c '^BYHANDNEXT-LOG: ')" -eq 1 ]; then
 	ok "the next rang apply refuses in one line, exit 1, nothing changed: it names the two paths left uncommitted and says how root settles them (commit, or take back)"
@@ -982,7 +982,7 @@ if all "$out" "GITFAIL-SETUP=ok" "STAGEDLATE-RC=0" "STAGEDLATE-FLAGS: 0 left" "S
 	"STAGEDLATE-COMMIT-FILES: [apk/world apk/world.lock shells ]" "STAGEDLATE-IN-COMMIT: the one of the commit before, and /bin/ksh" \
 	"STAGEDLATE-IN-INDEX: the object of the version that was staged" "STAGEDLATE-ON-DISK: the version written after staging" \
 	"STAGEDLATE-STAGED: [shells ]" "STAGEDLATE-STATUS-LINES: 1" "STAGEDLATE-STATUS: MM shells" "STAGEDLATE-LOG: $staged_line" "STAGEDLATE-LEFT-BEHIND: []" \
-	"STAGEDNEXT-RC=1" "STAGEDNEXT-ERR: rang apply: /etc has staged changes that are not committed (git -C /etc status); commit or unstage them first; nothing was changed" \
+	"STAGEDNEXT-RC=1" "STAGEDNEXT-ERR: rang apply: /etc has staged changes that are not committed. To see them: doas git -C /etc status. To unstage them: doas git -C /etc restore --staged . To record them: doas git -C /etc commit. Nothing was changed" \
 	"STAGEDNEXT-UNCHANGED: yes" "STAGEDNEXT-APK-CALLS: 0" "STAGEDLATE-CLEANED=0" "STAGEDLATECLEAN-COMMITS: 19" "STAGEDLATECLEAN-STATUS-LINES: 0" && lock_ok STAGEDLATE &&
 	rline "$out" 'STAGEDLATE-JSON: \{"ok":true,"verb":"apply","installed":\[[^]]*"loksh"[^]]*\],"removed":\[\],"commit":"[0-9a-f]+","uncommitted":\["shells"\]\}' &&
 	! line "$out" "STAGEDLATE-LOG: $(left 'shells')"; then
