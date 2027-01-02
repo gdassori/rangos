@@ -14,6 +14,8 @@
 //!   tools leave (`accounts_change`, `accounts_backup`);
 //! - a symbolic link, in a directory of a package of the transaction that has a script,
 //!   that leads to a file of such a package (`link_to_owned`);
+//! - the scripts: a file that came or went, whole, and that a script of a package of the
+//!   transaction names with its full path (`named_by_script`);
 //! - a short table of files a package script is known to write (`SCRIPT_WRITES`).
 //!
 //! The files no commit may hold (X22 of plan/design/00-cross-area.md, `diff::secret_kind`)
@@ -35,12 +37,19 @@ pub const SHELLS: &str = "shells";
 /// packages of the three variants, of the installer and of the test suite into an empty
 /// root and listing what stood under `/etc` afterwards that no package lists, or differed
 /// from what its package ships (2026-12-25): the account files and their backups and
-/// `shells` (content rules), the links of the certificate store (link rule), this one, and
-/// `machine-id` (dbus), which no commit holds.
-pub const SCRIPT_WRITES: [(&str, &str); 1] = [
+/// `shells` (content rules), the links of the certificate store (link rule), the first one
+/// here, and `machine-id` (dbus), which no commit holds. The others: by `ao add` and `ao rm`
+/// of some ninety packages a person may ask for, one after the other (2027-01-02).
+pub const SCRIPT_WRITES: [(&str, &str); 4] = [
     // update-ca-certificates, which the trigger of ca-certificates runs, writes the bundle
     // again; the file is in the file list of ca-certificates-bundle.
     ("ssl/certs/ca-certificates.crt", "ca-certificates"),
+    // pg_versions, which the trigger and the removal script of postgresql-common run, makes
+    // and removes this link to the directory of the version in use (2027-01-02).
+    ("postgresql", "postgresql-common"),
+    // The same certificates for Java: update-ca-certificates runs what java-cacerts adds to it.
+    ("ssl/certs/java/cacerts", "java-cacerts"),
+    ("ssl/certs/java/cacerts", "ca-certificates"),
 ];
 
 /// What apk's database and the package scripts say about one transaction: the packages it
@@ -57,6 +66,8 @@ pub struct Evidence {
     pub dirs: BTreeSet<String>,
     /// The words of their scripts (`words`).
     pub words: BTreeSet<String>,
+    /// The paths below `/etc` their scripts name (`script_paths`), as the repository does.
+    pub named: BTreeSet<String>,
 }
 
 /// The content of files of `/etc`, by the name the repository gives them. A file that is
@@ -110,6 +121,24 @@ pub fn words(script: &str) -> impl Iterator<Item = &str> {
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
         .map(|word| word.trim_matches(|c| matches!(c, '-' | '.')))
         .filter(|word| !word.is_empty())
+}
+
+/// The paths below `/etc` that a script names with all their letters, as the repository names
+/// them: `install -m644 a /etc/nginx/http.d/default.conf` gives `nginx/http.d/default.conf`.
+/// One that the script puts together (`/etc/$name.conf`) or that is a pattern is none.
+pub fn script_paths(script: &str) -> impl Iterator<Item = &str> {
+    script
+        .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '=' | ';' | '(' | ')' | '<' | '>' | '|' | '&'))
+        .filter_map(|word| word.strip_prefix("/etc/"))
+        .map(|path| path.trim_end_matches(['/', '.', ',', ':']))
+        .filter(|path| !path.is_empty() && path.chars().all(|c| c.is_ascii_alphanumeric() || "/_-.+@".contains(c)) && path.split('/').all(|part| !matches!(part, "" | "." | "..")))
+}
+
+/// True if a script of the transaction accounts for `path`, a file that came or went, whole,
+/// while it ran: it names that file. Not for a file that was there before and is there still,
+/// of which a name does not tell who changed it, nor for the files whose content does.
+pub fn named_by_script(path: &str, ev: &Evidence) -> bool {
+    path != SHELLS && Accounts::of(path).is_none() && ev.named.contains(path)
 }
 
 /// The lines that turn `before` into `after`: the ones taken out and the ones put in. A
@@ -279,8 +308,8 @@ pub fn established(path: &str, ev: &Evidence, before: &Texts, now: &Texts, link:
     if ev.files.contains(&format!("etc/{}", path.strip_suffix(".apk-new").unwrap_or(path))) {
         return true;
     }
-    if let Some((_, writer)) = SCRIPT_WRITES.iter().find(|(written, _)| *written == path) {
-        return ev.packages.contains(*writer);
+    if SCRIPT_WRITES.iter().any(|(written, writer)| *written == path && ev.packages.contains(*writer)) {
+        return true;
     }
     path.rsplit_once('/').is_some_and(|(dir, _)| ev.dirs.contains(dir)) && link_to_owned(path, &ev.files, link)
 }
@@ -292,6 +321,7 @@ pub fn established(path: &str, ev: &Evidence, before: &Texts, now: &Texts, link:
 pub fn may_write(path: &str, ev: &Evidence) -> bool {
     let scripts = !ev.words.is_empty();
     ev.files.contains(&format!("etc/{}", path.strip_suffix(".apk-new").unwrap_or(path)))
+        || ev.named.contains(path)
         || (scripts && (path == SHELLS || Accounts::of(path).is_some()))
         || SCRIPT_WRITES.iter().any(|(written, writer)| *written == path && ev.packages.contains(*writer))
         || path.rsplit_once('/').is_some_and(|(dir, _)| ev.dirs.contains(dir))
@@ -369,6 +399,19 @@ mod tests {
             assert!(!have.contains(not), "{not}");
         }
         assert_eq!(words("a-b_c.d, -x. (y) 'z'").collect::<Vec<_>>(), ["a-b_c.d", "x", "y", "z"]);
+    }
+
+    #[test]
+    fn a_script_accounts_for_a_file_that_it_names() {
+        // nginx's, in short.
+        let script = "if ! [ -e /etc/nginx/http.d/default.conf ]; then\n\tinstall -m644 /usr/share/nginx/x.conf /etc/nginx/http.d/default.conf\nfi\n# see /etc/nginx/conf.d/*.conf and '/etc/a+b'.\nrm -f \"/etc/$name.conf\" x=/etc/c.d/ /etc/../usr/a /etc/ /usr/etc/b /etc/passwd\n";
+        let named: BTreeSet<String> = script_paths(script).map(str::to_string).collect();
+        assert_eq!(named, set(&["nginx/http.d/default.conf", "a+b", "c.d", "passwd"]));
+        let ev = Evidence { named, ..Evidence::default() };
+        assert!(named_by_script("nginx/http.d/default.conf", &ev) && may_write("nginx/http.d/default.conf", &ev));
+        assert!(!named_by_script("nginx/http.d/mine.conf", &ev) && !named_by_script("c.d/x", &ev));
+        // Its lines tell, not its name.
+        assert!(!named_by_script("passwd", &ev));
     }
 
     #[test]
@@ -503,6 +546,7 @@ mod tests {
             files: set(&["bin/bash", "etc/bash/bashrc", "etc/profile.d/00-bashrc.sh", "etc/ca-certificates.conf", "usr/share/ca-certificates/mozilla/X.crt"]),
             dirs: set(&["bash", "profile.d", "ssl", "ssl/certs"]),
             words: script_words(&[GREETD, DBUS, "add-shell '/bin/bash'\n"]),
+            named: BTreeSet::new(),
         }
     }
 
