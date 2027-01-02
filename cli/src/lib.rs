@@ -18,7 +18,8 @@
 //! `usb`).
 //! Three are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6),
-//! `installwifi` what the installer does with Wi-Fi networks (T03.1).
+//! `installwifi` what the installer does with Wi-Fi networks (T03.1), `diskswait` what `os-data`
+//! waits with for the disks of the live medium (F120).
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
@@ -33,6 +34,7 @@ mod cnf;
 pub mod desk;
 mod deskd;
 pub mod diff;
+pub mod diskswait;
 pub mod diskwatch;
 pub mod etcown;
 pub mod json;
