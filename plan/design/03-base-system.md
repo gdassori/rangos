@@ -86,7 +86,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   dmesg, udev, udev-trigger (eudev, D03.2: NetworkManager needs it; no mdev, no hwdrivers); `boot`
   modules, sysctl, hostname, bootmisc, seedrng, hwclock; `default` syslog, klogd, dbus, elogind,
   iwd, networkmanager, chronyd. `networking` is not enabled. The configuration is
-  `overlay-hw/etc/{NetworkManager,conf.d,network}`: build.sh puts it in every variant's image
+  `overlay-hw/etc/{NetworkManager,iwd,conf.d,network}`: build.sh puts it in every variant's image
   under `/usr/share/os/installed`, the installer copies it from there. The one difference D03.8
   asks for is in the file itself: `conf.d/syslog` gives a ring in memory when the root is in
   memory, and `/var/log/messages` (2 MiB, 8 older files) when it is on a disk.
@@ -320,15 +320,27 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   Rejected: `wifi.iwd.autoconnect=no`, where NM joins by itself: when the first attempt
   after a lost link meets an access point that is not back yet, NM takes iwd's failure for a wrong
   passphrase and does not try again until somebody asks.
-- **After a lost link** iwd joins again, about 15 s after the network is back (`test/wifi.sh`), if the last scan
-  was over about 30 s old when the link was lost. Open (F116): if it was not, the network just joined
-  included, the kernel still lists the access point, iwd tries it at once and fails, and NM (1.58.1) mixes
-  this short attempt up with the end of the old connection. It calls it a wrong passphrase, or asks iwd to
-  disconnect at the next one. Then nothing joins until the user does (`nmcli connection up <network>` works).
-  Measured 2026-12-27: of 11 rounds in which iwd made that short attempt, 10 did not join again; in five of
-  the 11 the access point was frozen as well. All 5 rounds with the last scan over 35 s old did. That
-  is in emulation only, so far, where NM is slow; `test/wifi.sh` prints one round as a line `F116  - `.
-  No setting of iwd or NM was found that closes it.
+- **After a lost link (F116, measured 2027-01-02, iwd 3.12, NM 1.58.1)** iwd joins again 13 to 20 s after the network is
+  back (KVM, out of range for 5 to 25 s). If the last scan was under about 30 s old, the network just joined included, the
+  kernel still lists the access point, and iwd tries it at once and fails (`connect-timeout`). Then it
+  puts it on its blacklist, and passes it over at every scan (`autoconnect: No suitable BSSes found`). With iwd's
+  own settings that is 60 s, and with the scans at growing distances the network was joined after 86 or 87 s, in
+  12 of 12 such rounds. A second failure meanwhile makes it 30 times as long, half an hour. That happens when NM is some seconds
+  behind: it takes the short attempt, already over, for a new connection, asks iwd to connect once more, and calls the failure a
+  wrong passphrase. In 3 of 3 rounds with NM held up for 3 s nothing had joined after 200 s.
+  So `/etc/iwd/main.conf` (`overlay-hw`, on the medium and the disk) has `[Blacklist] InitialTimeout=10` and `Multiplier=1`:
+  over before iwd's second scan, and no longer after a second failure. NM held up: 15 to 19 s in 9 of 9 rounds. With
+  `InitialTimeout=10` alone NM held up still meant nothing after 200 s (3 of 3), 30 times ten seconds. `test/wifi.sh`
+  checks the three cases, each within 60 s.
+  - What it changes besides: an access point that fails is left alone for 10 s instead of 60. Of several with one name iwd
+    still takes another first. A wrong passphrase is no matter of the blacklist: one that no longer fits the access point is
+    tried every 8 s with and without it, and one that was refused as it was typed is not tried again.
+  - Left, a defect of NM that no setting was found for: it hears of the short attempt and of its end within some
+    milliseconds, before its own activation has begun, drops the activation half way and keeps it in its list. When
+    iwd joins later, NM says `Connection '<network>' is already active` and asks iwd to disconnect, after
+    which iwd joins nothing by itself. `nmcli connection up <network>` works, sometimes at the second try. Under KVM it was
+    seen only with NM stopped for most of the time (4 of 4 rounds, with and without the setting), and in none of 6 with six
+    busy loops for each processor. In emulation, where NM needs 20 ms for that step: 1 of 4 rounds before, 2 of 8 with the setting.
 - **After a refused passphrase** NM keeps a profile with it, and nmcli writes the next one typed
   behind it at its prompt (`installer-wifi join` empties that line first). The installer (`installer-wifi join`) deletes the profile of its own attempt. It knows it by a random
   name it gives it (`nmcli ... connect <network> name "<network> <random>"`); when it has joined, the
