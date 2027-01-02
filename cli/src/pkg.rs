@@ -84,6 +84,7 @@ use std::time::{Duration, Instant};
 mod boot;
 mod branch;
 mod cache;
+mod loader;
 pub mod rollback;
 mod settle;
 
@@ -942,7 +943,8 @@ fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
 /// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
 /// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv generations` and
 /// `ao-priv rollback` (module `rollback`), `ao-priv update [--json] <digest>` (module
-/// `update`), `ao-priv gc`, the `ao-priv etc-commit -- <message>` of `rang priv`,
+/// `update`), `ao-priv gc`, `ao-priv boot-loader` (module `loader`; for the hook of apk), the
+/// `ao-priv etc-commit -- <message>` of `rang priv`,
 /// `ao-priv etc-bundle` of `rang remote` (module `remote`; reads only), and the internal
 /// `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file for the
 /// system as it is, for the installer's first commit; reads only). Root only.
@@ -953,9 +955,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("apply" | "diff" | "gc" | "generations" | "rollback" | "watch" | "world-lock" | "etc-commit" | "etc-bundle" | "update") => None,
+        Some("apply" | "boot-loader" | "diff" | "gc" | "generations" | "rollback" | "watch" | "world-lock" | "etc-commit" | "etc-bundle" | "update") => None,
         _ => {
-            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv generations [--all] [--json] | ao-priv rollback [--json] <generation> | ao-priv update [--json] <digest> | ao-priv gc");
+            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv generations [--all] [--json] | ao-priv rollback [--json] <generation> | ao-priv update [--json] <digest> | ao-priv gc | ao-priv boot-loader");
             return 2;
         }
     };
@@ -998,6 +1000,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         } else if args[0] == "world-lock" {
             io.fail("usage: ao-priv world-lock");
             2
+        } else if args[0] == "boot-loader" && args.len() == 1 {
+            // The hook of apk calls this, in the middle of whoever holds the lock of the packages.
+            boot_status(loader::renew("boot-loader", &mut io))
         } else if args[0] == "gc" && args.len() == 1 {
             gc(None, &mut io)
         } else if args[0] == "watch" && args.len() == 3 {
@@ -1074,7 +1079,7 @@ fn run_request(req: &Request, io: &mut Io) -> u8 {
         Verb::Try => do_try(&req.names, io),
         Verb::Rm => do_rm(&req.names, io),
     };
-    let not_booted = boot::look("ao", &image, false, io);
+    let not_booted = boot::look("ao", &image, false, io) | (result.is_ok() && loader::renew("ao", io));
     match result {
         Ok(commit) => {
             if has_repo() {
@@ -2589,7 +2594,7 @@ fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
         io.say("rang apply: the boot image could not be made before: making it now");
     }
     let failed = again && !boot::make(io);
-    let not_booted = boot::look("rang apply", &image, failed, io);
+    let not_booted = boot::look("rang apply", &image, failed, io) | (result.is_ok() && loader::renew("rang apply", io));
     match result {
         Ok(done) => {
             cache::keep("rang apply", &was, io);

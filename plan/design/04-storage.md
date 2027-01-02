@@ -273,6 +273,9 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
     partition, only while nothing holds it, through a mapping named after its process, and closes that mapping and no other on
     every way out, signals included. `cryptsetup` asks for the passphrase itself, so it is never in this program, on an argv or
     in a log.
+  - **`rang repair --guide`** (F103) shows `docs/recovery.md`. The page is compiled into the program, since it is needed where nothing
+    else is to be had: on the live medium, without a network, on a damaged system. Any account can read it. On a terminal it opens
+    in `less`. What stands in the page for the tests is left out.
   - **Which disk that is** is told by numbers, not by names: the `major:minor` of the opened node, looked up in `/sys/dev/block`. A
     node with the name of one disk and the number of another is refused, and the message names the disk it leads to. Following it
     was rejected: the person has said two different things, and this command does not choose. The node of the partition is

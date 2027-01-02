@@ -1,7 +1,8 @@
 #!/bin/sh
 # T08.3 end-to-end: the desktop image boots to sway (D08.3), on a machine without a screen of its
 # own and with a virtio-gpu card. Needs the desktop image (./build.sh all of that variant; built
-# here if it is missing). test/desktop.py drives the machine; this looks at its pictures.
+# here if it is missing). test/desktop.py drives the machine; test/desktop_check.rs judges what it
+# observed there, and this looks at its pictures.
 #   out/test/desktop-empty.png  sway as it comes up
 #   out/test/desktop.png        with a terminal
 set -u
@@ -35,6 +36,12 @@ else
 	bad "test/desktop.py ran to its end with every check passing (exit status $rc)"
 fi
 
+if rustc --edition 2021 --test test/desktop_check.rs -o out/test/desktop_check_tests && ./out/test/desktop_check_tests \
+	&& rustc --edition 2021 test/desktop_check.rs -o out/test/desktop_check; then
+	./out/test/desktop_check out/test/desktop.log || fail=1
+else
+	bad "test/desktop_check.rs compiles and its unit tests pass"
+fi
 if said=$(python3 test/check-png.py out/test/desktop-empty.png 1280 800 2>&1); then
 	ok "sway comes up with its wallpaper: $said"
 else

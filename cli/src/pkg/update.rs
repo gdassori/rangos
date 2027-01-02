@@ -20,8 +20,6 @@ use std::os::unix::fs::DirBuilderExt;
 
 /// No list could be made: an index was not fetched, or did not verify. Never "up to date".
 const EXIT_NO_VERDICT: u8 = 4;
-/// Done and recorded, but there is no boot image of the kernel that was installed.
-const EXIT_BOOT_IMAGE: u8 = 5;
 const KERNEL: &str = "/usr/share/kernel/lts/kernel.release";
 const IMAGE: &str = "/boot/efi/Alpine/linux-lts.efi";
 /// The most that apk may say, and the longest a look may take for one of its two steps.
@@ -36,7 +34,8 @@ Exit status of check: 0 up to date; 1 there is something to do: packages to chan
 an update that was cut off and is to be finished (rang update apply); 2 usage error;
 4 not known: an index could not be fetched, or its signature is not good.
 Exit status of apply: 0 done, or nothing to do; 1 failed or not confirmed; 2 usage error,
-or nobody to ask; 3 denied; 4 as above, nothing was changed; 5 done, without a new boot image.
+or nobody to ask; 3 denied; 4 as above, nothing was changed; 5 done, without a new boot image
+or boot loader.
 ";
 
 pub const MAN: &str = "\
@@ -86,12 +85,14 @@ the update had changed nothing they go on, without a network too, and it no long
 If the note is damaged, the changes in /etc that cannot be accounted for are named and not
 committed, and the exit status is 1; it is 1 as well if the end cannot be written down. When a new boot image was
 made, for a new kernel mostly, \\fBapply\\fR and \\fBstatus\\fR say that a restart is needed; if the
-new image could not be made, the exit status is 5.
+new image could not be made, or the boot loader not be renewed after a change of its package,
+the exit status is 5.
 .PP
 Exit status of \\fBcheck\\fR: 0 up to date; 1 there is something to do, which an
 update that was cut off is too; 2 usage error; 4 not known.
 Of \\fBapply\\fR: 0 done, or nothing to do; 1 failed or not confirmed; 2 usage error, or nobody to
-ask; 3 denied; 4 not known, nothing was changed; 5 done and recorded, without a new boot image. Of
+ask; 3 denied; 4 not known, nothing was changed; 5 done and recorded, without a new boot image or
+boot loader. Of
 \\fBstatus\\fR: 0; 1 whether an update was cut off is not known; 2 usage error.
 ";
 
@@ -798,7 +799,7 @@ pub(super) fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     }
     // What the one that was cut off did about the image is not known.
     let none_of_it = !image_new && (kernel_new || resumed && other_kernel().is_some());
-    let no_image = none_of_it || boot::look("rang update apply", &boot, resumed && boot::owed().is_some(), io);
+    let no_image = loader::renew("rang update apply", io) | (none_of_it || boot::look("rang update apply", &boot, resumed && boot::owed().is_some(), io));
     if none_of_it {
         io.fail(&format!("rang update apply: no boot image was made of the new kernel {}: the machine may still start the one before. As root, /usr/libexec/os/boot-image makes it, or says why it cannot", read(KERNEL).trim()));
     }
@@ -830,7 +831,7 @@ pub(super) fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
             !no_image
         );
     }
-    Ok(if no_image { EXIT_BOOT_IMAGE } else { 0 })
+    Ok(if no_image { boot::EXIT_BOOT_IMAGE } else { 0 })
 }
 
 /// The packages in `from`, which apk has verified, go to those that are kept for `rang rollback`
