@@ -9,3 +9,4 @@ test/rollback-check/target/
 __pycache__/
 
 /perf/history.tsv
+/site/pages/target/
