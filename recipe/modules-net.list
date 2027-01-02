@@ -1,0 +1,52 @@
+# Kernel modules of the wired network cards of ordinary machines (T02.17, D02.4), on top of
+# recipe/modules.list and recipe/modules-hw.list. Same format: <glob>  # reason. They are in
+# the UKI, with the firmware they ask for (linux-firmware-rtl_nic and -tigon, recipe.conf),
+# so a cable works however the UKI was started. The wireless drivers are in
+# recipe/modules-wifi.list and not in the UKI.
+# Not here: cards of servers (mlx5, bnxt, ice, i40e, ixgbe, qede and the like, several MB
+# with firmware), cards older than UEFI, and thunderbolt (a dock whose USB or PCIe is
+# tunnelled needs it; its Ethernet does not work from this medium).
+
+# on the board or in a slot
+e1000e              # Intel, most laptops and desktops of 2006-2020
+igb                 # Intel, 1 Gb/s cards (I210, I211, I350)
+igc                 # Intel, 2.5 Gb/s (I225, I226)
+r8169               # Realtek, most other boards (RTL8111/8125/8126/8127)
+realtek             # the PHYs of r8169: without it r8169 refuses the card
+8139too             # Realtek RTL8139, old boards and VMs
+8139cp              # the same family, RTL8139C+
+tg3                 # Broadcom NetXtreme
+broadcom            # the PHYs of some tg3 cards
+alx                 # Atheros AR8161/8171, Killer E2200
+atl1c               # Atheros AR8131/8151
+atl1e               # Atheros AR8121
+sky2                # Marvell Yukon 2
+atlantic            # Aquantia/Marvell AQtion, 5 and 10 Gb/s on desktop boards
+dwmac_intel         # Intel's processors with an own Ethernet controller (Elkhart Lake and later)
+dwmac_motorcomm     # Motorcomm YT6801, laptops
+motorcomm           # its PHYs
+marvell             # PHYs next to dwmac_intel
+vmxnet3             # VMware VMs
+
+# USB adapters and docks
+r8152               # Realtek RTL8152/8153/8156, most adapters and docks
+r8153_ecm           # the same chips in CDC mode
+ax88179_178a        # ASIX AX88179/178A
+asix                # ASIX AX88772 and older
+ax88796b            # PHYs of ASIX adapters
+cdc_ether           # adapters that follow the USB class (and phones)
+cdc_ncm             # the same, USB 3 generation
+cdc_eem             # the same, simple devices
+cdc_subset          # devices without a class of their own
+rndis_host          # phones that share their connection
+smsc75xx            # Microchip/SMSC LAN75xx
+smsc95xx            # Microchip/SMSC LAN95xx
+smsc                # PHYs of the two above
+lan78xx             # Microchip LAN78xx
+microchip           # PHYs of lan78xx
+dm9601              # Davicom
+mcs7830             # MosChip
+sr9700              # CoreChip
+ch9200              # QinHeng
+pegasus             # ADMtek
+rtl8150             # Realtek RTL8150

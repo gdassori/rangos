@@ -1,0 +1,2 @@
+# The network pack of the live medium (T02.17): look for it on every ISO 9660 file system.
+ACTION=="add|change", SUBSYSTEM=="block", ENV{ID_FS_TYPE}=="iso9660", RUN+="/usr/libexec/os/net-pack %k"
