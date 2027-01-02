@@ -93,7 +93,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
 - Wi-Fi joined on the medium (T11.21): the installer copies NetworkManager's profile
   (`/etc/NetworkManager/system-connections`, 0600) after the install commit, and only a file that
   the `/etc` repository ignores (X22), asked of git for each one. What is at the destination
-  already, or a link on the way, is left as it is and counted as not carried over. iwd's file in
+  already, or a link on the way, is left as it is and counted as not carried over, unless it is the
+  same file, root's and 0600: then an earlier run carried it (F172). iwd's file in
   `/var/lib/iwd` goes with it, since T03.1 (D03.5). The program for it is `installer-wifi`, a name of
   `rang` on the medium (`cli/src/installwifi.rs`).
   Only with proof of a join: a time above 0 for the profile, from NetworkManager itself
@@ -102,7 +103,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   file. The file alone carries nothing: the name of iwd's file needs the SSID, which is asked of
   NetworkManager. If that does not answer at all, a joined network is counted as one that could not be
   carried over, instead of as never joined.
-  No time means no: a mistyped passphrase leaves a profile as well. Wired profiles stay behind. How many are carried over, not carried over or could not be is said, never a name; none
+  No time means no: a mistyped passphrase leaves a profile as well. Wired profiles stay behind. How many are carried over, not carried over or could not be is said, and
+  how many profiles could not be read, of whatever network; never a name; none
   of it stops the install, which is complete by then.
 - iwd exits at start when the kernel lacks a cipher it uses through AF_ALG, and bluetoothd without
   the Bluetooth core: `recipe/modules-services.list` and `recipe/modules-desktop.list` carry those
@@ -332,6 +334,22 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   same network, made meanwhile, was deleted. If the network has a profile already, nmcli would not use it
   with a name but make a second one: then it joins without a name and deletes nothing, and says that
   the user may have to (`nmcli connection delete <network>`), as in a shell.
+- **The name of a network (F172, measured 2027-01-02, NM 1.58.1, iwd 3.12).** It can be any 1 to 32 bytes.
+  iwd drops a network whose name is not UTF-8 from its scans: it is on the air (`iw` shows it), and
+  neither `nmcli`'s list nor the wizard's has it, and `nmcli` finds no such network by any spelling.
+  `nmcli` also takes a name that could be its own option `--ask` or `--show-secrets`, shortened or
+  with one dash (`-a`), for that, wherever it stands. `installer-wifi join` tries neither and the
+  wizard says that no network with such a name can be joined; `installer help network` says it of the
+  list. Every other name that begins with a dash works. The list is asked with `-e no`: with `-t` alone
+  `nmcli` writes `a\:b` for `a:b`, and a network with a colon or a backslash in its name could not be
+  joined from the wizard.
+- **How long joining takes (F172, measured the same day).** `installer-wifi join` sets no limit, because
+  nmcli has its own: with NM hung it ended after 35 s, with iwd hung 90 s after the start, or about as long
+  after the passphrase if iwd hung while it was typed. Ctrl-C ends it at any time. A limit of ours could
+  not tell a hung nmcli from a person who is typing, and would end the prompt under their hands.
+  Open: nmcli's own 90 s do count the typing (NM gives up at 120 s, so `--wait` would not help much). The
+  prompt stays, and at the next key nmcli ends with `Timeout 90 sec expired`; nothing is joined or left,
+  but the rest of what is typed goes to whatever reads the terminal next, which may show it.
 - **Two radios** (open, F122, iwd 3.12): iwd deletes the interface the kernel made for a new radio and makes
   `wlan<number of the radio>` itself. If another radio gets that name in between, or has it, iwd fails
   ("NEW_INTERFACE failed") and that radio has no interface until iwd is started again. Seen with two
