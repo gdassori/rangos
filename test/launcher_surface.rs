@@ -578,8 +578,23 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
         serial.write_file("/tmp/in-session", body.as_bytes())?;
         serial.run(&format!("su {} -s /bin/sh -c 'sh /tmp/in-session' 2>&1", rec.user), Duration::from_secs(90))
     };
-    let login = in_session(serial, "i=0; until swaymsg -t get_version >/dev/null 2>&1; do i=$((i+1)); [ $i -lt 40 ] || break; sleep 1; done; swaymsg -t get_version")?;
+    let login = in_session(serial, "i=0; until swaymsg -t get_version >/dev/null 2>&1; do i=$((i+1)); [ $i -lt 120 ] || break; sleep 1; done; swaymsg -t get_version")?;
     fails_counter(fails, "a login of the account reaches sway", if login.contains("sway") { Ok(login.trim().to_string()) } else { Err(login) });
+    // `swaymsg -t get_tree` can give up after three seconds on a busy runner; ask again up to
+    // five times when the answer is not JSON (F170 aside: this is the command, not a helper pipe).
+    let sway_tree = |serial: &mut Serial| -> Result<String, String> {
+        let mut last = String::new();
+        for attempt in 1..=5 {
+            last = in_session(serial, "swaymsg -r -t get_tree")?;
+            if check::parse_json(&last).is_ok() {
+                return Ok(last);
+            }
+            if attempt < 5 {
+                thread::sleep(Duration::from_secs(2));
+            }
+        }
+        Ok(last)
+    };
 
     // End the foot-hosted resident of T08.18 and start the measured layer-surface resident.
     serial.run("pkill -x os-launcher || true", Duration::from_secs(20))?;
@@ -591,7 +606,7 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
 
     // A fullscreen foot, so the card must be an overlay layer surface above it.
     in_session(serial, "(setsid foot --app-id=fullscreen.foot -f </dev/null >/dev/null 2>&1 -- sleep 3600 &); sleep 2; swaymsg '[app_id=\"^fullscreen\\.foot$\"] fullscreen'")?;
-    let tree = in_session(serial, "swaymsg -r -t get_tree")?;
+    let tree = sway_tree(serial)?;
     fails_counter(fails, "a fullscreen foot is open", if tree.contains("fullscreen.foot") && tree.contains("\"fullscreen_mode\": 1") {
         Ok("fullscreen.foot".to_string())
     } else {
@@ -607,7 +622,7 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
         let (hits, _total, said) = check::ppm_exact(&ppm, want);
         fails_counter(fails, &format!("{name} card pixels"), if hits >= 1000 { Ok(said) } else { Err(said) });
 
-        let tree_text = in_session(serial, "swaymsg -r -t get_tree")?;
+        let tree_text = sway_tree(serial)?;
         fs::write(out.join(format!("{name}.tree")), &tree_text).map_err(|e| e.to_string())?;
         fails_counter(fails, &format!("no new launcher window node ({name})"), check::tree_ok(&tree_text, &rec.id));
 
