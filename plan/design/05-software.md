@@ -134,7 +134,8 @@ design (9, 6); views (7).
 - Decided 2026-12-26 (T05.13), for T05.12 and T11.19: a generation can hold such a file all the same (an older installer, a commit by hand). Neither `rang rollback` nor `rang rebuild` takes such a generation without saying so, naming the paths, and a rollback never deletes or replaces a file of that list on the disk. `ao` and `rang apply` make no commit on top of one (`build_commit` in `cli/src/pkg.rs`).
 - What the commit of a package change holds, and what it leaves and reports (decided
   2026-12-25 by the orchestrator, from the review of pull request 28; T05.11, implemented
-  for `rang apply` in `cli/src/etcown.rs`). The commit holds `/etc/apk/world`,
+  for `rang apply` in `cli/src/etcown.rs`; `ao add`, `ao rm` and `ao try` follow the same
+  rule since F72, 2027-01-02). The commit holds `/etc/apk/world`,
   `/etc/apk/world.lock` and the paths of `/etc` that became dirty while apk ran and that
   something other than "it changed meanwhile" establishes as the change of the packages
   the transaction installed, removed or replaced:
@@ -152,9 +153,12 @@ design (9, 6); views (7).
   - a symbolic link, in a directory of such a package that has a script, that leads,
     through at most three more links, to a file of those packages (the certificate
     store); a link a removal script deleted is judged by its target in the last commit;
+  - a file that came or went, whole, and that a script of those packages names with its
+    full path (nginx makes `/etc/nginx/http.d/default.conf` that way; F72). A file that was
+    there before and still is, is not counted by its name alone;
   - a table in the code of files a package script is known to write, each counted only
-    when its package is in the transaction: the certificate bundle (ca-certificates) and
-    `/etc/machine-id` (dbus).
+    when its package is in the transaction: the certificate bundle (ca-certificates), the
+    one for Java (java-cacerts) and the link `/etc/postgresql` (postgresql-common).
 
   Everything else that changed is not established. It is not committed, it stays exactly
   as it is on disk and in the index, and one line names it (`left uncommitted, cannot
@@ -202,9 +206,12 @@ design (9, 6); views (7).
   Known limits: a file of a package of the transaction that somebody edits while apk
   writes it is committed with it (the file
   list establishes it, its content is not checked), and so is a hand-made account whose
-  name is a word of one of those scripts. `ao add`, `ao rm` and `ao try` still commit or
-  record every path that became dirty, as before T05.11; routing them through the same
-  rule is a follow-up.
+  name is a word of one of those scripts.
+- `ao add`, `ao rm` and `ao try` refuse while a name of the last commit is missing from the
+  world file on the disk and the request does not name it (F58): apk would remove that
+  package with the request, and the commit would still list it. `rang apply --commit`
+  records such an edit. A name that was added by hand is no reason to refuse: it is
+  installed, and stays out of the commit.
 - A request that is stopped half-way (F55, `cli/src/pkg/request.rs`). Before its first
   change, `ao add`, `ao rm` and `ao try` write a note, `request.begun` in the state
   directory of the system, synced: what they are to do, the last commit, what was dirty, the

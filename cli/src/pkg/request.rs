@@ -143,9 +143,9 @@ impl Begun {
         DesktopServices { root: self.services.root.clone(), links }.restore()
     }
 
-    /// The paths of `/etc` that are this request's, as they are read now, for a late one; what
-    /// changed besides is named. `serviced`: the links of the desktop's services it changed.
-    pub(super) fn paths(&self, mut serviced: BTreeSet<Vec<u8>>, io: &mut Io) -> Result<BTreeMap<Vec<u8>, Held>, String> {
+    /// What has changed in `/etc` since it began, sorted (`transaction_paths`), and what is this
+    /// request's, as it is read now. `serviced`: the links of the desktop's services it changed.
+    pub(super) fn paths(&self, mut serviced: BTreeSet<Vec<u8>>) -> Result<(etcown::Sorted, BTreeMap<Vec<u8>, Held>), String> {
         serviced.extend(self.vendors.keys.iter().map(|k| etc_rel(k).into_bytes()));
         if let Some(was) = &self.vendors.repositories {
             if self.repositories_are_ours(was)? {
@@ -153,9 +153,7 @@ impl Begun {
             }
         }
         let taken = Taken { texts: head_texts()?, scripts: self.scripts.clone(), db: self.db.clone(), pkgs: pkgs_of(&self.db)? };
-        let (sorted, held) = transaction_paths(&self.b, &taken, &serviced)?;
-        say_left("ao", &sorted, io);
-        Ok(held)
+        transaction_paths(&self.b, &taken, &serviced)
     }
 
     fn encode(&self) -> Vec<u8> {
@@ -296,7 +294,9 @@ pub(super) fn finish(who: &str, io: &mut Io) -> Result<(), String> {
         Err(msg) => {
             io.fail(&msg);
             // Of an install that was stopped in the middle there can be files no package owns now.
-            let _ = r.paths(BTreeSet::new(), io);
+            if let Ok((sorted, _)) = r.paths(BTreeSet::new()) {
+                say_left("ao", &sorted, io);
+            }
         }
     }
     r.over(io);
