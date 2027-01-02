@@ -139,6 +139,25 @@ fn idle_draw(was_animating: bool, pending_now: bool, dirty: bool) -> bool {
     was_animating || pending_now || dirty
 }
 
+/// Bookkeeping at the top of the resident loop (F173): `settling` remembers that a previous
+/// iteration had an animation pending. If it has settled since (the 16 ms timer expired before
+/// the loop looked again), the settled frame must be painted once before blocking on fds;
+/// otherwise the last intermediate opacity/rise/input region stays on screen (seen in CI as
+/// light card #fafafa). Returns whether to paint the settled frame now.
+fn settled_due(visible: bool, pending_now: bool, settling: &mut bool) -> bool {
+    if !visible {
+        *settling = false;
+        return false;
+    }
+    if pending_now {
+        *settling = true;
+        return false;
+    }
+    let due = *settling;
+    *settling = false;
+    due
+}
+
 /// The surface skin's process: the Wayland surface, the core's state, the palette, the fonts.
 struct Shell {
     surface: Option<wayland::Surface>,
@@ -498,6 +517,7 @@ pub fn resident_run(show: bool, err: &mut dyn Write) -> u8 {
             return 1;
         }
     };
+    let mut settling = false;
     loop {
         let (visible, animating, repeat_due) = match shell.as_ref() {
             Some(s) => {
@@ -508,6 +528,11 @@ pub fn resident_run(show: bool, err: &mut dyn Write) -> u8 {
             }
             None => (false, false, None),
         };
+        if settled_due(visible, animating, &mut settling) {
+            if let Some(s) = shell.as_mut() {
+                s.draw(false, err);
+            }
+        }
         let wait = wait_timeout(visible, animating, repeat_due, Instant::now());
         let mut fds = vec![reading(place.listener.as_raw_fd()), reading(desktop.as_raw_fd())];
         if let Some(fd) = shell.as_ref().and_then(|s| s.surface.as_ref()).map(|w| w.poll_fd()) {
@@ -554,6 +579,7 @@ pub fn resident_run(show: bool, err: &mut dyn Write) -> u8 {
             let pending_now = s.next_frame().is_some();
             if s.surface.is_some() && idle_draw(animating, pending_now, s.dirty) {
                 s.draw(false, err);
+                settling = pending_now;
             }
         } else {
             s.dirty = false;
@@ -776,19 +802,31 @@ mod tests {
 
     #[test]
     fn the_final_animation_frame_and_refresh_are_painted_before_idle() {
-        // Timer armed while pending; by the time it fires motion_at reports settled
-        // (next_frame None): idle_draw must still paint the settled frame once.
+        // Timer armed while pending; by the time the loop looks again motion_at reports settled
+        // (next_frame None). The settling flag must remember the pending frame and paint the
+        // settled one once, instead of blocking with the last intermediate frame on screen.
         let shown = Instant::now() - Duration::from_millis(200);
         let (_, was_animating) = motion_at(shown, 0.0, 1, 120, shown + Duration::from_millis(50));
         let (_, pending_now) = motion_at(shown, 0.0, 1, 120, Instant::now());
         assert!(was_animating && !pending_now);
-        assert!(idle_draw(was_animating, pending_now, false), "final settled frame missed");
-        // A visible state refresh sets dirty and is painted without waiting for an event.
+        let mut settling = false;
+        // Loop while the animation is still pending: arm the timer, no final paint yet.
+        assert!(!settled_due(true, true, &mut settling));
+        assert!(settling);
+        // Loop after the deadline: pending_now is false, settling remembers -> paint final once.
+        assert!(settled_due(true, false, &mut settling), "final settled frame missed");
+        assert!(!settling);
+        // Next loop truly idle: no draw, block forever.
+        assert!(!settled_due(true, false, &mut settling));
+        // Hidden clears any settling state.
+        assert!(!settled_due(true, true, &mut settling));
+        assert!(!settled_due(false, false, &mut settling));
+        assert!(!settling);
+        // idle_draw for eventless timer wake / dirty refresh / truly idle / still pending.
+        assert!(idle_draw(true, false, false));
+        assert!(idle_draw(false, true, false));
         assert!(idle_draw(false, false, true), "refreshed visible state not painted");
-        // Truly idle: no draw at all.
         assert!(!idle_draw(false, false, false));
-        // Still pending: continue painting animation frames.
-        assert!(idle_draw(true, true, false));
     }
 
     #[test]
