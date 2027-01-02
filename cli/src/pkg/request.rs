@@ -96,15 +96,21 @@ impl Begun {
         head != self.head && self.verb != Verb::Try && self.names.iter().all(|n| listed.contains(&n.as_str()) == (self.verb == Verb::Add))
     }
 
+    /// Whether the repositories file is as it was, or as this request makes it: not when
+    /// somebody has changed it since.
+    fn repositories_are_ours(&self, was: &Kept) -> Result<bool, String> {
+        let of = |k: &Kept| match k {
+            Kept::File { bytes, .. } => bytes.clone(),
+            Kept::Absent => Vec::new(),
+        };
+        let (was, now) = (of(was), of(&keep(Path::new(vendor::REPOSITORIES))?));
+        Ok(now == was || now == with_vendors(&was, &vendor::of_packages(&self.names)))
+    }
+
     /// Takes the vendors' files out again. What somebody has changed since is not touched.
     pub(super) fn undo_vendors(&self) -> Result<(), String> {
         if let (true, Some(was)) = (self.late, &self.vendors.repositories) {
-            let of = |k: &Kept| match k {
-                Kept::File { bytes, .. } => bytes.clone(),
-                Kept::Absent => Vec::new(),
-            };
-            let (was, now) = (of(was), of(&keep(Path::new(vendor::REPOSITORIES))?));
-            if now != was && now != with_vendors(&was, &vendor::of_packages(&self.names)) {
+            if !self.repositories_are_ours(was)? {
                 return Err(format!("{} was changed since, and stays as it is", vendor::REPOSITORIES));
             }
         }
@@ -140,8 +146,11 @@ impl Begun {
     /// The paths of `/etc` that are this request's, as they are read now, for a late one; what
     /// changed besides is named. `serviced`: the links of the desktop's services it changed.
     pub(super) fn paths(&self, mut serviced: BTreeSet<Vec<u8>>, io: &mut Io) -> Result<BTreeMap<Vec<u8>, Held>, String> {
-        if self.vendors.repositories.is_some() {
-            serviced.extend(self.vendors.keys.iter().map(|k| k.as_path()).chain([Path::new(vendor::REPOSITORIES)]).map(|p| etc_rel(p).into_bytes()));
+        serviced.extend(self.vendors.keys.iter().map(|k| etc_rel(k).into_bytes()));
+        if let Some(was) = &self.vendors.repositories {
+            if self.repositories_are_ours(was)? {
+                serviced.insert(etc_rel(Path::new(vendor::REPOSITORIES)).into_bytes());
+            }
         }
         let taken = Taken { texts: head_texts()?, scripts: self.scripts.clone(), db: self.db.clone(), pkgs: pkgs_of(&self.db)? };
         let (sorted, held) = transaction_paths(&self.b, &taken, &serviced)?;
@@ -270,8 +279,9 @@ pub(super) fn finish(who: &str, io: &mut Io) -> Result<(), String> {
         let _ = std::fs::remove_file(etc_file(path));
     }
     if last != r.head {
-        // Somebody has made a commit since.
+        // Somebody has made a commit since. A name it has is not this request's to take back.
         r.b.lock = now.lock;
+        r.b.world.push_str(&format!("\n{}", now.head));
     }
     r.b.head = now.head;
     let (image, was) = (boot::before(), pkgs_of(&r.db).map_err(unchanged)?);
