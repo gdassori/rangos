@@ -26,7 +26,8 @@ repair" when it finds an installed system: type `u` there to unlock it, check it
 `os-rescue open <disk>` and `os-rescue close`). Or type `rang repair` in the root shell of the
 live medium: it lists the disks it can check and repair (`rang repair --help`).
 
-You need the live medium and the passphrase of the disk.
+You need the live medium and the passphrase of the disk. This page is on the live medium too, and
+on the installed system: `rang repair --guide` shows it, without a network.
 
 `test/recovery.sh` runs every command block of steps 1 to 9, as it is written here and in this
 order, on an installed disk it has broken first; `test/esp-boot.sh` does the same with those of

@@ -195,16 +195,16 @@ check "boot 3: damage that a repair would make worse: the boot goes on to the lo
 	all "$third" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "LEFT: /run/os/esp.notice " "FAILED: []"
 check "it says what was found, and where the way out is" all "$third" \
 	"SAID: esp-check: the EFI system partition (/boot/efi) is damaged. fsck.vfat says:" "SAID: esp-check:     Truncating second to 0 bytes." \
-	'SAID: esp-check: What to do: docs/recovery.md, "The partition the machine starts from".'
+	'SAID: esp-check: What to do: rang repair --guide, "The partition the machine starts from".'
 check "it was checked once in that boot, before the partition was mounted" \
 	[ "$(printf '%s\n' "$third" | grep '^SAID: ' | grep -oE 'is damaged\. fsck\.vfat says|was not checked' | tr '\n' ' ')" = "is damaged. fsck.vfat says " ]
 check "the first console shows it after the login, whole, above the launcher" all "$third" "VT1-LAUNCHER: 1" \
 	"VT1: The partition this machine starts from (/boot/efi) is damaged." "VT1: The machine has started this time, and may not the next." \
 	"VT1: It is not repaired by itself: a repair can lose a boot image that works." \
 	"VT1: Until it is done by hand, with the live medium, no new one is written." \
-	'VT1: What to do: docs/recovery.md, "The partition the machine starts from".'
+	'VT1: What to do: rang repair --guide, "The partition the machine starts from".'
 check "and not that a service did not start" [ "$(printf '%s\n' "$third" | grep -c '^VT1: Did not start')" = 0 ]
-check "a login shell says it too" line "$third" 'LOGIN: What to do: docs/recovery.md, "The partition the machine starts from".'
+check "a login shell says it too" line "$third" 'LOGIN: What to do: rang repair --guide, "The partition the machine starts from".'
 check "nothing was repaired: both images are there" [ "$(printf '%s\n' "$third" | grep -c "^FILE: ${image:-none} .*linux-lts\.efi")" = 2 ]
 check "boot-image writes nothing there: status 3" all "$third" "IMAGE-RC: 3" \
 	"IMAGE: boot-image: ERROR: nothing is written to /boot/efi now: The partition this machine starts from (/boot/efi) is damaged. What to do is in /run/os/esp.notice"

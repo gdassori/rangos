@@ -471,6 +471,8 @@ counted in the summary, and does not change the exit status.
 .SH REPAIR
 .B rang repair
 [\-\-yes] [\-\-json] \fIdisk\fR
+.br
+.B rang repair \-\-guide
 .PP
 Checks and repairs the encrypted root file system of the system installed on \fIdisk\fR
 (/dev/sda, /dev/nvme0n1). It is run from the live medium, in the shell on the second console
@@ -485,6 +487,10 @@ then repairs what it can repair without a decision. If damage is left, it is lis
 nothing of it is repaired before you agree at the question or with \-\-yes: such a repair can
 discard damaged files. What only lost its name goes to /lost+found of that system. Where
 there is no terminal to ask on, the damage stays. The disk is closed again however this ends.
+.PP
+With \-\-guide it shows how an installed system is recovered step by step: a package list that
+cannot be repaired otherwise, and a machine that does not start any more. That page is in the
+program, so it is there on the live medium and without a network, for every account.
 .SH DISK FULL
 On the installed system cron measures the root file system at every boot and every five
 minutes. From 90 % on, a login shell shows a notice (/run/os/disk.notice). From 95 % on, the
