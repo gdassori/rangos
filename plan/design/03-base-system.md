@@ -171,7 +171,9 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   - `os-data` is the longest service of both, 0.3 s, and 0.04 s after `udev-settle`. Nothing in it
     waits for udev: most of it is `modprobe ext4` (measured in emulation), which with udev still
     at work takes longer; what exactly it waits for is not known. It has to have the drives before
-    it looks for the disk of `/data`, and nothing but this chance sees to that. No change here.
+    it looks for the disk of `/data`. Until F120 nothing but this chance saw to that; now
+    `disks-wait` does, when the first look finds none (D04.7), and a machine whose drives are all
+    there does not wait.
   - The time went into unpacking the image from xz: core-vm holds 43 MB, core-hw 92 MB, desktop
     401 MB. The hardware variants are packed with zstd since T03.2 (D02.6).
   - OpenRC read the 58 (core-vm) to 69 scripts of `/etc/init.d` for their dependencies at each
