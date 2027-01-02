@@ -1186,3 +1186,8 @@ graphics card, or where sway has failed. Out of scope: Chromium in the image (D0
 Depends: T08.21. The theme is the hive; each release line has a nest of its own, built by the animal of its codename
 (ruling 1.23), and what stays the same is the palette, the calm centre, the lines and the cells. Betta: the raft of
 bubbles of the fighting fish. Done-check: in `plan/tasks.md`. Out of scope: later releases; a logo unless the owner wants one.
+
+### T08.24 The Raft look: launcher, views, question, notifications (ruling 1.51)
+Depends: T08.23, T08.19, T07.7. What the owner chose from five themes: rounded bodies that touch, pill rows, no lines.
+We draw the launcher and the views, so these can be round; mako takes a radius; the terminal and the borders of sway stay
+square. Done-check: in `plan/tasks.md`. Out of scope: rounded terminals; blur; a bar.
