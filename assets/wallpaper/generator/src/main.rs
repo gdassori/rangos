@@ -3,7 +3,8 @@
 //! wallpaper [--check] [<root of the repository>]
 //!
 //! Reads cli/data/theme.palette and writes assets/wallpaper/<theme>.svg and .png for the three
-//! themes. With --check nothing is written: the program fails if a file is not what it would
+//! themes, and docs/assets/raft-dark.svg and raft-light.svg, the picture at the head of the
+//! documentation. With --check nothing is written: the program fails if a file is not what it would
 //! write. The same source and palette give the same bytes on every machine: the layout uses
 //! only +, -, *, / and the square root of f64, its own sine, and the pictures are rasterised
 //! with whole numbers.
@@ -23,7 +24,6 @@ pub const THEMES: [&str; 3] = ["os-dark", "os-light", "high-contrast"];
 
 /// The discs: (radius, how many).
 const RADII: [(f64, usize); 4] = [(200.0, 1), (136.0, 4), (88.0, 6), (54.0, 3)];
-const DISCS: usize = 14;
 /// Ground between two discs.
 pub const GAP: f64 = 8.0;
 /// A disc lies left of LEFT or above TOP: the middle and the launcher's place stay empty.
@@ -149,35 +149,40 @@ pub struct Disc {
 
 /// The raft: discs that touch, grown from the upper left corner.
 pub fn raft(seed: &str) -> Vec<Disc> {
+    grow(seed, &RADII, GAP, |x, y, r| {
+        x - r <= X_MAX && y - r <= Y_MAX && x + r <= WIDTH as f64 + r * 0.4 && (x + r < LEFT || y + r < TOP)
+    })
+}
+
+/// Discs of the given radii, (radius, how many), the largest first in the corner: each next
+/// one touches the raft at the free place nearest to the corner that `place` allows.
+fn grow(seed: &str, radii: &[(f64, usize)], gap: f64, place: impl Fn(f64, f64, f64) -> bool) -> Vec<Disc> {
     let mut rng = Rng::new(seed);
-    let mut rest: Vec<f64> = RADII[1..].iter().flat_map(|&(r, n)| vec![r; n]).collect();
+    let mut rest: Vec<f64> = radii[1..].iter().flat_map(|&(r, n)| vec![r; n]).collect();
     for i in (1..rest.len()).rev() {
         let j = (rng.draw() * (i + 1) as f64).floor() as usize;
         rest.swap(i, j);
     }
-    let first = RADII[0].0;
+    let first = radii[0].0;
     let mut discs = vec![Disc { x: first * 0.8, y: first * 0.7, r: first }];
-    for &r in rest.iter().take(DISCS - 1) {
+    for &r in &rest {
         let mut best: Option<(f64, f64, f64)> = None;
         for c in 0..discs.len() {
             let from = discs[c];
             for step in 0..90 {
                 let a = (step * 4) as f64 * PI / 180.0;
-                let d = from.r + r + GAP;
+                let d = from.r + r + gap;
                 let (x, y) = (from.x + d * cos(a), from.y + d * sin(a));
                 let fits = x >= -r * 0.22
                     && y >= -r * 0.22
-                    && x - r <= X_MAX
-                    && y - r <= Y_MAX
-                    && x + r <= WIDTH as f64 + r * 0.4
-                    && (x + r < LEFT || y + r < TOP)
-                    && discs.iter().all(|o| far(o.x, o.y, x, y) >= o.r + r + GAP - 0.01);
+                    && place(x, y, r)
+                    && discs.iter().all(|o| far(o.x, o.y, x, y) >= o.r + r + gap - 0.01);
                 if !fits {
                     continue;
                 }
                 // A place that touches a second disc is better: a raft, not a chain.
                 let near =
-                    (0..discs.len()).filter(|&o| o != c && far(discs[o].x, discs[o].y, x, y) < discs[o].r + r + GAP + 14.0).count();
+                    (0..discs.len()).filter(|&o| o != c && far(discs[o].x, discs[o].y, x, y) < discs[o].r + r + gap + 14.0).count();
                 let score = ((x * 0.8) * (x * 0.8) + y * y).sqrt() - near as f64 * 60.0 + rng.draw() * 30.0;
                 if best.is_none_or(|b| score < b.0) {
                     best = Some((score, x, y));
@@ -194,7 +199,11 @@ pub fn raft(seed: &str) -> Vec<Disc> {
 /// Six eggs in the pocket under the raft: two rows of three, the second half an egg further on.
 /// Close together, and the group must not point anywhere.
 pub fn eggs(discs: &[Disc]) -> Vec<(f64, f64)> {
-    let room = EGG * 4.4;
+    eggs_of(discs, EGG, EGGS_NEAR)
+}
+
+fn eggs_of(discs: &[Disc], egg: f64, near: (f64, f64)) -> Vec<(f64, f64)> {
+    let room = egg * 4.4;
     let mut best: Option<(f64, f64, f64)> = None;
     for c in discs {
         for step in 0..120 {
@@ -204,14 +213,14 @@ pub fn eggs(discs: &[Disc]) -> Vec<(f64, f64)> {
             if x < room || y < room || discs.iter().any(|o| far(o.x, o.y, x, y) < o.r + room + 5.0) {
                 continue;
             }
-            let s = far(x, y, EGGS_NEAR.0, EGGS_NEAR.1);
+            let s = far(x, y, near.0, near.1);
             if best.is_none_or(|b| s < b.0) {
                 best = Some((s, x, y));
             }
         }
     }
     let Some((_, x, y)) = best else { return Vec::new() };
-    let (s, h) = (2.25 * EGG, 1.95 * EGG);
+    let (s, h) = (2.25 * egg, 1.95 * egg);
     let rows = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.5, 1.0), (1.5, 1.0), (2.5, 1.0)];
     let (ca, sa) = (cos(-0.45), sin(-0.45));
     let at: Vec<(f64, f64)> = rows.iter().map(|&(u, v)| (u * s * ca - v * h * sa, u * s * sa + v * h * ca)).collect();
@@ -283,10 +292,15 @@ fn tenth(v: i64) -> String {
 }
 
 pub fn svg(background: Rgb, shapes: &[Shape]) -> String {
-    let mut o = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{WIDTH}\" height=\"{HEIGHT}\" viewBox=\"0 0 {WIDTH} {HEIGHT}\">\n<rect width=\"{WIDTH}\" height=\"{HEIGHT}\" fill=\"{}\"/>\n",
-        name(background)
-    );
+    svg_of(WIDTH, HEIGHT, Some(background), shapes)
+}
+
+/// The shapes as an SVG of the given size; without a ground it is clear where nothing is drawn.
+fn svg_of(width: i64, height: i64, ground: Option<Rgb>, shapes: &[Shape]) -> String {
+    let mut o = format!("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\">\n");
+    if let Some(ground) = ground {
+        writeln!(o, "<rect width=\"{width}\" height=\"{height}\" fill=\"{}\"/>", name(ground)).unwrap();
+    }
     for s in shapes {
         match *s {
             Shape::Disc { x, y, r, fill } => {
@@ -401,6 +415,60 @@ pub fn files(seed: &str, theme: &str, palette_text: &str) -> Result<(String, Vec
     Ok((svg(p.background, &shapes), png::encode(WIDTH as usize, HEIGHT as usize, &raster(p.background, &shapes))))
 }
 
+/// The picture at the head of the documentation: the same raft in small, in the upper right
+/// corner of a card, where no text is. (file, theme)
+pub const HERO: [(&str, &str); 2] = [("raft-dark.svg", "os-dark"), ("raft-light.svg", "os-light")];
+pub const HERO_WIDTH: i64 = 360;
+pub const HERO_HEIGHT: i64 = 400;
+const HERO_RADII: [(f64, usize); 4] = [(104.0, 1), (68.0, 2), (44.0, 3), (27.0, 2)];
+const HERO_GAP: f64 = 5.0;
+const HERO_EGG: f64 = 5.5;
+
+/// The discs and the eggs of the hero, laid out from the left and then mirrored.
+pub fn hero_layout(seed: &str) -> (Vec<Disc>, Vec<(f64, f64)>) {
+    let (w, h) = (HERO_WIDTH as f64, HERO_HEIGHT as f64);
+    let discs = grow(&format!("{seed}-hero"), &HERO_RADII, HERO_GAP, |x, y, r| x + r <= w - 8.0 && y + r <= h * 0.74);
+    let eggs = eggs_of(&discs, HERO_EGG, (w * 0.36, h * 0.8)).into_iter().filter(|&(x, y)| x < w && y < h).collect::<Vec<_>>();
+    (discs.iter().map(|d| Disc { x: w - d.x, ..*d }).collect(), eggs.iter().map(|&(x, y)| (w - x, y)).collect())
+}
+
+/// The hero of a theme as SVG. Its ground is the card it lies on, so it has none of its own.
+pub fn hero(seed: &str, theme: &str, palette_text: &str) -> Result<String, String> {
+    let p = palette(palette_text, theme)?;
+    let light = theme == "os-light";
+    let (discs, eggs) = hero_layout(seed);
+    let family = [p.accent, mix(p.accent, p.fin_middle, 0.5), p.fin_middle];
+    let share = if light { [0.20, 0.27, 0.34] } else { [0.26, 0.34, 0.42] };
+    let mut tone = Rng::new(&format!("{seed}-hero-tone"));
+    let mut out = Vec::new();
+    for (i, c) in discs.iter().enumerate() {
+        let u = ((HERO_WIDTH as f64 - c.x) / HERO_WIDTH as f64 * 0.75 + tone.draw() * 0.35).clamp(0.0, 0.999);
+        let t = (u * 3.0).floor() as usize;
+        let fill = mix(p.card, family[t], share[(i + t) % 3]);
+        let (x, y) = (tenths(c.x), tenths(c.y));
+        out.push(Shape::Disc { x, y, r: tenths(c.r), fill });
+        if c.r >= 60.0 {
+            let (ar, a0, a1) = (c.r * 0.74, PI * 1.08, PI * 1.40);
+            let stroke = if light { mix(fill, p.card, 0.75) } else { mix(fill, p.foreground, 0.38) };
+            out.push(Shape::Arc {
+                x,
+                y,
+                r: tenths(ar),
+                x0: tenths(c.x + ar * cos(a0)),
+                y0: tenths(c.y + ar * sin(a0)),
+                x1: tenths(c.x + ar * cos(a1)),
+                y1: tenths(c.y + ar * sin(a1)),
+                width: 30,
+                stroke,
+            });
+        }
+    }
+    for (x, y) in eggs {
+        out.push(Shape::Disc { x: tenths(x), y: tenths(y), r: tenths(HERO_EGG), fill: p.accent });
+    }
+    Ok(svg_of(HERO_WIDTH, HERO_HEIGHT, None, &out))
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     let mut check = false;
     let mut root = ".".to_string();
@@ -430,6 +498,19 @@ fn run(args: &[String]) -> Result<(), String> {
                 std::fs::write(&file, bytes).map_err(|e| format!("{}: {e}", file.display()))?;
                 println!("wrote {} ({} bytes)", file.display(), bytes.len());
             }
+        }
+    }
+    for (file, theme) in HERO {
+        let svg = hero(SEED, theme, &text)?;
+        let path = root.join("docs/assets").join(file);
+        if check {
+            match std::fs::read(&path) {
+                Ok(there) if there == svg.as_bytes() => println!("ok   - docs/assets/{file} is what the generator writes ({} bytes)", svg.len()),
+                _ => stale.push(format!("docs/assets/{file}")),
+            }
+        } else {
+            std::fs::write(&path, &svg).map_err(|e| format!("{}: {e}", path.display()))?;
+            println!("wrote {} ({} bytes)", path.display(), svg.len());
         }
     }
     if !stale.is_empty() {

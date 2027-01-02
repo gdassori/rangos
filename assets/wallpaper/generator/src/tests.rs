@@ -191,6 +191,7 @@ fn the_check_tells_a_stale_file() {
     let root = std::env::temp_dir().join(format!("wallpaper-test-{}", std::process::id()));
     std::fs::create_dir_all(root.join("cli/data")).unwrap();
     std::fs::create_dir_all(root.join("assets/wallpaper")).unwrap();
+    std::fs::create_dir_all(root.join("docs/assets")).unwrap();
     std::fs::write(root.join("cli/data/theme.palette"), PALETTE).unwrap();
     let at = root.to_str().unwrap().to_string();
     assert!(run(&["--check".into(), at.clone()]).is_err(), "no files yet");
@@ -198,7 +199,50 @@ fn the_check_tells_a_stale_file() {
     run(&["--check".into(), at.clone()]).unwrap();
     std::fs::write(root.join("assets/wallpaper/os-light.svg"), "<svg/>").unwrap();
     let said = run(&["--check".into(), at.clone()]).unwrap_err();
-    assert!(said.contains("os-light.svg") && !said.contains("os-dark"), "{said}");
+    assert!(said.contains("os-light.svg") && !said.contains("os-dark") && !said.contains("raft-"), "{said}");
+    std::fs::remove_file(root.join("docs/assets/raft-dark.svg")).unwrap();
+    let said = run(&["--check".into(), at.clone()]).unwrap_err();
+    assert!(said.contains("docs/assets/raft-dark.svg") && !said.contains("raft-light"), "{said}");
     assert!(run(&["--what".into()]).is_err());
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_hero_is_the_raft_in_small_in_its_corner() {
+    let (discs, eggs) = hero_layout(SEED);
+    assert!((6..=8).contains(&discs.len()), "{} discs", discs.len());
+    assert_eq!(eggs.len(), 6);
+    let (w, h) = (HERO_WIDTH as f64, HERO_HEIGHT as f64);
+    for (i, a) in discs.iter().enumerate() {
+        for b in &discs[i + 1..] {
+            assert!(far(a.x, a.y, b.x, b.y) >= a.r + b.r + HERO_GAP - 0.01, "{a:?} and {b:?} are too near");
+        }
+        // It grows from the upper right corner and stays off the left edge, where the text is.
+        assert!(a.x - a.r >= 8.0 && a.y + a.r <= h * 0.74 + 0.01 && a.x < w + a.r, "{a:?} is out of its place");
+        assert!(discs.iter().any(|b| a != b && far(a.x, a.y, b.x, b.y) <= a.r + b.r + HERO_GAP + 0.01));
+    }
+    for &(x, y) in &eggs {
+        assert!(x > HERO_EGG && x < w - HERO_EGG && y < h - HERO_EGG, "an egg is cut off");
+        assert!(discs.iter().all(|d| far(x, y, d.x, d.y) >= d.r + HERO_EGG + 2.0), "an egg touches a disc");
+    }
+}
+
+#[test]
+fn the_hero_has_no_ground_and_only_colours_of_the_palette() {
+    for (_, theme) in HERO {
+        let was = hero(SEED, theme, PALETTE).unwrap();
+        assert_eq!(hero(SEED, theme, PALETTE).unwrap(), was);
+        assert_ne!(hero("another-nest", theme, PALETTE).unwrap(), was);
+        assert!(!was.contains("<rect") && !was.contains("opacity") && !was.contains("Gradient"), "{theme}");
+        assert!(was.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"360\" height=\"400\" viewBox=\"0 0 360 400\">"));
+        let accent = name(palette(PALETTE, theme).unwrap().accent);
+        assert_eq!(was.matches(&format!("fill=\"{accent}\"")).count(), 6, "{theme}: six eggs in the accent");
+        for token in ["card", "accent", "fin_middle"] {
+            assert_ne!(hero(SEED, theme, &change(PALETTE, theme, token, "#808080")).unwrap(), was, "{theme}: {token} is not used");
+        }
+        for token in ["background", "warning", "fin_end"] {
+            assert_eq!(hero(SEED, theme, &change(PALETTE, theme, token, "#808080")).unwrap(), was, "{theme}: {token} is used");
+        }
+    }
+    assert_ne!(hero(SEED, "os-dark", PALETTE).unwrap(), hero(SEED, "os-light", PALETTE).unwrap());
 }

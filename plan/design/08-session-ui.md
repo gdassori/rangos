@@ -1190,7 +1190,8 @@ Depends: T08.21. The theme is the hive; each release line has a nest of its own,
 (ruling 1.23), and what stays the same is the palette, the calm centre, the lines and the cells. Betta: the raft of
 bubbles of the fighting fish. The owner chose its calm form (rulings 1.51, 1.53): fourteen flat discs in the upper left
 corner, six eggs under them, the rest the ground colour; `assets/wallpaper/generator` (Rust, no dependencies) draws the
-SVG and the PNG from the palette and a seed, and `./build.sh wallpaper` checks them. Done-check: in `plan/tasks.md`. Out of scope: later releases; a logo unless the owner wants one.
+SVG and the PNG from the palette and a seed, and `./build.sh wallpaper` checks them. It also writes the raft at the head
+of the documentation (`docs/assets/raft-dark.svg`, `raft-light.svg`), which the same check covers. Done-check: in `plan/tasks.md`. Out of scope: later releases; a logo unless the owner wants one.
 
 ### T08.24 The Raft look: launcher, views, question, notifications (ruling 1.51)
 Depends: T08.23, T08.19, T07.7. What the owner chose from five themes: rounded bodies that touch, pill rows, no lines.

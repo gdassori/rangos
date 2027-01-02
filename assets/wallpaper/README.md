@@ -23,6 +23,10 @@ The SVG masters are resolution-independent. The checked-in 2560x1440 PNG exports
 desktop image has them in `/usr/share/<product id>/wallpaper/`; the file `rang theme` writes
 for sway names the one of the active theme, in fill mode, so that no picture is stretched.
 
+The documentation has the same raft in small at its head: `docs/assets/raft-dark.svg` and
+`raft-light.svg`, on the ground of the card they lie on, written and checked by the same
+generator (SVG only).
+
 ## The generator
 
 `generator/` is a small Rust program without dependencies. It reads the palette, lays the raft
@@ -31,7 +35,7 @@ it needs no browser and no other drawing program. The same source and palette gi
 bytes on every machine; another seed gives another nest. It is an authoring tool, not a part
 of the installed operating system.
 
-After a change of the palette or of the generator, write the six files anew, from the
+After a change of the palette or of the generator, write the files anew, from the
 repository root:
 
     cargo run --release --locked --manifest-path assets/wallpaper/generator/Cargo.toml
