@@ -1,0 +1,2 @@
+# F79: the unit tests of cli/ where git and age are; the build skips those that need them (no VM).
+test/cli-tests.sh

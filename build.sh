@@ -1,5 +1,5 @@
 #!/bin/sh
-# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper}
+# OS builder. Usage: [VARIANT=<variant>] [TEST_IMAGE=1] ./build.sh {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|cli-tests|os-verify|guest-check|rollback-check|wallpaper}
 # Off Alpine it re-runs itself inside Docker alpine:$ALPINE_BRANCH (no --privileged).
 set -eu
 cd "$(dirname "$0")"
@@ -604,15 +604,18 @@ iso() {
 }
 
 # sbom: write out/<PRODUCT_ID>.cdx.json, the CycloneDX 1.5 SBOM of the image (D09.9, T09.3):
-# the installed apk packages of out/rootfs and the crates of cli/ and views/. The generator
-# is scripts/sbom; it needs the rootfs and out/local.lock of the same build. For another
+# the installed apk packages of out/rootfs, those the network pack of the medium is made from, and
+# the crates of cli/ and views/. The generator is scripts/sbom; it needs the rootfs, out/local.lock
+# and, with a network pack, out/net-pack.installed of the same build. For another
 # variant than the recipe's own all of this is under out/<variant>/, and the generator is
 # told that variant's lock files and kernel one by one: left to itself it reads recipe.conf
 # and takes the recipe's own. Its only timestamp is a SOURCE_DATE_EPOCH the caller gave
 # (T09.3): the commit time the build falls back to (need_epoch) is not handed on.
 sbom() {
-  if [ ! -f "$OUT/rootfs/lib/apk/db/installed" ] || [ ! -f "$OUT/local.lock" ]; then rootfs; fi
+  if [ ! -f "$OUT/rootfs/lib/apk/db/installed" ] || [ ! -f "$OUT/local.lock" ] \
+    || { has_net_pack && [ ! -f "$OUT/net-pack.installed" ]; }; then rootfs; fi
   (
+    if has_net_pack; then export NET_PACK_LOCK NET_PACK_DB="$OUT/net-pack.installed"; else unset NET_PACK_LOCK NET_PACK_DB; fi
     [ -n "$EPOCH_GIVEN" ] || unset SOURCE_DATE_EPOCH
     LOCK_FILE=${LOCK_FILE:-recipe.lock} LOCAL_LOCK=$OUT/local.lock KERNEL_FLAVOR=$KERNEL_FLAVOR \
       sh scripts/sbom "$OUT/rootfs" "$OUT/$PRODUCT_ID.cdx.json"
@@ -653,15 +656,15 @@ views() {
   [ -n "$views_target" ] || return 1
   mkdir -p "$OUT/bin" || return 1
   views_log=$PWD/$OUT/views-test.log
-  (cd views && cargo test --release --target "$views_target" ${views_gui:+--workspace $views_surface} > "$views_log" 2>&1) \
+  (cd views && cargo test --release --locked --target "$views_target" ${views_gui:+--workspace $views_surface} > "$views_log" 2>&1) \
     || { cat "$views_log"; return 1; }
   cat "$views_log"
-  (cd views && cargo build --release -p vw -p launcher $views_surface --target "$views_target") || return 1
+  (cd views && cargo build --release --locked -p vw -p launcher $views_surface --target "$views_target") || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw" "$OUT/bin/vw" || return 1
   install -m 755 "$CARGO_TARGET_DIR/$views_target/release/os-launcher" "$OUT/bin/os-launcher" || return 1
   # By itself, so that vw and os-launcher are built from the same features everywhere.
   if [ -n "$views_gui" ]; then
-    (cd views && cargo build --release -p vw-gui --target "$views_target") || return 1
+    (cd views && cargo build --release --locked -p vw-gui --target "$views_target") || return 1
     install -m 755 "$CARGO_TARGET_DIR/$views_target/release/vw-gui" "$OUT/bin/vw-gui" || return 1
   fi
   echo "built $OUT/bin/vw $OUT/bin/os-launcher${views_gui:+ $OUT/bin/vw-gui}"
@@ -674,11 +677,25 @@ cli() {
   if first_programs rang ao; then return 0; fi
   install_tools
   export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
-  (cd cli && cargo test --release && cargo build --release) || return 1
+  (cd cli && cargo test --release --locked && cargo build --release --locked) || return 1
   mkdir -p "$OUT/bin" || return 1
   install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang" || return 1
   install -m 755 "$CARGO_TARGET_DIR/release/ao" "$OUT/bin/ao" || return 1
   echo "built $OUT/bin/rang $OUT/bin/ao"
+}
+
+# cli-tests: the unit tests of cli/ as one static musl program, which test/cli-tests.sh runs where
+# git and age are (F79). It goes to out/test, which no image, package or packed artifact is made
+# from, and `all` does not build it. A failed build leaves no earlier program behind.
+cli_tests() {
+  rm -f out/test/cli-tests || return 1
+  install_tools
+  export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
+  (cd cli && cargo test --release --lib --no-run) || return 1
+  mkdir -p out/test || return 1
+  # cargo gives the file a hash in its name; this container has built no other one.
+  install -m 755 "$(find "$CARGO_TARGET_DIR/release" -type f -name 'rangcli-*' -perm -u+x ! -name '*.so')" out/test/cli-tests || return 1
+  echo "built out/test/cli-tests"
 }
 
 # os-verify: run the unit tests, then build the static musl os-verify (T09.1). It is the same
@@ -758,7 +775,9 @@ has_net_pack() { [ -n "${NET_PACK_PACKAGES:-}" ]; }
 # prune_modules left in $OUT/net-pack/modules and the firmware the drivers ask for, taken
 # from the packages of NET_PACK_LOCK, as one squashfs image, $OUT/net-pack.img. The root gets
 # the image's name and dm-verity root hash, with which overlay-hw/usr/libexec/os/net-pack
-# finds and checks it on the medium. scripts/net-pack makes the image.
+# finds and checks it on the medium. scripts/net-pack makes the image. What the packages say of
+# themselves goes to $OUT/net-pack.installed, in the form of an apk database: the SBOM needs it,
+# and no database has it, as they are not installed (F89).
 net_pack() {
   fwd=$OUT/.net-pack.fw; rm -rf "$fwd"; mkdir -p "$fwd"
   for p in $NET_PACK_PACKAGES; do
@@ -766,7 +785,11 @@ net_pack() {
   done
   for f in $(lock_files "$NET_PACK_LOCK"); do
     tar -xzf "$f" -C "$fwd" lib/firmware || die "cannot unpack $f"
+    tar -xzOf "$f" .PKGINFO > "$fwd/info" || die "$f does not say what it is"
+    awk 'BEGIN { split("pkgname P pkgver V arch A pkgdesc T url U license L origin o", w, " "); for (i = 1; i in w; i += 2) k[w[i]] = w[i + 1] }
+      $2 == "=" && $1 in k { print k[$1] ":" substr($0, length($1) + 4) } END { print "" }' "$fwd/info" >> "$fwd/installed"
   done
+  mv "$fwd/installed" "$OUT/net-pack.installed" || die "the network pack is made from no package"
   lock_entries "$NET_PACK_LOCK" > "$fwd/packages" || die "cannot read $NET_PACK_LOCK"
   mkdir -p "$1/etc/os"
   sh scripts/net-pack "$1" "$fwd" "$OUT/net-pack" "$OUT/net-pack.img" "$PRODUCT_ID" > "$1/etc/os/net-pack.conf" \
@@ -904,7 +927,7 @@ rootfs() {
   stub=$PRODUCT_ID-initramfs-stub
   # The initramfs of an earlier build does not outlive the start of this one: if this one
   # stops, `efi` must not find it and take it for the result.
-  rm -f "$OUT/initrd.img" "$OUT/net-pack.img"
+  rm -f "$OUT/initrd.img" "$OUT/net-pack.img" "$OUT/net-pack.installed"
 
   # The lock decides what is installed (D02.6, D09.9): its .apk files, each with the
   # lock's SHA-256 and a signature of a pinned Alpine key, and nothing else. A version the
@@ -1316,9 +1339,9 @@ verify() {
   return "$rc"
 }
 
-if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper}" 2; fi
+if [ "$CMD" = "" ]; then die "usage: $0 {check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|cli-tests|os-verify|guest-check|rollback-check|wallpaper}" 2; fi
 case "$CMD" in
-  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|os-verify|guest-check|rollback-check|wallpaper) ;;
+  check|lock|rootfs|efi|iso|sbom|all|verify|verify-root|views|cli|cli-tests|os-verify|guest-check|rollback-check|wallpaper) ;;
   *) die "unknown subcommand: $CMD" 2 ;;
 esac
 
@@ -1372,6 +1395,7 @@ case "$CMD" in
   views) views ;;
   cli) cli ;;
   os-verify) os_verify ;;
+  cli-tests) cli_tests ;;
   guest-check) guest_check ;;
   rollback-check) rollback_check ;;
   wallpaper) wallpaper ;;

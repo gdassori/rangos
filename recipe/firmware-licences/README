@@ -13,3 +13,7 @@ taking it apart or using it with other hardware than the maker's.
 ath9k_htc is free software; its source is at https://github.com/qca/open-ath9k-htc-firmware.
 The brcm .txt files are board data under the GPL, and are their own source.
 The notices of ath10k, ath11k and ath12k (notice*, Notice.txt) are next to the firmware.
+
+regulatory.db and regulatory.db.p7s, the wireless regulatory database, are not of linux-firmware:
+they come from the package wireless-regdb, and LICENSE.wireless-regdb is the file LICENSE of its
+source, 2025.10.07, unchanged.

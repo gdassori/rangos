@@ -430,15 +430,8 @@ console() {
 		bad "the ten glyphs of D08.10 are stored on vt1, none replaced (as booted: $booted)"
 	fi
 
-	# 2. A console that draws. Where vt1 has none as booted, the frame buffer driver the
-	# image ships for the firmware's frame buffer is loaded for the rest of this run.
-	if [ ! -c /dev/fb0 ]; then
-		echo "console: no frame buffer as booted; loading simpledrm (in the image, not loaded at boot)"
-		modprobe simpledrm 2>&1 | sed 's/^/  /'
-		i=0
-		while [ ! -c /dev/fb0 ] && [ $i -lt 10 ]; do sleep 1; i=$((i + 1)); done
-		echo "console driver now: $(console_driver)"
-	fi
+	# 2. A console that draws. The image loads the driver of the firmware's frame buffer at
+	# boot (F49); nothing is loaded here, so that an image that no longer does is seen.
 	if [ -c /dev/fb0 ]; then
 		drawn=1
 		if glyph_check "frame buffer, the kernel's font" && [ -z "$replaced" ]; then

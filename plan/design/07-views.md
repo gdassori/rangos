@@ -225,7 +225,8 @@ Built by T07.7 (`views/vw-gui`), after a spike whose numbers are below.
 ### D07.5 CLI catalogue format
 - Purpose. Let the agent (or local model) find the right command and its machine-readable
   mode in a few tokens. Stored on `~/.local/share/PRODUCT_ID/views/catalog/` (user and learned) with a read-only seed in
-  `/usr/share/PRODUCT_ID/catalog/` (built from the same tldr descriptions as D8's commands). Lookup
+  `/usr/share/PRODUCT_ID/catalog/` (built from the same tldr descriptions as D8's commands), which the installer
+  copies to the disk with the times of `ao`, `rang` and `vw` kept: no package owns these, and the seed knows them by their file (F148). Lookup
   is local text search, no model.
 - Format `*.cat`, same lexer as views, one entry per command, 2-8 lines (target average <= 80
   tokens, measured in T07.4):

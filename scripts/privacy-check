@@ -17,6 +17,9 @@
 #   host        - *.local/.lan/.internal/.corp, or a private-LAN IP in a URL
 #   denylist    - a literal string from the local denylist file (never shown)
 #
+# The copyright lines of LICENSE.wireless-regdb name the address of each author, and the licence
+# asks for them unchanged (T01.1): `email` does not count on those lines of that one file.
+#
 # A line containing the text "privacy-check: allow" is skipped entirely; use
 # it sparingly, only for a deliberate, reviewed exception.
 #
@@ -83,6 +86,9 @@ scan() {
 		if (e ~ /^[Nn]oreply@/) return 1
 		return 0
 	}
+	function is_regdb_copyright(l) {
+		return PATHLABEL == "recipe/firmware-licences/LICENSE.wireless-regdb" && l ~ /^Copyright \(c\) [0-9]+, /
+	}
 	BEGIN {
 		ndeny = 0
 		if (DENYLIST != "") {
@@ -104,7 +110,7 @@ scan() {
 
 		if (match(line, /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]+/)) {
 			em = substr(line, RSTART, RLENGTH)
-			if (!is_allowed_email(em)) printf "%s:%d: email\n", PATHLABEL, NR
+			if (!is_allowed_email(em) && !is_regdb_copyright(line)) printf "%s:%d: email\n", PATHLABEL, NR
 		}
 
 		if (match(line, /\/(home|Users)\/[A-Za-z0-9_.-]+\//)) {

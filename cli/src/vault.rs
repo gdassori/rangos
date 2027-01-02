@@ -936,11 +936,13 @@ mod tests {
         std::fs::write(home.join("vault.pub"), "age1one\n").unwrap();
         Vault { store: home.join(".passage/store"), public: home.join("vault.pub") }
     }
-    /// The build container has no git and no age: these tests say there that they were skipped,
-    /// and test/vault.sh does the same on an installed disk.
+    /// The build container has no git and no age: these tests say there that they were skipped.
+    /// test/cli-tests.sh runs them, and test/vault.sh does the same on an installed disk.
     fn no_git(test: &str) -> bool {
         let none = Command::new("git").arg("--version").output().is_err();
-        let _ = writeln!(io::stderr(), "vault test {test}: {}", if none { "SKIPPED, no git" } else { "ran, with git" });
+        if none {
+            crate::skipped(test, "no git");
+        }
         none
     }
     /// Stand-ins for `wl-copy`: one that keeps the clipboard, one that is replaced, one that fails.

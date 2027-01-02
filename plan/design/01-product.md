@@ -152,14 +152,25 @@ Sources read or fetched 2026-12-24. "Take" = what we adopt; "Differ" = what we d
 ### D01.7 License, NOTICE and trademark
 - Code: Apache-2.0 (ruling). Repository root has `LICENSE`, `NOTICE` and `THIRD_PARTY.md`.
 - `NOTICE` lists our copyright line and required attributions: tldr-pages data (CC BY 4.0,
-  D8), the mise registry (MIT), Alpine packages are redistributed under their own licenses and listed in the image
-  `/usr/share/PRODUCT_ID/licenses/` (generated from the apk database at build time; a build gate
-  fails if a package has no license field).
-- Source offer: the image contains GPL software (Linux, busybox). Each release publishes the
+  D8), the mise registry (MIT), and that Alpine packages are redistributed under their own licenses.
+- `THIRD_PARTY.md` lists, with license and source, every package in an image or in the network
+  pack, the parts of the build tools that end up in an image, the crates linked into our programs
+  and what the repository copies. `scripts/third-party` writes it from the lock files and the
+  package index; `test/third-party.sh` fails in CI when it is out of date. It has no versions, so
+  a new version alone does not make it out of date. A license the data does not give is `unknown`
+  there.
+- On the medium: the license texts of the firmware, in the image under
+  `/usr/share/licenses/linux-firmware` and in the network pack under `licences/` (D02.4), held by
+  `test/firmware-licences.sh`; `commands/ATTRIBUTION` with both its license notices. The SBOM of a
+  variant names the license of every package, those of the network pack included.
+- Not there yet, and of no task: the license texts of the other packages and of the crates in the
+  image, planned as `/usr/share/PRODUCT_ID/licenses/` (generated from the apk database at build
+  time), and a build gate that fails if a package has no license field.
+- Source offer (planned, `sources.txt` is not made yet): the image contains GPL software (Linux, busybox). Each release publishes the
   exact source: recipe, `apk` package versions and a `sources.txt` pointing to Alpine's
   aports commit; no written offer needed because it is downloadable beside the binary.
-- Every source file starts with an SPDX line (`SPDX-License-Identifier: Apache-2.0`); a CI
-  check (area 10) fails a file without it. Contributions: DCO (D11.8).
+- Every source file is to start with an SPDX line (`SPDX-License-Identifier: Apache-2.0`), and a
+  CI check (area 10) to fail a file without it; neither is there yet (T01.1). Contributions: DCO (D11.8).
 - Trademark: the name and logo are not covered by Apache-2.0 section 6. A `TRADEMARK.md`
   allows factual use ("runs on Rang OS", "Rang OS-compatible"), forbids implying endorsement and
   forbids shipping modified images under the name without saying so. The name is registered

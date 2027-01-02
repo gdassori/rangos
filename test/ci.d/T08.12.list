@@ -1,2 +1,3 @@
-# The launcher spike's measurements (D08.10) (T08.12).
-test/launcher-spike.sh
+# What the text console can draw and which bytes its keys give (D08.10) (T08.12). The sizes of the
+# launcher candidates were measured once and are not measured here (F57).
+test/launcher-spike.sh console
