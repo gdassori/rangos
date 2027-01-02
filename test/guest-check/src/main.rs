@@ -15,8 +15,12 @@
 //!   file by file; see `repeat`;
 //! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`.
 //!
+//! Under the name `iwd` it checks nothing: it is an iwd that is slow to start (F126, test/wifi.sh);
+//! see `lateiwd`.
+//!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
+mod lateiwd;
 mod machine;
 mod question;
 mod rebuild;
@@ -61,6 +65,9 @@ fn line(what: &str, good: bool, why: &str) -> String {
 }
 
 fn main() -> ExitCode {
+    if std::env::args().next().is_some_and(|name| name.rsplit('/').next() == Some("iwd")) {
+        return lateiwd::run();
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let usage = || {

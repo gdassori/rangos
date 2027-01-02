@@ -30,6 +30,22 @@ state=/run/installer
 . /etc/os-release || exit 1
 views=/usr/share/$ID/installer
 
+# Live-USB rescue (T04.14): `os-rescue offer` (Rust) decides whether an installed
+# system can be offered for unlock and repair. Ambiguity only disables the rescue
+# offer; it never blocks the seven install steps or their erase path.
+rescue_offer=$(os-rescue offer 2>/dev/null || echo none)
+rescue_note=""
+case $rescue_offer in
+	single\ *\ *)
+		rescue_note="An installed system is here and can be unlocked and repaired: $(printf '%s\n' "$rescue_offer" | awk '{ print $2, $3 }')
+" ;;
+	open\ *\ *)
+		rescue_note="An installed system is already unlocked at /mnt: $(printf '%s\n' "$rescue_offer" | awk '{ print $2, $3 }')
+" ;;
+	ambiguous\ *) rescue_note="More than one installed system is attached; rescue is not offered.
+" ;;
+esac
+
 # Ctrl-c is a key of the views (it leaves the wizard, below); at a passphrase prompt it
 # does nothing.
 trap '' INT
@@ -38,7 +54,7 @@ cat <<WELCOME
 
 ${PRETTY_NAME:-$ID}: installer
 
-Seven steps: network, disk, encryption, user, agent, local model, install.
+${rescue_note}Seven steps: network, disk, encryption, user, agent, local model, install.
 Nothing on any disk is changed before the last step, and there not before you
 have confirmed the exact command.
 
@@ -70,6 +86,65 @@ while :; do
 	esac
 	echo
 done
+
+# The rescue offer comes after the keyboard layout is set, so that a passphrase typed at
+# cryptsetup's prompt uses the layout the person chose, and before any step of the installer.
+# Declining, or an ambiguous set of disks, goes on to the unchanged installer steps.
+case $rescue_offer in
+	single\ *\ *)
+		set -- $rescue_offer
+		echo
+		echo "An installed system is on $2 (partition $3)."
+		echo "Unlock and repair it (cryptsetup + fsck.ext4, mounted read-write at /mnt)?"
+		printf 'Type u and Enter to unlock and repair, or Enter for the installer: '
+		read -r rescue_choice || exit 0
+		case $rescue_choice in
+			u | U)
+				echo
+				if os-rescue open "$2" /mnt; then
+					echo
+					echo "The installed system is unlocked, checked and mounted read-write at /mnt."
+					echo "Inspect it, or restore a backup: PATH=\$PATH:/mnt/usr/bin rang backup --root /mnt restore latest ..."
+					echo "When you are done: os-rescue close /mnt"
+					echo
+					/usr/libexec/os/shell || true
+					if os-rescue close /mnt; then
+						echo
+						echo "The disk is closed again. Press Enter to start over."
+						read -r _ || exit 0
+						exit 0
+					fi
+					echo
+					echo "The disk was NOT closed; see the message above."
+					echo "Retry: os-rescue close /mnt (or: umount /mnt && cryptsetup close os-rescue)"
+					echo "Press Enter to retry, or type s and Enter for a root shell."
+					read -r rescue_choice || exit 1
+					case $rescue_choice in
+						s | S) exec /usr/libexec/os/shell ;;
+						*)
+							if os-rescue close /mnt; then
+								echo "The disk is closed again."
+							else
+								echo "The disk is still open: umount /mnt && cryptsetup close os-rescue"
+							fi ;;
+					esac
+					exit 1
+				else
+					echo
+					echo "Unlock and repair did not finish. Press Enter to try again."
+					read -r _ || exit 0
+					exit 1
+				fi ;;
+		esac ;;
+	open\ *)
+		set -- $rescue_offer
+		echo
+		echo "An installed system is already unlocked on $2 (partition $3)."
+		echo "Inspect it at /mnt, and close it when done with: os-rescue close /mnt" ;;
+	ambiguous\ *)
+		echo
+		echo "More than one installed system is attached; rescue is not offered." ;;
+esac
 
 if [ -n "$answers" ]; then
 	installer answers "$answers" || exit 1

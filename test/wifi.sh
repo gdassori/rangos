@@ -83,8 +83,9 @@ if [ "${1:-}" = guest ]; then
 	tm() { su -s /bin/sh "$tty_user" -c "TERM=xterm tmux -u -f /dev/null -L wifi $1"; }
 	screen() { tm "capture-pane -p -t t"; }
 	shows() { screen | grep -qF -- "$1"; }
-	# The question of nmcli or of the installer, not answered yet.
-	asks() { screen | grep -q '^Password (.*): *$'; }
+	# The question of nmcli or of the installer, not answered yet: the last line on the screen. An
+	# answered one, as before a second attempt in the wizard, stays there with its answer's outcome below.
+	asks() { screen | sed '/^ *$/d' | tail -n 1 | grep -q '^Password (.*): *$'; }
 	type_in() { tm "load-buffer /tmp/$1" && tm "paste-buffer -d -t t" && tm "send-keys -t t Enter"; }
 	keys() { tm "send-keys -t t $1"; sleep 0.5; }
 	close() { tm kill-server; rm -f /tmp/right /tmp/wrong; }
@@ -270,20 +271,9 @@ if [ "${1:-}" = guest ]; then
 	# As at a boot, the driver's interface is there: iwd's own went with iwd, and without one
 	# NetworkManager would not ask for iwd.
 	kit iw phy phy0 interface add wlan0 type managed
-	# iwd is slow: NetworkManager asks for it once, so its service has to wait (F126). It comes 2 s
-	# late, and if NetworkManager runs by then, only after that has asked in vain: a slow machine
-	# would hide it otherwise.
-	mkdir /usr/libexec/late && mv /usr/libexec/iwd /usr/libexec/late/
-	cat > /usr/libexec/iwd <<'LATE'
-#!/bin/sh
-sleep 2
-n=60
-while [ $n -gt 0 ] && pidof NetworkManager >/dev/null && ! logread | grep -q "failed to acquire IWD"; do
-	n=$((n - 1)); sleep 0.5
-done
-exec /usr/libexec/late/iwd "$@"
-LATE
-	chmod 755 /usr/libexec/iwd
+	# iwd is slow, and NetworkManager asks for it once, so its service has to wait (F126): in the place
+	# of iwd is a program that becomes the real one late (test/guest-check/src/lateiwd.rs).
+	mkdir /usr/libexec/late && mv /usr/libexec/iwd /usr/libexec/late/ && cp guest-check /usr/libexec/iwd
 	wifi_start
 	check "with these files alone it joins by itself, though iwd comes 2 s late" within 120 joined "$net3" 2
 
@@ -332,8 +322,8 @@ if [ "${1:-}" = make-kit ]; then
 		gzip -dc "$from/$m.gz" > "/kit/modules/$m"
 		m=${m##*/}; echo "MODULE=${m%.ko}"
 	done
-	cp test/wifi.sh /kit/
-	tar -cf "$kit" -C /kit root modules wifi.sh
+	cp test/wifi.sh out/test/guest-check /kit/
+	tar -cf "$kit" -C /kit root modules wifi.sh guest-check
 	exit 0
 fi
 
@@ -351,6 +341,7 @@ trap cleanup EXIT
 mkdir -p "$d"
 cleanup
 kver=$(ls "$hw/rootfs/lib/modules")
+if guest_check; then ok "test/guest-check is built, and its unit tests pass"; else bad "test/guest-check is built, and its unit tests pass"; exit 1; fi
 echo "== the access point"
 made=$(docker run --rm -e HOST_UID="$(id -u)" -e HOST_GID="$(id -g)" -v "$ROOT":/work -w /work \
 	"alpine:${ALPINE_BRANCH#v}" sh test/wifi.sh make-kit "$kitimg" "$kver" "$hw/rootfs") || { bad "the disk of the access point is made"; exit 1; }
