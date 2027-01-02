@@ -665,11 +665,11 @@ if all "$out" "SES-AFTER-S2: [htop ]" "SES-RECORDS: [htop ]" "SES-TRY-LIST: [hto
 else
 	bad "S2 ends: its jq is removed, the htop of the live session S1 stays, recorded as S1's and still watched"
 fi
-if all "$out" "SES-GC-RC=0" "SES-AFTER-GC: []" "REVIEW-END-STATE-RC=0" "REVIEW-END-COMMITS: 9" "REVIEW-END-STATUS-LINES: 0" \
+if all "$out" "SES-GC-RC=0" "SES-AFTER-GC: []" "REVIEW-END-STATE-RC=0" "REVIEW-END-COMMITS: 10" "REVIEW-END-STATUS-LINES: 0" \
 	"REVIEW-END-TRY-LIST: []" "REVIEW-END-TRY-RECORDS: 0"; then
-	ok "the service still removes every try, S1's included; four commits in this boot, /etc clean"
+	ok "the service still removes every try, S1's included; five commits in this boot (pv, whose ao was killed, has one), /etc clean"
 else
-	bad "the service still removes every try, S1's included; four commits in this boot, /etc clean"
+	bad "the service still removes every try, S1's included; five commits in this boot (pv, whose ao was killed, has one), /etc clean"
 fi
 
 check "no generated secret in any captured output or serial log" [ "$leaked" -eq 0 ]
