@@ -180,9 +180,16 @@ impl<K: Clone + PartialEq> Glide<K> {
         Glide { unit, ways: vec![] }
     }
 
-    /// Another `motion_ms`, for what starts from now on.
+    /// Another `motion_ms`, for what starts from now on. Motion off is for what is on its way, too:
+    /// it is at its end at once, and what was leaving is gone.
     pub fn set_unit(&mut self, unit: Duration) {
         self.unit = unit;
+        if unit.is_zero() {
+            self.ways.retain(|w| !w.gone);
+            for w in &mut self.ways {
+                (w.from, w.seen, w.takes) = (w.to, (1.0, 1.0), Duration::ZERO);
+            }
+        }
     }
 
     /// The window has become `k` times as wide, in one frame: so do all tiles, or they would stand
@@ -446,6 +453,29 @@ mod tests {
         g.aim(&[("a", r(0.0, 0.0, 600.0, 10.0)), ("b", r(0.0, 22.0, 600.0, 10.0))], t0 + MS(50));
         for ms in 50..600 {
             assert!(g.at(t0 + MS(ms)).iter().all(|s| s.rect.x + s.rect.w <= 600.01), "{ms}");
+        }
+    }
+
+    #[test]
+    fn motion_that_is_turned_off_on_the_way_ends_there_and_then() {
+        let (t0, a, b) = (Instant::now(), r(0.0, 0.0, 10.0, 10.0), r(20.0, 0.0, 10.0, 10.0));
+        let places = [("b", a), ("c", b)];
+        // While one goes, while one moves, while one waits to come and while it comes.
+        for ms in [0, 60, 150, 300, 420] {
+            let mut g = Glide::new(M);
+            g.aim(&[("a", a), ("b", b)], t0);
+            g.aim(&places, t0);
+            let now = t0 + MS(ms);
+            assert!(!g.still(now));
+            g.set_unit(Duration::ZERO);
+            assert!(g.still(now), "{ms}");
+            let all = g.at(now);
+            assert_eq!(all.iter().map(|s| (s.key, s.rect)).collect::<Vec<_>>(), places, "{ms}");
+            assert!(all.iter().all(|s| s.seen == 1.0 && !s.moves && !s.gone), "{ms}: {all:?}");
+            // And on again: the next change moves.
+            g.set_unit(M);
+            g.aim(&[("b", b), ("c", a)], now);
+            assert!(!g.still(now));
         }
     }
 

@@ -6,7 +6,8 @@
 use crate::model::{Modal, Model};
 use crate::{open, runtime, Command, Part, View};
 use std::collections::BTreeMap;
-use std::os::unix::fs::MetadataExt;
+use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -17,6 +18,10 @@ const LOOK: Duration = Duration::from_millis(250);
 const CALM: Duration = Duration::from_secs(1);
 /// A view is a page of text.
 const MOST: u64 = 256 << 10;
+/// So many looks without the file, and the person is told: a second.
+const GONE: u32 = 4;
+/// `open` does not wait for the other end of a pipe (Linux, both architectures of the product).
+const O_NONBLOCK: i32 = 0o4000;
 /// What the line of results calls it.
 const LABEL: &str = "view file";
 
@@ -32,6 +37,8 @@ pub struct Live {
     /// The file is not as it was at the last look: it is read when it has stayed so for one more,
     /// so that half a file is never taken.
     changing: Option<Stamp>,
+    /// Looks in a row that did not find it.
+    missing: u32,
     /// The commands the person has accepted, by opening the view or with a yes.
     accepted: BTreeMap<String, String>,
     /// Those they have said no to: not asked about again while the view is open.
@@ -73,9 +80,31 @@ fn commands(view: &View) -> BTreeMap<String, String> {
     all
 }
 
-fn stamp(path: &Path) -> Option<(Stamp, u64)> {
-    let m = std::fs::metadata(path).ok().filter(|m| m.is_file())?;
-    Some(((m.ino(), m.len(), m.mtime(), m.mtime_nsec()), m.len()))
+fn stamp_of(m: &std::fs::Metadata) -> Stamp {
+    (m.ino(), m.len(), m.mtime(), m.mtime_nsec())
+}
+
+fn stamp(path: &Path) -> std::io::Result<Stamp> {
+    std::fs::metadata(path).map(|m| stamp_of(&m))
+}
+
+/// The text of a view, never more than `MOST` of it in memory, and what the file was that it came
+/// from. What is opened is looked at, not what had the name a moment ago; a pipe with that name does
+/// not hold the view.
+fn read(path: &Path) -> Result<(Stamp, String), String> {
+    let say = |e: std::io::Error| e.to_string();
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path).map_err(say)?;
+    let meta = file.metadata().map_err(say)?;
+    if !meta.is_file() {
+        return Err("it is not a file any more".into());
+    }
+    let mut text = vec![];
+    file.take(MOST + 1).read_to_end(&mut text).map_err(say)?;
+    if text.len() as u64 > MOST {
+        return Err("it is too long for a view".into());
+    }
+    let text = String::from_utf8(text).map_err(|_| "it is not text".to_string())?;
+    Ok((stamp_of(&meta), text))
 }
 
 impl Live {
@@ -84,9 +113,10 @@ impl Live {
         Live {
             path: path.to_path_buf(),
             text,
-            stamp: stamp(path).map(|s| s.0),
+            stamp: stamp(path).ok(),
             next: None,
             changing: None,
+            missing: 0,
             accepted: commands(view),
             refused: BTreeMap::new(),
             asked: None,
@@ -121,8 +151,18 @@ impl Live {
             return false;
         }
         self.next = Some(now + LOOK);
-        // Gone, as between two names: the next look may find it.
-        let Some((is, long)) = stamp(&self.path) else { return false };
+        let is = match stamp(&self.path) {
+            Ok(is) => is,
+            // Between two names of an editor it is gone for a moment. Said once, when it stays so.
+            Err(e) => {
+                self.missing = self.missing.saturating_add(1);
+                if self.missing == GONE {
+                    model.say(LABEL, format!("the view stays as it was: {e}"), now);
+                }
+                return false;
+            }
+        };
+        self.missing = 0;
         if self.stamp == Some(is) {
             self.changing = None;
             return false;
@@ -130,17 +170,14 @@ impl Live {
         if self.changing.replace(is) != Some(is) {
             return false;
         }
-        let text = match std::fs::read_to_string(&self.path) {
-            Ok(_) if long > MOST => Err("it is too long for a view".to_string()),
-            Ok(t) => Ok(t),
-            Err(e) => Err(e.to_string()),
-        };
-        let text = match text {
-            Ok(t) if t == self.text => {
+        let text = match read(&self.path) {
+            // Changed once more since the look: then the next one decides.
+            Ok((was, _)) if was != is => return false,
+            Ok((_, t)) if t == self.text => {
                 self.stamp = Some(is);
                 return false;
             }
-            Ok(t) => t,
+            Ok((_, t)) => t,
             Err(why) => {
                 self.stamp = Some(is);
                 model.say(LABEL, format!("not taken: {why}"), now);
@@ -392,11 +429,36 @@ mod tests {
         t.write("view \"V\"\ntable t <- cat @D/rows | cols n\nbutton \"B\" -> true {nobody}\n");
         assert!(!t.wait() && t.said().contains("not taken: line 3"), "{}", t.said());
         std::fs::remove_file(&t.file).unwrap();
+        t.live.look(&mut t.m, t.now + LOOK);
+        assert!(!t.said().contains("stays as it was"), "one look without it is an editor at work");
         assert!(!t.wait() && t.sel().as_deref() == Some("a"));
+        assert!(t.said().contains("the view stays as it was: No such file"), "{}", t.said());
         t.write(&A.replace("\"V\"", "\"W\""));
         assert!(t.wait() && t.m.view.title == "W");
         std::fs::write(&t.file, format!("view \"L\"\n{}", "# \n".repeat(100_000))).unwrap();
         assert!(!t.wait() && t.said().contains("too long"), "{}", t.said());
+        // A pipe with the name: nobody writes into it, and nobody waits for that.
+        std::fs::remove_file(&t.file).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&t.file).status().unwrap().success());
+        assert!(!t.wait() && t.said().contains("not a file any more") && t.m.view.title == "W", "{}", t.said());
+    }
+
+    #[test]
+    fn no_more_is_read_than_a_view_can_be() {
+        let dir = std::env::temp_dir().join(format!("vw-live-{}-read", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("v");
+        std::fs::write(&f, vec![b'#'; MOST as usize]).unwrap();
+        assert_eq!(read(&f).map(|(s, t)| (s.1, t.len() as u64)), Ok((MOST, MOST)));
+        // 1 TiB with no block on the disk: reading all of it would end this test.
+        std::fs::File::create(&f).unwrap().set_len(1 << 40).unwrap();
+        assert_eq!(read(&f), Err("it is too long for a view".into()));
+        // A file that says it is empty and is not, as those of the kernel are: the length it has is not asked.
+        assert!(read(Path::new("/proc/self/status")).is_ok_and(|(s, t)| s.1 == 0 && !t.is_empty()));
+        std::fs::write(&f, [0xff, 0xfe]).unwrap();
+        assert_eq!(read(&f), Err("it is not text".into()));
+        assert_eq!(read(&dir), Err("it is not a file any more".into()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
