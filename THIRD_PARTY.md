@@ -234,6 +234,10 @@ it.
 | `swaybar` | MIT | sway | https://swaywm.org/ | desktop |
 | `swaybg` | MIT | swaybg | https://swaywm.org/ | desktop |
 | `swaybg-openrc` | MIT | swaybg | https://swaywm.org/ | desktop |
+| `swayidle` | MIT | swayidle | https://swaywm.org/ | desktop |
+| `swayidle-openrc` | MIT | swayidle | https://swaywm.org/ | desktop |
+| `swaylock` | MIT | swaylock | https://swaywm.org/ | desktop |
+| `swaylock-openrc` | MIT | swaylock | https://swaywm.org/ | desktop |
 | `swaynag` | MIT | sway | https://swaywm.org/ | desktop |
 | `tmux` | ISC | tmux | https://tmux.github.io | core-vm, core-hw, desktop |
 | `tzdata` | Public-Domain | tzdata | https://www.iana.org/time-zones | core-vm, core-hw, desktop |
