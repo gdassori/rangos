@@ -1,5 +1,6 @@
 mod catalog;
 mod run;
+mod save;
 mod sandbox;
 mod tui;
 
@@ -8,7 +9,7 @@ use std::process::ExitCode;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage: vw check <file.view>...\n       {}\n       vw preview [--] <file.view | name>\n       vw list [--match <words>...]\n       vw cmd check <file.cmd|directory>...\n       {}",
+        "usage: vw check <file.view>...\n       {}\n       vw preview [--] <file.view | name>\n       vw list [--match <words>...]\n       vw save <name>\n       vw cmd check <file.cmd|directory>...\n       {}",
         &run::USAGE["usage: ".len()..],
         &catalog::USAGE["usage: ".len()..]
     );
@@ -29,6 +30,13 @@ fn main() -> ExitCode {
             None => usage(),
         },
         Some("list") => list_views(&args[1..]),
+        Some("save") if args.len() == 2 => match save::save(&args[1]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("vw save: {}", view_core::sanitize::line(&e));
+                ExitCode::from(1)
+            }
+        },
         Some("catalog") => match catalog::main(&args[1..]) {
             Some(code) => ExitCode::from(code),
             None => usage(),
