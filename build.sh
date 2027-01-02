@@ -845,7 +845,7 @@ builddate = $EPOCH
 size = 0
 arch = noarch
 origin = $stub
-license = MIT
+license = Apache-2.0
 provides = initramfs-generator
 datahash = $datahash
 EOF

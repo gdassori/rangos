@@ -3,7 +3,7 @@ name = "rang-cli"
 version = "0.1.0"
 edition = "2021"
 description = "rang/ao dispatcher skeleton (T03.10)"
-license = "MIT"
+license = "Apache-2.0"
 
 [lib]
 name = "rangcli"
