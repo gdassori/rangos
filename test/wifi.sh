@@ -6,12 +6,16 @@
 # Checked:
 #   - the unprivileged user joins with `nmcli --ask device wifi connect`: `nmcli -t device` shows
 #     wlan0:wifi:connected and wlan0 has an address of the namespace; a wrong passphrase is
-#     refused in words before;
+#     refused in words before, and the installer then asks for another one;
 #   - out of range and back in range, it joins again by itself, if the last scan is over half a
 #     minute old when the link is lost. The other case mostly fails (F116): it is measured, one
 #     line that is neither ok nor FAIL;
 #   - the installer joins an open network whose name begins with a dash, and carries it over, twice
-#     with the same answer; of a network whose name is not UTF-8 it says that it cannot be joined;
+#     with the same answer; of a network whose name is not UTF-8 it says that it cannot be joined,
+#     and of one that is not there that it is not in reach;
+#   - a passphrase typed for longer than the 90 s of nmcli joins, and nothing of it, nor of one that
+#     is left with Ctrl-C, is shown or reaches the next program on the terminal (F174); when iwd
+#     hangs, the installer says that the time was over;
 #   - the installer's wizard lists the networks and joins the selected one (WPA3), also after a
 #     mistyped passphrase;
 #   - what the installer carries over to the disk is enough to join by itself at a first start;
@@ -78,9 +82,10 @@ if [ "${1:-}" = guest ]; then
 	tm() { su -s /bin/sh "$tty_user" -c "TERM=xterm tmux -u -f /dev/null -L wifi $1"; }
 	screen() { tm "capture-pane -p -t t"; }
 	shows() { screen | grep -qF -- "$1"; }
-	# The question of nmcli, not answered yet.
+	# The question of nmcli or of the installer, not answered yet.
 	asks() { screen | grep -q '^Password (.*): *$'; }
 	type_in() { tm "load-buffer /tmp/$1" && tm "paste-buffer -d -t t" && tm "send-keys -t t Enter"; }
+	keys() { tm "send-keys -t t $1"; sleep 0.5; }
 	close() { tm kill-server; rm -f /tmp/right /tmp/wrong; }
 	show() { screen | sed -e '/^$/d' -e 's/^/  | /'; }
 
@@ -130,7 +135,14 @@ if [ "${1:-}" = guest ]; then
 	check "a wrong passphrase is refused, in words" eval \
 		'shows "Error: Connection activation failed" && no shows RC=0 && no connected "$net"'
 	show; close
-	# The profile of the refused attempt keeps what was typed: it is deleted first.
+	term root "/usr/libexec/os/installer-wifi join \"$net\"; echo RC=\$?; sleep 1000"
+	check "the installer asks anew where the saved passphrase was refused, and joins" eval \
+		'within 60 asks && type_in right && within 60 shows RC=0 && connected "$net"'
+	show; close
+	term root "/usr/libexec/os/installer-wifi join \"$net\"; echo RC=\$?; sleep 1000"
+	check "it joins a saved network without a question" eval 'within 60 shows RC=0 && no shows Password'
+	show; close
+	# For nmcli the profile of the refused attempt has to go: it keeps what was typed.
 	su -s /bin/sh "$user" -c "nmcli connection delete \"$net\"" >/dev/null
 	connect right
 	check "the right one joins the WPA2 network" shows RC=0
@@ -188,11 +200,35 @@ if [ "${1:-}" = guest ]; then
 	term root "installer wifi-join --ssid=\$(printf %b caf\\\\0351); installer ask; echo RC=\$?; sleep 1000"
 	check "and who asks for it is told that it cannot be joined" within 30 shows "no network with such a name can be joined here"
 	show; close
+	term root "installer wifi-join --ssid=none$open; installer ask; echo RC=\$?; sleep 1000"
+	check "of a network that is not there it says so" within 30 shows "no network of this name is in reach"
+	show; close
 	rm -rf /run/installer
+
+	echo "== a passphrase typed for longer than nmcli waits"
+	head -c 10 right > half1; tail -c +11 right > half2
+	{ cat half1; echo; cat half2; echo; } > halves
+	half() { tm "load-buffer /run/kit/$1" && tm "paste-buffer -d -t t"; }
+	# cat comes next on the terminal: what is typed then is there twice, from the terminal and from it.
+	join() { term root "/usr/libexec/os/installer-wifi join \"$net\"; echo RC=\$?; exec cat"; within 60 asks && half half1; }
+	join
+	sleep 95
+	half half2; keys Enter
+	check "it joins the network" eval 'within 60 shows RC=0 && within 30 joined "$net" 1'
+	check "nothing of it is on the screen" no eval 'screen | grep -qF -f halves'
+	show; close
+	nmcli connection delete "$net" >/dev/null
+	join
+	keys C-c
+	check "Ctrl-C ends the question" within 10 shows RC=1
+	keys after-it; keys Enter
+	check "after it the terminal shows what is typed, and the next program has nothing from before" eval \
+		'[ "$(screen | grep -cx after-it)" = 2 ] && no eval "screen | grep -qF -f halves"'
+	check "and no profile is left" no eval 'nmcli -g type connection show | grep -q wireless'
+	show; close
 
 	echo "== the installer's wizard"
 	term root "/usr/libexec/os/installer-wizard; sleep 1000"
-	keys() { tm "send-keys -t t $1"; sleep 0.5; }
 	# choose: the row of the WPA3 network, then the button.
 	choose() {
 		n=40
@@ -217,6 +253,13 @@ if [ "${1:-}" = guest ]; then
 	check "the only Wi-Fi profile is this network's, with its plain name and the passphrase" eval \
 		'[ "$(nmcli -e no -g type,name connection show | grep ^802-11-wireless:)" = "802-11-wireless:$net3" ] &&
 			grep -rqF -f right /etc/NetworkManager/system-connections'
+	show; close
+
+	echo "== iwd hangs"
+	kill -STOP $(pidof iwd)
+	term root "installer wifi-join --ssid=\"$net\"; installer ask; echo RC=\$?; sleep 1000"
+	check "the installer says that the time was over" within 130 shows "the time for it was over; try again"
+	kill -CONT $(pidof iwd)
 	show; close
 
 	echo "== the first start of the installed system"
@@ -343,9 +386,9 @@ $HIDDEN
 another line" ]
 # The guest's own limit is under CMD_TIMEOUT, so that what it printed is seen in any case.
 out=$(GUEST_FILES="$right:/run/right $wrong:/run/wrong $conf:/run/hostapd.conf" \
-	EXTRA_DISK="$kitimg" IMAGE="$hw/$PRODUCT_ID.efi" CMD_TIMEOUT=900 test/run.sh \
+	EXTRA_DISK="$kitimg" IMAGE="$hw/$PRODUCT_ID.efi" CMD_TIMEOUT=1200 test/run.sh \
 	"mkdir /run/kit && cd /run/kit && tar -xf /dev/vda && mv /run/right /run/wrong /run/hostapd.conf . &&
-	{ timeout 840 sh wifi.sh guest '$DEFAULT_USER' '$net' '$net3' '$open' > output 2>&1; sh wifi.sh hide right wrong < output; }" 2>&1 |
+	{ timeout 1140 sh wifi.sh guest '$DEFAULT_USER' '$net' '$net3' '$open' > output 2>&1; sh wifi.sh hide right wrong < output; }" 2>&1 |
 	hide "$right" "$wrong")
 printf '%s\n' "$out"
 # printed <pattern>: a line of the guest's output matches it.
