@@ -195,5 +195,7 @@ pub fn live(m: &mut Machine, report: &mut Report) -> Result<(), String> {
     report.check("T08.25: its key tells it in a notification, and nothing is locked", told && !d.locked() && d.lockers().is_empty(), &d.told());
     let args = root(&["sh", "-c", "tr '\\0' ' ' < /proc/$(pgrep -x swayidle)/cmdline"])?;
     report.check("T08.25: idle it goes dark and does not lock", args.contains("output * power off") && !args.contains("rang lock timeout") && !args.contains(" lock /usr/bin/rang lock"), &args);
+    // The checks that come after this one look at the whole screen.
+    d.run("makoctl dismiss --all")?;
     Ok(())
 }
