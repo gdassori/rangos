@@ -42,6 +42,8 @@ mkdir -p $T/pkg /stub /usr/libexec/os /etc/os /usr/share/testos/keyboard/maps $T
 tar -xzf $F/tzdata.apk -C $T/pkg 2>/dev/null
 Z=$T/pkg/usr/share/zoneinfo
 printf 'ID=testos\nPRETTY_NAME="Test"\n' > /etc/os-release
+# The mirror and the branch of the medium, which the installer wants before it changes anything (F35).
+printf 'ALPINE_MIRROR=https://example.org/alpine\nALPINE_BRANCH=v0\n' > /etc/os/apps-sysroot.conf
 sed -e "s#/sys/#$T/sys/#g" -e "s#/proc/cpuinfo#$T/cpuinfo#g" /src/overlay/usr/sbin/installer > /usr/sbin/installer
 chmod 755 /usr/sbin/installer
 : > $T/cpuinfo

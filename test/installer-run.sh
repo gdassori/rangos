@@ -27,7 +27,8 @@ if [ -z "${INSTALLER_RUN_FIXTURE:-}" ]; then
 	src=$(cd "${1:-$ROOT/overlay}" && pwd)
 	# Without the two capabilities that let root read any file: "unreadable" is then real.
 	exec docker run --rm --network none --cap-drop DAC_OVERRIDE --cap-drop DAC_READ_SEARCH \
-		-e INSTALLER_RUN_FIXTURE=1 -v "$src":/src:ro -v "$TESTDIR/installer-run.sh":/installer-run.sh:ro \
+		-e INSTALLER_RUN_FIXTURE=1 -e ALPINE_MIRROR="$ALPINE_MIRROR" -e ALPINE_BRANCH="$ALPINE_BRANCH" \
+		-v "$src":/src:ro -v "$TESTDIR/installer-run.sh":/installer-run.sh:ro \
 		"alpine:${ALPINE_BRANCH#v}" sh /installer-run.sh
 fi
 
@@ -40,6 +41,7 @@ has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 
 mkdir -p $F /stub /usr/libexec/os /dev/mapper /etc/os
 printf 'ID=testos\nPRETTY_NAME="Test"\n' > /etc/os-release
+mkdir -p /etc/os; printf 'ALPINE_MIRROR=%s\nALPINE_BRANCH=%s\n' "$ALPINE_MIRROR" "$ALPINE_BRANCH" > /etc/os/apps-sysroot.conf
 # The two scripts as they are, except that they read a made-up /sys, and a made-up processor
 # without a name (T11.20: the installer picks its microcode, whatever machine this runs on).
 : > $F/cpuinfo

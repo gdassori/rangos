@@ -29,6 +29,7 @@ has() { case "$1" in *"$2"*) return 0 ;; *) return 1 ;; esac; }
 
 mkdir -p $F/sys/bus/pci/devices $F/sys/bus/usb/devices /stub /usr/libexec/os /etc/os /usr/share/testos
 printf 'ID=testos\nPRETTY_NAME="Test"\n' > /etc/os-release
+mkdir -p /etc/os; printf 'ALPINE_MIRROR=%s\nALPINE_BRANCH=%s\n' "$ALPINE_MIRROR" "$ALPINE_BRANCH" > /etc/os/apps-sysroot.conf
 sed -e 's#/sys/#/fix/sys/#g' -e 's#/proc/cpuinfo#/fix/cpuinfo#g' /src/overlay/usr/sbin/installer > /usr/sbin/installer
 chmod 755 /usr/sbin/installer
 : > $F/cpuinfo
