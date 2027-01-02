@@ -22,6 +22,8 @@ use std::os::unix::fs::DirBuilderExt;
 const EXIT_NO_VERDICT: u8 = 4;
 const KERNEL: &str = "/usr/share/kernel/lts/kernel.release";
 const IMAGE: &str = "/boot/efi/Alpine/linux-lts.efi";
+/// In which boot (by the kernel's id of it) the program that makes the image made the last one.
+const IMAGE_OF: &str = "/var/lib/boot-image/boot";
 /// The most that apk may say, and the longest a look may take for one of its two steps.
 const MOST: usize = 1 << 20;
 const LONGEST: Duration = Duration::from_secs(300);
@@ -84,7 +86,7 @@ apk if that is still at work. A change somebody made in /etc after the cut count
 the update had changed nothing they go on, without a network too, and it no longer counts as cut off.
 If the note is damaged, the changes in /etc that cannot be accounted for are named and not
 committed, and the exit status is 1; it is 1 as well if the end cannot be written down. When a new boot image was
-made, for a new kernel mostly, \\fBapply\\fR and \\fBstatus\\fR say that a restart is needed; if the
+made, for a new kernel or because something else in it changed (APPLY), \\fBapply\\fR and \\fBstatus\\fR say that a restart is needed; if the
 new image could not be made, or the boot loader not be renewed after a change of its package,
 the exit status is 5.
 .PP
@@ -551,7 +553,8 @@ fn restart() -> Option<String> {
         return Some(format!("kernel {installed} is installed, {running} is running"));
     }
     let of = read(done()).lines().nth(2).unwrap_or_default().to_string();
-    (!of.is_empty() && of == this_boot()).then(|| "the boot image was made again since the machine was started".to_string())
+    let image = read(IMAGE_OF);
+    (!of.is_empty() && of == this_boot() || image.trim() == this_boot()).then(|| "the boot image was made again since the machine was started".to_string())
 }
 
 // --- the caller's half -----------------------------------------------------------------------
@@ -730,7 +733,7 @@ pub(super) fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
         // Before the first change: an update that is cut off leaves them for `rang rollback` too.
         hand_over(&dir.0.join("cache"), Path::new(cache::DIR), &|from, to| std::fs::hard_link(from, to), io);
     }
-    let (kernel, image, boot) = (read(KERNEL), image(), boot::before());
+    let (image, boot) = (image(), boot::before());
     let db = installed_db().map_err(unchanged)?;
     let extras = tried_extras(&records_of(&records, None), &b.world, &b.head);
     let resumed = kept.is_some();
@@ -783,7 +786,13 @@ pub(super) fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
         }
     };
     cache::keep("rang update apply", &was, io);
-    let (kernel_new, image_new) = (read(KERNEL) != kernel, self::image() != image);
+    // What is left to do may be of the image too: it is made when nothing is.
+    let no_image = if ok && left.is_empty() {
+        boot::follow("rang update apply", &boot, false, io)
+    } else {
+        boot::look("rang update apply", &boot, resumed && boot::owed().is_some(), io)
+    };
+    let image_new = self::image() != image;
     let said = recorded.message.trim_start_matches("update: ").to_string();
     // A restart that an update before this one asked for is still due.
     let last = format!("{}\n{said}\n{}\n", now(), if image_new || restart().is_some() { this_boot() } else { String::new() });
@@ -797,12 +806,7 @@ pub(super) fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     if let Some(why) = &restart {
         io.say(&format!("rang update apply: restart needed: {why}"));
     }
-    // What the one that was cut off did about the image is not known.
-    let none_of_it = !image_new && (kernel_new || resumed && other_kernel().is_some());
-    let no_image = loader::renew("rang update apply", io) | (none_of_it || boot::look("rang update apply", &boot, resumed && boot::owed().is_some(), io));
-    if none_of_it {
-        io.fail(&format!("rang update apply: no boot image was made of the new kernel {}: the machine may still start the one before. As root, /usr/libexec/os/boot-image makes it, or says why it cannot", read(KERNEL).trim()));
-    }
+    let no_image = loader::renew("rang update apply", io) | no_image;
     let mut problems = Vec::new();
     if !ok || !left.is_empty() {
         let what = if left.is_empty() { "apk reports an error".into() } else { format!("apk could not do all of it; not done: {}", count_and_names(&left)) };

@@ -12,6 +12,7 @@
 //! - `rebuild-...` (T11.19, test/rebuild.sh): a machine installed from the `/etc` repository of another
 //!   one; see `rebuild`.
 //! - `loader-...` (F147, test/loader-upgrade.sh): the boot loader on the ESP and its package; see `loader`;
+//! - `image-...` (F90, F178, test/loader-upgrade.sh): the boot image and the packages in it; see `image`;
 //! - `repeat-...` (T10.15, test/rebuild.sh repeat): a machine made again from its repository, compared
 //!   file by file; see `repeat`;
 //! - `net-pack...` (F167, F169, test/net-medium.sh): the network pack of the medium, when its last step
@@ -24,6 +25,7 @@
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
+mod image;
 mod lateiwd;
 mod loader;
 mod machine;
@@ -97,6 +99,8 @@ fn main() -> ExitCode {
         "loader-goes-on" => loader::goes_on(&m, &mut report),
         "loader-ends" => loader::ends_it(&mut report),
         "loader-follows" => loader::follows(&mut report),
+        "image-follows" => image::follows(&mut report),
+        "image-starts" => image::starts(&mut report),
         "repeat-first" => repeat::first(account, &mut report),
         "repeat-change" => repeat::change(&mut report),
         "repeat-back" => repeat::back(&mut report),

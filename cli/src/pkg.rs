@@ -84,6 +84,7 @@ use std::time::{Duration, Instant};
 mod boot;
 mod branch;
 mod cache;
+mod inputs;
 mod loader;
 pub mod rollback;
 mod settle;
@@ -943,7 +944,9 @@ fn elevate(who: &str, words: &[&str], io: &mut Io) -> u8 {
 /// `ao-priv <add|try|rm> [--json] [--promote] [--] <name>...`, `ao-priv apply [--commit]
 /// [--json]`, `ao-priv diff [--json]` (module `diff`; reads only), `ao-priv generations` and
 /// `ao-priv rollback` (module `rollback`), `ao-priv update [--json] <digest>` (module
-/// `update`), `ao-priv gc`, `ao-priv boot-loader` (module `loader`; for the hook of apk), the
+/// `update`), `ao-priv gc`, `ao-priv boot-loader` and `ao-priv boot-image` (modules `loader` and
+/// `boot`; for the hook of apk), `ao-priv boot-esp` and `ao-priv boot-inputs [<tree>]` (for
+/// `/usr/libexec/os/boot-image`; they only answer), the
 /// `ao-priv etc-commit -- <message>` of `rang priv`,
 /// `ao-priv etc-bundle` of `rang remote` (module `remote`; reads only), and the internal
 /// `ao-priv watch <pid> <starttime>` and `ao-priv world-lock` (prints the lock file for the
@@ -955,9 +958,9 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         Some("add") => Some(Verb::Add),
         Some("try") => Some(Verb::Try),
         Some("rm") => Some(Verb::Rm),
-        Some("apply" | "boot-loader" | "diff" | "gc" | "generations" | "rollback" | "watch" | "world-lock" | "etc-commit" | "etc-bundle" | "update") => None,
+        Some("apply" | "boot-esp" | "boot-image" | "boot-inputs" | "boot-loader" | "diff" | "gc" | "generations" | "rollback" | "watch" | "world-lock" | "etc-commit" | "etc-bundle" | "update") => None,
         _ => {
-            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv generations [--all] [--json] | ao-priv rollback [--json] <generation> | ao-priv update [--json] <digest> | ao-priv gc | ao-priv boot-loader");
+            let _ = writeln!(err, "usage: ao-priv {{add|try|rm}} [--json] [--promote] [--] <package>... | ao-priv apply [--commit] [--json] | ao-priv diff [--json] | ao-priv generations [--all] [--json] | ao-priv rollback [--json] <generation> | ao-priv update [--json] <digest> | ao-priv gc | ao-priv boot-loader | ao-priv boot-image");
             return 2;
         }
     };
@@ -1003,6 +1006,12 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
         } else if args[0] == "boot-loader" && args.len() == 1 {
             // The hook of apk calls this, in the middle of whoever holds the lock of the packages.
             boot_status(loader::renew("boot-loader", &mut io))
+        } else if args[0] == "boot-image" && args.len() == 1 {
+            boot_status(boot::follow_apk(&mut io))
+        } else if args[0] == "boot-esp" && args.len() == 1 {
+            answer(loader::is_ours().map(|()| String::new()), &mut io)
+        } else if args[0] == "boot-inputs" && args.len() <= 2 {
+            answer(args.get(1).map_or_else(inputs::made_with, |tree| inputs::of_image(Path::new(tree))), &mut io)
         } else if args[0] == "gc" && args.len() == 1 {
             gc(None, &mut io)
         } else if args[0] == "watch" && args.len() == 3 {
@@ -1022,6 +1031,20 @@ pub fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8
     };
     let mut io = Io { out, err, json: req.json };
     run_request(&req, &mut io)
+}
+
+/// The answer to a question of `/usr/libexec/os/boot-image`, or why there is none.
+fn answer(said: Result<String, String>, io: &mut Io) -> u8 {
+    match said {
+        Ok(text) => {
+            let _ = write!(io.out, "{text}");
+            0
+        }
+        Err(why) => {
+            io.fail(&why);
+            1
+        }
+    }
 }
 
 /// The lock file. `/run` is root's, and so is the directory made in it.
@@ -1079,7 +1102,7 @@ fn run_request(req: &Request, io: &mut Io) -> u8 {
         Verb::Try => do_try(&req.names, io),
         Verb::Rm => do_rm(&req.names, io),
     };
-    let not_booted = boot::look("ao", &image, false, io) | (result.is_ok() && loader::renew("ao", io));
+    let not_booted = boot_follows("ao", &image, result.is_ok(), false, io);
     match result {
         Ok(commit) => {
             if has_repo() {
@@ -1103,6 +1126,12 @@ fn run_request(req: &Request, io: &mut Io) -> u8 {
             1
         }
     }
+}
+
+/// At the end of an operation of `who`: the boot image and the boot loader follow what was done.
+/// True when this machine still starts with what it had.
+fn boot_follows(who: &str, before: &boot::Before, done: bool, insists: bool, io: &mut Io) -> bool {
+    if done { boot::follow(who, before, insists, io) | loader::renew(who, io) } else { boot::look(who, before, false, io) }
 }
 
 /// The exit status of an operation that is done and recorded.
@@ -2588,13 +2617,7 @@ fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
     };
     let (image, was) = (boot::before(), installed_pkgs().unwrap_or_default());
     let result = do_apply(a.commit, io);
-    // An image that was owed before: this is the command that makes it.
-    let again = result.is_ok() && boot::owed().is_some_and(|k| image.kernel == Some(k));
-    if again {
-        io.say("rang apply: the boot image could not be made before: making it now");
-    }
-    let failed = again && !boot::make(io);
-    let not_booted = boot::look("rang apply", &image, failed, io) | (result.is_ok() && loader::renew("rang apply", io));
+    let not_booted = boot_follows("rang apply", &image, result.is_ok(), true, io);
     match result {
         Ok(done) => {
             cache::keep("rang apply", &was, io);
@@ -3009,7 +3032,15 @@ fn do_promote(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
 /// (its watcher, when the session has ended); without, everything still being tried
 /// (`ao-priv gc`: the service `os-try-gc`, at boot and on request).
 fn gc(owner: Option<&str>, io: &mut Io) -> u8 {
-    let collected = lock_settled("ao", io).and_then(|_lock| collect(owner, io));
+    let collected = lock_settled("ao", io).and_then(|_lock| {
+        let (image, was) = (boot::before(), installed_pkgs());
+        collect(owner, io)?;
+        // What a try has put into the boot image goes with it. That is no failure of this.
+        if installed_pkgs() != was {
+            boot_follows("ao", &image, true, false, io);
+        }
+        Ok(())
+    });
     match collected {
         Ok(()) => 0,
         Err(msg) => {

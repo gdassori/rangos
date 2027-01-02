@@ -23,15 +23,15 @@ use std::process::{Command, Stdio};
 const SOURCE: &str = "/usr/lib/systemd/boot/efi/systemd-bootx64.efi";
 const FALLBACK: &str = "/boot/efi/EFI/BOOT/BOOTX64.EFI";
 const MAIN: &str = "/boot/efi/EFI/systemd/systemd-bootx64.efi";
-const HOOK: [&str; 2] = ["/lib/apk/commit_hooks.d/50-boot-loader", "/root/50-boot-loader"];
-const CHECKED: [&str; 2] = ["/run/esp.checked", "/run/esp.checked.t"];
+pub const HOOK: [&str; 2] = ["/lib/apk/commit_hooks.d/50-boot-loader", "/root/50-boot-loader"];
+pub const CHECKED: [&str; 2] = ["/run/esp.checked", "/run/esp.checked.t"];
 const WORLD: &str = "/etc/apk/world";
 const FILLER: &str = "/boot/efi/filler";
 /// The version of before, kept for the next start.
 const FIRST: &str = "/root/loader.first";
 const RENEWED: &str = "the boot loader was renewed";
 
-fn sh(script: &str) -> Result<String, String> {
+pub fn sh(script: &str) -> Result<String, String> {
     root(&["sh", "-euc", script])
 }
 
@@ -39,7 +39,7 @@ fn write(path: &str, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|e| format!("{path}: {e}"))
 }
 
-fn rename([from, to]: [&str; 2]) -> Result<(), String> {
+pub fn rename([from, to]: [&str; 2]) -> Result<(), String> {
     root(&["mv", from, to]).map(drop)
 }
 
@@ -104,7 +104,7 @@ fn started(want: &str, path: &str) -> Result<(), String> {
     if secure == "1" && info == want && here.eq_ignore_ascii_case(path) { Ok(()) } else { Err(format!("SecureBoot: {secure:?}\nLoaderInfo: {info:?}\nLoaderImageIdentifier: {from:?}\nexpected: {want:?} from {path}")) }
 }
 
-fn ends(ran: &Ended, code: i32, words: &str) -> Result<(), String> {
+pub fn ends(ran: &Ended, code: i32, words: &str) -> Result<(), String> {
     if ran.code == Some(code) && ran.said.contains(words) { Ok(()) } else { Err(format!("expected: exit status {code}, and: {words}\n{}", ran.told())) }
 }
 
@@ -117,13 +117,36 @@ fn one_document(argv: &[&str]) -> Result<(), String> {
     if out.status.success() && one.code == Some(0) && errors.contains(&format!("boot-loader: {RENEWED}")) { Ok(()) } else { Err(format!("{}\nstdout:\n{said}\nstderr:\n{errors}\njq: {}", out.status, one.told())) }
 }
 
-fn is(report: &mut Report, what: &str, result: Result<(), String>) {
+pub fn is(report: &mut Report, what: &str, result: Result<(), String>) {
     report.check(what, result.is_ok(), &result.err().unwrap_or_default());
 }
 
-/// The world file asks for that version of the package, or for any. All of `/etc` is committed.
-fn world(version: &str) -> Result<(), String> {
-    sh(&format!("sed -i 's/^systemd-boot.*/systemd-boot{version}/' {WORLD}; grep -q '^systemd-boot' {WORLD}; git -C /etc add -A; git -C /etc commit -q -m 'the boot loader'")).map(drop)
+/// The world file asks for that version of a package in it, or for any. All of `/etc` is committed.
+pub fn world(package: &str, version: &str) -> Result<(), String> {
+    sh(&format!("sed -i 's/^{package}\\([=<>~].*\\)\\?$/{package}{version}/' {WORLD}; grep -q '^{package}{version}$' {WORLD}; git -C /etc add -A; git -C /etc commit -q -m 'another {package}'")).map(drop)
+}
+
+/// A version of a package that the repositories have and that is not installed.
+pub fn other_version(package: &str) -> Result<String, String> {
+    let listed = root(&["apk", "list", "-a", package])?;
+    let here = root(&["apk", "list", "-I", package])?;
+    let name = |l: &str| l.split(' ').next().unwrap_or_default().trim_start_matches(&format!("{package}-")).to_string();
+    listed.lines().map(name).find(|v| !v.is_empty() && *v != name(&here)).ok_or(format!("no other version of {package}:\n{listed}"))
+}
+
+/// The ESP has no room, until this is dropped.
+pub struct Full;
+
+impl Drop for Full {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(FILLER);
+    }
+}
+
+pub fn fill() -> Result<Full, String> {
+    let free: u64 = sh("stat -f -c '%a %S' /boot/efi | { read -r a s; echo $((a * s / 1024)); }")?.trim().parse().map_err(|e| format!("the free space: {e}"))?;
+    sh(&format!("dd if=/dev/zero of={FILLER} bs=1024 count={} 2>/dev/null; sync", free - 100))?;
+    Ok(Full)
 }
 
 fn head() -> Result<String, String> {
@@ -146,12 +169,14 @@ pub fn prepare(report: &mut Report) -> Result<(), String> {
     let first = version(SOURCE);
     write(FIRST, &first)?;
     is(report, "the installer has put the loader of the package at both paths, signed by this machine", both(&first));
-    let before = stamps()?;
+    let (before, image) = (stamps()?, crate::image::stamp()?);
     let ran = run(&["ao", "--yes", "efitools"])?;
     is(report, "an operation that leaves the package as it is writes nothing there and says nothing of it (0)", ends(&ran, 0, "recorded in /etc").and_then(|()| {
         let now = stamps()?;
         if now == before && !ran.said.contains("boot loader") { Ok(()) } else { Err(format!("{before}\nnow:\n{now}\n{}", ran.told())) }
     }));
+    let after = crate::image::stamp()?;
+    report.check("nor does the first operation after the installation make another boot image (F90)", after == image && !ran.said.contains("boot image"), &format!("{image}\nnow:\n{after}\n{}", ran.told()));
     // The loader gives the firmware the keys it finds here.
     sh(&format!("umask 077; cd {}; t=$(mktemp -d /run/t-keys.XXXXXX); keys=/boot/efi/loader/keys/auto; mkdir -p $keys
 by() {{ sign-efi-sig-list -k $1.key -c $1.crt $2 $t/$2.esl $keys/$2.auth; }}
@@ -168,21 +193,17 @@ pub fn refused(m: &Machine, report: &mut Report) -> Result<(), String> {
     rename(HOOK)?;
     // The branch of Alpine before this one has another version.
     sh("f=/etc/apk/repositories; n=$(sed -n 's|.*/v3\\.\\([0-9]*\\)/main$|\\1|p' $f | head -n 1); sed \"s|/v3\\.$n/|/v3.$((n - 1))/|\" $f > /run/t-older; cat /run/t-older >> $f; apk update -q")?;
-    let listed = root(&["apk", "list", "-a", "systemd-boot"])?;
-    let here = root(&["apk", "list", "-I", "systemd-boot"])?;
-    let name = |l: &str| l.split(' ').next().unwrap_or_default().trim_start_matches("systemd-boot-").to_string();
-    let other = listed.lines().map(name).find(|v| !v.is_empty() && *v != name(&here)).ok_or(format!("no other version of systemd-boot:\n{listed}"))?;
-    world(&format!("={other}"))?;
+    let other = other_version("systemd-boot")?;
+    world("systemd-boot", &format!("={other}"))?;
 
     let before = stamps()?;
     let untouched = || if stamps()? == before { Ok(()) } else { Err(format!("the copies are not what they were:\n{before}\nnow:\n{}", stamps()?)) };
-    let free: u64 = sh("stat -f -c '%a %S' /boot/efi | { read -r a s; echo $((a * s / 1024)); }")?.trim().parse().map_err(|e| format!("the free space: {e}"))?;
-    sh(&format!("dd if=/dev/zero of={FILLER} bs=1024 count={} 2>/dev/null; sync", free - 100))?;
+    let room = fill()?;
     let ran = run(&["rang", "apply"])?;
     is(report, "another version of the package, and no room on the ESP: done and recorded, said with what to do, and the copies are as they were (5)", ends(&ran, 5, "has no room for it").and_then(|()| ends(&ran, 5, "rang apply renews it")).and_then(|()| untouched()));
     let package = version(SOURCE);
-    report.check(&format!("the package is another one now: {package}, was {first}"), package != first && package != "none", &listed);
-    std::fs::remove_file(FILLER).map_err(|e| format!("{FILLER}: {e}"))?;
+    report.check(&format!("the package is another one now: {package}, was {first}"), package != first && package != "none", "");
+    drop(room);
 
     rename(CHECKED)?;
     let ran = run(&["rang", "apply"])?;
@@ -231,13 +252,13 @@ pub fn follows(report: &mut Report) -> Result<(), String> {
     is(report, "the machine starts from the other path too, with the new loader", started(&older, MAIN));
     let generation = head()?;
     let pinned = sh(&format!("sed -n 's/^systemd-boot//p' {WORLD}"))?.trim().to_string();
-    world("")?;
+    world("systemd-boot", "")?;
     let ran = run(&["rang", "update", "apply", "--yes"])?;
     is(report, "rang update apply: both copies are those of the package it brought (0)", ends(&ran, 0, RENEWED).and_then(|()| both(&first)));
     let ran = run(&["rang", "rollback", &generation])?;
     is(report, "rang rollback to the other version: both copies go back with the package (0)", ends(&ran, 0, RENEWED).and_then(|()| both(&older)));
     rename([HOOK[1], HOOK[0]])?;
-    world("")?;
+    world("systemd-boot", "")?;
     let ran = run(&["apk", "upgrade"])?;
     is(report, "an apk upgrade by hand: the hook of apk does it (0)", ends(&ran, 0, RENEWED).and_then(|()| both(&first)));
     let before = stamps()?;
@@ -246,9 +267,9 @@ pub fn follows(report: &mut Report) -> Result<(), String> {
 
     std::fs::remove_file(MAIN).map_err(|e| format!("{MAIN}: {e}"))?;
     is(report, "ao --json, and the hook of apk renews the loader in it: one document, the words of the hook are not in it (0)", one_document(&["ao", "--yes", "--json", "jq"]).and_then(|()| both(&first)));
-    world(&pinned)?;
+    world("systemd-boot", &pinned)?;
     is(report, "rang apply --json: the same (0)", one_document(&["rang", "apply", "--json"]).and_then(|()| both(&older)));
-    world("")?;
+    world("systemd-boot", "")?;
     is(report, "rang update apply --json: the same (0)", one_document(&["rang", "update", "apply", "--yes", "--json"]).and_then(|()| both(&first)));
     Ok(())
 }

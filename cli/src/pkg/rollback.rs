@@ -26,7 +26,8 @@
 //!    lines of accounts in `shadow`. A run that goes on compares every one of them;
 //! 5. the boot image is made again if what it is made of differs (`feeds_image`); the program
 //!    that makes it syncs the ESP. A run that goes on makes it again whenever the
-//!    generations it is between differ in that: it cannot know what the image holds;
+//!    generations it is between differ in that: it cannot know what the image holds. What else
+//!    makes the image old, a package without the kernel, is looked at when all is done (`boot::follow`);
 //! 6. the commit is built (git syncs its objects), its id goes into the note, all is synced,
 //!    then the branch moves. The id in the history is the one proof that the rollback is
 //!    complete: with it 1 to 5 are on the disk. No other commit ends a rollback;
@@ -324,7 +325,11 @@ fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
             let image = boot::before();
             let done = rollback(word, io);
             let failed = done.as_ref().is_ok_and(|d| d.boot_image == Some(false));
-            let not_booted = boot::look("rang rollback", &image, failed, io) | (done.is_ok() && loader::renew("rang rollback", io));
+            // What the two generations have in `/etc` had its image already, if they differ there.
+            let not_booted = match &done {
+                Ok(d) if d.boot_image.is_some() => boot::look("rang rollback", &image, failed, io) | loader::renew("rang rollback", io),
+                _ => boot_follows("rang rollback", &image, done.is_ok(), false, io),
+            };
             match done {
                 Ok(done) => {
                     if a.json {

@@ -1,12 +1,13 @@
 #!/bin/sh
 # F147 end-to-end: the two copies of the boot loader on the ESP of an installed disk follow the
-# package systemd-boot, with Secure Boot on.
+# package systemd-boot, with Secure Boot on. F90 and F178, on the same disk: the boot image follows
+# the packages that go into it, without a new kernel, and is written to no other file system.
 #   test/loader-upgrade.sh   needs out/<PRODUCT_ID>.efi (./build.sh all with TEST_IMAGE=1) and the
 #                            network: the other version is that of Alpine's branch before this one
 #
-# test/mkinstalled.sh builds a disk through `installer run`; test/loader_upgrade.py starts it six
+# test/mkinstalled.sh builds a disk through `installer run`; test/loader_upgrade.py starts it eight
 # times and switches it off by force, twice in the middle of the work. What is done in the machine,
-# and every check, is test/guest-check (src/loader.rs), built here. A stop at every other step is in
+# and every check, is test/guest-check (src/loader.rs, src/image.rs), built here. A stop at every other step is in
 # the unit tests of cli/src/pkg/loader.rs.
 #
 # Secrets (F30) are only ever in mode-600 files under out/test, removed at the end.

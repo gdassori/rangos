@@ -284,8 +284,12 @@ mount "/dev/${other}1" /run/clone/to/boot/efi
 mount --bind /dev /run/clone/to/dev
 mount -t proc proc /run/clone/to/proc
 mount -t sysfs sysfs /run/clone/to/sys
+# The copy of the ESP has the UUID of the first one: boot-image is told which is meant (F178).
+cp -p /run/clone/to/etc/fstab /run/clone/fstab
+sed -i "s|^UUID=[^[:space:]]*\([[:space:]]*/boot/efi[[:space:]]\)|/dev/${other}1\1|" /run/clone/to/etc/fstab
 echo "console=ttyS0 cryptdm=$PRODUCT_ID-root root=UUID=$new rw" > /run/clone/to/etc/kernel/cmdline
 chroot /run/clone/to /usr/libexec/os/boot-image --unchecked
+cp -p /run/clone/fstab /run/clone/to/etc/fstab
 umount /run/clone/to/sys /run/clone/to/proc /run/clone/to/dev /run/clone/to/boot/efi /run/clone/to
 sync
 echo CLONED
