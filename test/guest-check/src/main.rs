@@ -21,6 +21,8 @@
 //!   and `tiles` for `views-look` and `views-tiles` (T07.10, T08.24);
 //! - `catalog` (F148, test/view-root.sh): the catalogue of the commands on an installed disk; see `catalog`;
 //! - `lock...` (T08.25, test/desktop-installed.sh, test/vw-gui.sh): the lock screen; see `lock`;
+//! - `licences` (F183, test/view-root.sh): the licence texts of the crates on an installed disk; see
+//!   `licences`, which test/licences.rs has for the images;
 //! - `wifi-...` (F116, test/wifi.sh): a Wi-Fi link that is lost, and a refused passphrase; see `wifi`.
 //!
 //! Under the name `iwd` it checks nothing: it is an iwd that is slow to start (F126, test/wifi.sh);
@@ -32,6 +34,7 @@ mod catalog;
 mod desktop;
 mod image;
 mod lateiwd;
+mod licences;
 mod loader;
 mod lock;
 mod machine;
@@ -127,6 +130,7 @@ fn main() -> ExitCode {
         "views-tiles" => tiles::moves(&mut m, &mut report),
         "views-disk" => views::disk(&mut m, &mut report),
         "catalog" => catalog::disk(&m, &mut report),
+        "licences" => installed_licences(&mut report),
         "wifi-lost" => wifi::lost(&m, &mut report, more),
         "wifi-refused" => wifi::refused(&m, &mut report),
         _ => return usage(),
@@ -140,6 +144,25 @@ fn main() -> ExitCode {
         return ExitCode::SUCCESS;
     }
     ExitCode::FAILURE
+}
+
+/// `licences`: the installer has put the texts next to the programs it copied.
+fn installed_licences(report: &mut Report) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    let products = std::fs::read_dir("/usr/share").map_err(|e| e.to_string())?;
+    let file = products.flatten().map(|d| d.path().join("licenses/crates.txt")).find(|f| f.exists());
+    let file = file.ok_or("no /usr/share/<product id>/licenses/crates.txt")?;
+    let about = std::fs::metadata(&file).map_err(|e| e.to_string())?;
+    let (owner, mode) = ((about.uid(), about.gid()), about.mode() & 0o7777);
+    report.check("F183: the licence texts of the crates are root's, mode 644", owner == (0, 0) && mode == 0o644, &format!("{owner:?} {mode:o}"));
+    let read = |f: &std::path::Path| std::fs::read(f).map_err(|e| format!("{}: {e}", f.display()));
+    let texts = String::from_utf8_lossy(&read(&file)?).into_owned();
+    let programs = ["/usr/bin/rang", "/usr/bin/ao", "/usr/bin/vw", "/usr/libexec/os/os-launcher"];
+    let programs = programs.iter().map(|p| read(p.as_ref())).collect::<Result<Vec<_>, _>>()?;
+    let judged = licences::judge(&texts, &programs);
+    let (Ok(said) | Err(said)) = &judged;
+    report.check(&format!("F183: they name the crates of the installed programs: {said}"), judged.is_ok(), "");
+    Ok(())
 }
 
 #[cfg(test)]

@@ -56,7 +56,7 @@ else
   bad "./build.sh verify: exit $rc, wanted 0 with 'UKI identical' and the SHA-256 of $uki"
   tail -n 40 "$tmp/verify.log"
 fi
-for f in "$PRODUCT_ID.iso" "$PRODUCT_ID.cdx.json" local.lock initrd.img; do
+for f in "$PRODUCT_ID.iso" "$PRODUCT_ID.cdx.json" "$PRODUCT_ID.sources.txt" local.lock initrd.img; do
   if [ -s "out/$f" ] && cmp -s "out/$f" "out/.verify/$f"; then
     ok "$f is the same in both builds (sha256 $(sha256sum < "out/$f" | cut -d' ' -f1))"
   else

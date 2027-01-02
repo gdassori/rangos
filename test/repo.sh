@@ -5,7 +5,8 @@
 # The vendor is made here: two signing keys (gpg, thrown away with the test), a package, and
 # the repository's index signed with either key. In the guest `nc` serves it on 127.0.0.1,
 # which a box of distrobox shares with the system. One boot, with a network interface: the box
-# itself is made from docker.io and deb.debian.org, as in test/boxes.sh.
+# itself is made from docker.io (through the mirror mirror.gcr.io first, F184) and
+# deb.debian.org, as in test/boxes.sh.
 #
 # Secrets (F30) are only ever in mode-600 files under out/test; values inside the guest are
 # printed as distinct tags, each on its own line, and matched as whole lines (F29).
@@ -75,6 +76,15 @@ export CMD_TIMEOUT=${CMD_TIMEOUT:-900}
 step=$((CMD_TIMEOUT / 3)) # seconds for one step in the guest: more than the longest, a new box
 script=$(cat <<'GUEST'
 T="timeout @STEP@"
+# F184: Docker Hub refuses pulls without a login after a few runs in an hour. The test
+# account's podman asks a mirror first; the image name stays docker.io's.
+mkdir -p "$HOME/.config/containers"
+cat > "$HOME/.config/containers/registries.conf" <<'REG'
+[[registry]]
+location = "docker.io"
+[[registry.mirror]]
+location = "mirror.gcr.io"
+REG
 conf=$HOME/.config/@ID@/deb-repos
 log=$HOME/.local/state/@ID@/software.log
 # etc <TAG>: the state of the /etc repository, as root sees it.
@@ -175,6 +185,9 @@ fi
 export PASSPHRASE_FILE=$passf LOGIN_USER=$DEFAULT_USER LOGIN_PASS_FILE=$userpassf NET=1
 export CONFIRM_PROMPT='rang repo: proceed\? \[y/N\] '
 out=$(qemu_py "$img" diskboot "$script") || true
+if printf '%s\n' "$out" | grep -qi toomanyrequests; then
+	bad "the registry did not refuse the pull (F184: Docker Hub rate limit, the mirror was not used)"
+fi
 for f in "$passf" "$userpassf"; do
 	if printf '%s\n' "$out" | grep -qF -f "$f" || grep -qaF -f "$f" "$ROOT/out/test/serial.log"; then
 		bad "no password is in the output of the boot"
