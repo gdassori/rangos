@@ -119,31 +119,41 @@ else
 fi
 
 # What the guest says of the stick, /dev/sda: not write-protected, its partitions as the kernel
-# reads them, and the two answers of the installer. Of the disks on virtio it may list the first.
+# reads them, and the two answers of the installer. Of the disks on virtio it may list the first;
+# the other is named with the reason, by the command, in the view and when it is asked for (F145).
 # The kernel finds a USB disk a second or more after its port, and the system does not wait for
 # it: under KVM it is ready first. So it is waited for here, up to its last partition.
 guest='i=0; until [ -b /dev/sda3 ] || [ "$i" -ge 300 ]; do i=$((i + 1)); sleep 0.1; done
 [ -b /dev/sda3 ] || { echo "no /dev/sda3 after 30 s:"; ls /sys/block /sys/bus/usb/devices; dmesg | grep -i "usb\|scsi\|sd " | tail -n 20; }
-cat /sys/block/sda/ro; ls /sys/block/sda | grep -c "^sda"; installer disks | cut -f1 | sort | tr "\n" " "; echo
+cat /sys/block/sda/ro; ls /sys/block/sda | grep -c "^sda"; installer disks 2>/tmp/why | cut -f1 | sort | tr "\n" " "; echo; cat /tmp/why
 echo drill > /tmp/p
 for d in sda vdb; do /usr/libexec/os/os-data-init --yes --passphrase-file /tmp/p /dev/$d > /tmp/said 2>&1; echo "status $?: $(tail -n 1 /tmp/said)"; done
 q() { /usr/libexec/os/os-data-init --is-boot-medium "$1" 2>/dev/null; echo "$1: $?"; }
 mknod /tmp/gone b 8 240; q /dev/sda; q /dev/vda; q /dev/vdb; q /tmp/gone
-printf "#!/bin/sh\\nexit 2\\n" > /tmp/q; chmod 755 /tmp/q; mount --bind /tmp/q /usr/libexec/os/os-data-init; echo "listed: $(installer disks | wc -l)"'
+printf "#!/bin/sh\\nexit 2\\n" > /tmp/q; chmod 755 /tmp/q; mount --bind /tmp/q /usr/libexec/os/os-data-init; echo "listed: $(installer disks 2>/dev/null | wc -l)"
+umount /usr/libexec/os/os-data-init; installer show unlisted; installer step network; installer disks >/dev/null 2>&1; installer show unlisted
+installer disk --disk /dev/vdb --confirm-name vdb 2>&1; installer said; installer show disk; installer disk --disk /dev/vda --confirm-name vda 2>&1; installer show disk'
 want="0
 3
 vda 
+installer: vdb (64.0 MiB) cannot be chosen: it cannot be told whether the installer runs from it: sector 1 of /dev/vdb cannot be read
 status 1: os-data-init: refusing: /dev/sda looks like the boot medium
 status 1: os-data-init: refusing: it cannot be told whether /dev/vdb is the boot medium: sector 1 of /dev/vdb cannot be read; nothing was changed
 /dev/sda: 0
 /dev/vda: 1
 /dev/vdb: 2
 /tmp/gone: 2
-listed: 0"
+listed: 0
+none
+vdb (64.0 MiB): sector 1 of /dev/vdb cannot be read
+installer: disk: /dev/vdb cannot be chosen: it cannot be told whether the installer runs from it: sector 1 of /dev/vdb cannot be read
+refused: disk: /dev/vdb cannot be chosen: it cannot be told whether the installer runs from it: sector 1 of /dev/vdb cannot be read
+none yet
+/dev/vda, 1.0 GiB"
 for case in "same:no El Torito record" "larger:64 MiB larger, no El Torito record" "whole:64 MiB larger, as dd leaves it"; do
 	out=$(IMAGE=$tmp/${case%%:*}/stick.iso ISO_AS_DISK=1 EXTRA_DISK=$tmp/disk.img EXTRA_DISK2=$tmp/bad.img BAD_SECTOR=1 test/run.sh "$guest" < /dev/null) && rc=0 || rc=$?
 	if [ "$rc" = 0 ] && [ "$out" = "$want" ] && [ "$(sha256sum < "$tmp/bad.img")" = "$bad_sum" ]; then
-		ok "a stick (${case#*:}) starts; the installer offers the blank disk only, os-data-init refuses the stick and a disk whose table cannot be read, and no disk is offered when it cannot be told which one the stick is"
+		ok "a stick (${case#*:}) starts; the installer offers the blank disk only, os-data-init refuses the stick and a disk whose table cannot be read, and no disk is offered when it cannot be told which one the stick is; the disk that cannot be read is named, with the reason"
 	else
 		bad "a stick (${case#*:}), test/run.sh ended with $rc: $(printf '%s\n' "$out" | tail -n 40)"
 	fi
