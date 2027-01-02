@@ -48,7 +48,7 @@ fn plain(s: &str) -> String {
 }
 
 /// The sections as they are called in a file of today; an older one has the long names.
-fn section(line: &str) -> Option<&str> {
+pub(crate) fn section(line: &str) -> Option<&str> {
     Some(match line.trim().strip_prefix('[')?.strip_suffix(']')? {
         "802-11-wireless" => "wifi",
         "802-11-wireless-security" => "wifi-security",
