@@ -1,4 +1,5 @@
-//! F55: a package request that is stopped half-way (cli/src/pkg/request.rs), with a real apk.
+//! F55: a package request that is stopped half-way (cli/src/pkg/request.rs), with a real apk; and
+//! F72: what a request that is not stopped takes of the changes made in /etc beside it.
 //! test/request-cut.sh compiles it and runs its unit tests first.
 //!
 //! On the host it starts one container and itself in it. There the container's own `/etc` becomes
@@ -130,9 +131,13 @@ fn same<T: PartialEq + std::fmt::Debug>(what: &str, is: &T, want: &T) -> Result<
     if is == want { Ok(()) } else { Err(format!("{what}: {is:?}\nexpected: {want:?}")) }
 }
 
-/// What a package has in /etc. The last one has a service too, and is all there is of the desktop.
+/// What a package has in /etc. The second one has a file there that only its script makes and
+/// removes; the last one has a service too, and is all there is of the desktop.
 fn of(name: &str) -> Vec<String> {
     let mut files = vec![format!("{name}.conf")];
+    if name == NAMES[1] {
+        files.push("t-made/by-script".to_string());
+    }
     if name == NAMES[2] {
         files.extend([format!("init.d/{name}"), format!("runlevels/default/{name}")]);
     }
@@ -167,14 +172,41 @@ fn says(ran: &str, what: &str) -> Result<(), String> {
     if ran.contains(what) { Ok(()) } else { Err(format!("it does not say `{what}`\n{ran}")) }
 }
 
-/// Starts a request and kills it while a script of its package holds apk; `both`: apk too.
-fn cut(argv: &[&str], both: bool) -> Result<(), String> {
+/// Starts a request, and returns while a script of its package holds apk.
+fn held(argv: &[&str]) -> Result<Beside, String> {
     let _ = fs::remove_file(HELD);
     put(HOLD, "", 0o644)?;
     let mut first = Beside::start(argv, "/tmp/first")?;
     if !until(|| Path::new(HELD).exists() || first.ended()) || first.ended() {
         return Err(format!("apk did not come to the script\n{}", first.said()));
     }
+    Ok(first)
+}
+
+/// A request that ends well, while whose apk is at work somebody changes one file of `/etc`,
+/// makes another and stages a third. It names the three, and they are as they were made.
+fn beside(argv: &[&str]) -> Result<(), String> {
+    let request = held(argv)?;
+    let edits = put("/etc/motd", "by hand\n", 0o644)
+        .and_then(|()| put("/etc/t-theirs", "by hand\n", 0o644))
+        .and_then(|()| put("/etc/t-staged", "by hand\n", 0o644))
+        .and_then(|()| git(&["add", "t-staged"]));
+    release()?;
+    let text = request.end().good()?;
+    edits?;
+    says(&text, "ao: left uncommitted, cannot tell whose change: motd, t-staged, t-theirs: ")?;
+    for file in ["/etc/motd", "/etc/t-theirs", "/etc/t-staged"] {
+        same(file, &fs::read_to_string(file).unwrap_or_default(), &"by hand\n".to_string())?;
+    }
+    Ok(())
+}
+
+/// What `beside` leaves, as git has it.
+const BESIDE: &str = " M motd\nA  t-staged\n?? t-theirs";
+
+/// Starts a request and kills it while a script of its package holds apk; `both`: apk too.
+fn cut(argv: &[&str], both: bool) -> Result<(), String> {
+    let mut first = held(argv)?;
     let apks = live("apk");
     if apks.is_empty() {
         return Err("no apk is at work".to_string());
@@ -223,6 +255,8 @@ fn prepare() -> Result<String, String> {
     let arch = run(&["apk", "--print-arch"]).good()?.trim().to_string();
     let hold = format!("#!/bin/sh\nwhile [ -e {HOLD} ]; do : > {HELD}; sleep 0.05; done\n");
     put("/tmp/hold.sh", &hold, 0o755)?;
+    put("/tmp/makes.sh", &format!("{hold}mkdir -p /etc/t-made\necho made > /etc/t-made/by-script\n"), 0o755)?;
+    put("/tmp/removes.sh", &format!("{hold}rm -f /etc/t-made/by-script\n"), 0o755)?;
     fs::create_dir_all(format!("{REPO}/{arch}")).map_err(|e| e.to_string())?;
     for name in NAMES {
         put(&format!("/tmp/{name}/etc/{name}.conf"), &format!("the file of {name}\n"), 0o644)?;
@@ -230,9 +264,10 @@ fn prepare() -> Result<String, String> {
         if name == NAMES[2] {
             put(&format!("/tmp/{name}/etc/init.d/{name}"), "#!/sbin/openrc-run\n", 0o755)?;
         }
+        let (after, before) = if name == NAMES[1] { ("makes", "removes") } else { ("hold", "hold") };
         let (info, out) = (format!("name:{name}"), format!("{REPO}/{arch}/{name}-1.0-r0.apk"));
         run(&["apk", "mkpkg", "--info", &info, "--info", "version:1.0-r0", "--info", &format!("arch:{arch}"), "--info", "license:MIT", "--info", "description:a test",
-            "--files", &format!("/tmp/{name}"), "--script", "post-install:/tmp/hold.sh", "--script", "post-deinstall:/tmp/hold.sh", "--sign-key", "/tmp/t.pem", "--output", &out]).good()?;
+            "--files", &format!("/tmp/{name}"), "--script", &format!("post-install:/tmp/{after}.sh"), "--script", &format!("post-deinstall:/tmp/{before}.sh"), "--sign-key", "/tmp/t.pem", "--output", &out]).good()?;
     }
     let id = std::env::var("PRODUCT_ID").map_err(|e| format!("PRODUCT_ID: {e}"))?;
     for list in ["packages", "services"] {
@@ -390,6 +425,41 @@ fn checks(start: &str) -> Vec<Check<'_>> {
             says(&text, "the try of t-one was cut off")?;
             there(&[two])?;
             recorded(start, &[("add: t-two", &[two])])
+        })),
+        ("files changed by hand while apk is at work for ao add: they are named, and the commit has the files of the package only", Box::new(move || {
+            beside(&["ao", "--yes", one])?;
+            recorded(start, &[("add: t-one", &[one])]).and_then(|()| status(BESIDE))
+        })),
+        ("the same for ao rm, of a package whose script made a file and removes it: that file is the package's", Box::new(move || {
+            run(&["ao", "--yes", two]).good()?;
+            let from = head()?;
+            beside(&["ao", "rm", "--yes", two])?;
+            there(&[])?;
+            recorded(&from, &[("rm: t-two", &[two])]).and_then(|()| status(BESIDE))
+        })),
+        ("the same for ao try: they are not counted as the package's, neither when it is kept nor when it goes", Box::new(move || {
+            beside(&["ao", "try", "--yes", one])?;
+            recorded(start, &[])?;
+            git(&["reset", "-q"])?;
+            run(&["ao", "try", "--yes", "--promote", one]).good()?;
+            recorded(start, &[("add: t-one", &[one])]).and_then(|()| status(" M motd\n?? t-staged\n?? t-theirs"))
+        })),
+        ("a name taken out of the world file by hand (F58): ao add, rm and try refuse and change nothing, until the edit is recorded or taken back", Box::new(move || {
+            run(&["ao", "--yes", one, two]).good()?;
+            let from = head()?;
+            let world = fs::read_to_string("/etc/apk/world").map_err(|e| e.to_string())?;
+            put("/etc/apk/world", &world.replace("t-one\n", ""), 0o644)?;
+            for argv in [&["ao", "--yes", three][..], &["ao", "rm", "--yes", two], &["ao", "try", "--yes", three]] {
+                let ran = run(argv);
+                same(&format!("the status of {argv:?}"), &ran.code, &Some(1))?;
+                says(&ran.text, "ao: t-one is no longer in /etc/apk/world")?;
+            }
+            there(&[one, two])?;
+            recorded(&from, &[]).and_then(|()| status(" M apk/world"))?;
+            // The name itself may be asked for again.
+            run(&["ao", "--yes", one]).good()?;
+            there(&[one, two])?;
+            recorded(&from, &[]).and_then(|()| status(""))
         })),
     ]
 }

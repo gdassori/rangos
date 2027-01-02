@@ -1768,9 +1768,8 @@ fn look_commit() -> Result<Before, String> {
 
 /// The paths the operation made dirty: dirty now, clean before. The world file and the lock
 /// file are left out; they are committed by content (world_for_add, world_for_rm, lock_text).
-/// An edit somebody else makes in `/etc` while apk runs is among these paths. `ao add`,
-/// `ao rm` and the record of `ao try` take them all, as they did before the lock file;
-/// `rang apply` takes its own only (`transaction_paths`). A file that no commit may hold
+/// An edit somebody else makes in `/etc` while apk runs is among these paths: an operation
+/// takes its own only (`transaction_paths`). A file that no commit may hold
 /// (`diff::never_commit`: account passwords, keys, the machine id) is never among them,
 /// whether the repository tracks it or not; `rang diff` names one that is not ignored.
 fn changed_since(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
@@ -1962,6 +1961,7 @@ fn add_evidence(ev: &mut etcown::Evidence, names: &BTreeSet<&str>, pkgs: &[Pkg],
         if let Some(name) = worldlock::script_package(entry).and_then(|package| versions.get(package)) {
             scripted.insert(name);
             ev.words.extend(etcown::words(text).map(str::to_string));
+            ev.named.extend(etcown::script_paths(text).map(str::to_string));
         }
     }
     ev.packages.extend(names.iter().map(|n| n.to_string()));
@@ -1977,6 +1977,7 @@ fn sort_changes(changed: &BTreeSet<Vec<u8>>, ev: &etcown::Evidence, before: &etc
     let entries = status_entries()?;
     let differs = |letter: fn(&StatusEntry) -> u8| entries.iter().filter(|e| !matches!(letter(e), b' ' | b'?')).map(|e| e.path.clone()).collect::<BTreeSet<_>>();
     let (staged, unstaged) = (differs(|e| e.index), differs(|e| e.tree));
+    let new: BTreeSet<&Vec<u8>> = entries.iter().filter(|e| e.untracked()).map(|e| &e.path).collect();
     let mut held: BTreeMap<Vec<u8>, Held> = changed.iter().filter_map(|path| hold(&etc_file(path)).ok().map(|held| (path.clone(), held))).collect();
     // The files whose content decides, as they were read just now.
     let mut texts = etcown::Texts::new();
@@ -1995,13 +1996,27 @@ fn sort_changes(changed: &BTreeSet<Vec<u8>>, ev: &etcown::Evidence, before: &etc
             Some(Held::Gone) | None => committed_links.get_or_init(|| head_links().unwrap_or_default()).get(path).cloned(),
         }
     };
-    let ours = |path: &str| held.contains_key(path.as_bytes()) && (serviced.contains(path.as_bytes()) || etcown::established(path, ev, before, &texts, &link));
+    let whole = |path: &str| new.contains(&path.as_bytes().to_vec()) || held.get(path.as_bytes()) == Some(&Held::Gone);
+    let ours = |path: &str| {
+        held.contains_key(path.as_bytes()) && (serviced.contains(path.as_bytes()) || etcown::established(path, ev, before, &texts, &link) || whole(path) && etcown::named_by_script(path, ev))
+    };
     let sorted = etcown::sort_out(changed, &staged, &unstaged, &ours, &|path| etcown::may_write(path, ev));
     held.retain(|path, _| sorted.ours.contains(path));
     Ok((sorted, held))
 }
 
-/// After an apply or an update (`who`): one line for the conflicts, and one for whatever else changed in `/etc`
+/// A path of the commit that differs from it now was changed after it was read: the commit
+/// holds what was read, the later change is nobody's that is known. (A path somebody staged
+/// meanwhile is named for that, by `say_staged`.)
+fn changed_later(sorted: &mut etcown::Sorted, recorded: Option<&Recorded>) {
+    if let Ok(dirty) = dirty_paths() {
+        let staged = recorded.map_or(&[][..], |r| &r.staged);
+        sorted.left.extend(dirty.into_iter().filter(|path| sorted.ours.contains(path) && !staged.contains(path)));
+        sorted.left.sort();
+    }
+}
+
+/// After an operation (`who`): one line for the conflicts, and one for whatever else changed in `/etc`
 /// while it ran and is not established as its own. Neither is committed; all of it is as
 /// it was made. Paths only: never a line of a file.
 fn say_left(who: &str, sorted: &etcown::Sorted, io: &mut Io) {
@@ -2611,6 +2626,26 @@ fn first_pending<'a>(dirty: &BTreeSet<Vec<u8>>, paths: &'a [String]) -> Option<&
     paths.iter().map(String::as_str).find(|p| dirty.contains(p.as_bytes()))
 }
 
+/// The names the last commit has and the world file on the disk has not, but for `names`.
+fn taken_out_by_hand<'a>(b: &'a Before, names: &[String]) -> Vec<&'a str> {
+    let listed = names_in(&b.world);
+    names_in(&b.head).into_iter().filter(|n| b.repo && !listed.contains(n) && !names.iter().any(|asked| asked == n)).collect()
+}
+
+/// Refuses a request of `names` while the world file lacks a name the last commit has
+/// (finding F58). apk would remove that package with this request, whose commit is about
+/// `names` and would still list it.
+fn world_is_whole(b: &Before, names: &[String]) -> Result<(), String> {
+    let out = taken_out_by_hand(b, names);
+    if out.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "ao: {} is no longer in {WORLD}, and no commit says so: apk would remove it now, and this request would not record that. `rang apply --commit` removes and records it; as root, git -C {ETC} restore {WORLD_REL} takes the edit back; nothing was changed",
+        printable(&out.join(" "))
+    ))
+}
+
 /// Refuses an install from a vendor's repository while a file it has to record - the
 /// repositories file, the vendor's key - differs from the last commit, or would be kept
 /// out of a commit by an ignore rule. `ao` leaves out of its commit whatever was changed
@@ -2724,6 +2759,7 @@ fn starts(v: &Vendor) -> bool {
 /// (promoted) by the same commit.
 fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let b = before_commit("ao", io)?;
+    world_is_whole(&b, names)?;
     begin(Verb::Add, names, b, add, io)
 }
 
@@ -2783,8 +2819,8 @@ fn add(r: &Begun, io: &mut Io) -> Result<Option<String>, String> {
         io.say(&format!("ao: installed {list} (not recorded: {ETC} is not a git repository on this system)"));
         return Ok(None);
     }
-    let recorded = (|| -> Result<Option<Recorded>, NotRecorded> {
-        let mut paths = if r.late { BTreeSet::new() } else { changed_since(b)? };
+    let recorded = (|| -> Result<(Option<Recorded>, etcown::Sorted), NotRecorded> {
+        let mut paths = BTreeSet::new();
         if !tried.is_empty() {
             // What the try itself changed in /etc was dirty before this operation; it
             // belongs to the package now being kept.
@@ -2796,16 +2832,17 @@ fn add(r: &Begun, io: &mut Io) -> Result<Option<String>, String> {
         }
         let after = read_world()?;
         let world = world_for_add(&b.head, &after, names);
-        let mut held = hold_paths(&paths)?;
-        if r.late {
-            held.extend(r.paths(serviced, io)?);
-        }
-        commit(&held, &world, &lock_text(&after, &world)?, &format!("add: {list}"))
+        let (mut sorted, mut held) = r.paths(serviced)?;
+        held.extend(hold_paths(&paths)?);
+        let recorded = commit(&held, &world, &lock_text(&after, &world)?, &format!("add: {list}"))?;
+        changed_later(&mut sorted, recorded.as_ref());
+        Ok((recorded, sorted))
     })();
     match recorded {
-        Ok(recorded) => {
+        Ok((recorded, sorted)) => {
             forget(&tried, io);
             try_publish();
+            say_left("ao", &sorted, io);
             match &recorded {
                 Some(Recorded { sha, staged }) => {
                     io.say(&format!("ao: installed {list}; recorded in {ETC} as {sha} add: {list}"));
@@ -2838,6 +2875,7 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     if let Some(n) = names.iter().find(|n| !listed.contains(&n.as_str())) {
         return Err(format!("ao rm: {n} is not in {WORLD} (not installed by name); nothing was changed"));
     }
+    world_is_whole(&b, names)?;
     begin(Verb::Rm, names, b, rm, io)
 }
 
@@ -2869,10 +2907,13 @@ fn rm(r: &Begun, io: &mut Io) -> Result<Option<String>, String> {
         return Ok(None);
     }
     let recorded = (|| -> Result<Option<Recorded>, NotRecorded> {
-        let held = if r.late { r.paths(serviced, io)? } else { hold_paths(&changed_since(b)?)? };
+        let (mut sorted, held) = r.paths(serviced)?;
         let after = read_world()?;
         let world = world_for_rm(&b.head, &after, names);
-        commit(&held, &world, &lock_text(&after, &world)?, &format!("rm: {list}"))
+        let recorded = commit(&held, &world, &lock_text(&after, &world)?, &format!("rm: {list}"))?;
+        changed_later(&mut sorted, recorded.as_ref());
+        say_left("ao", &sorted, io);
+        Ok(recorded)
     })();
     match recorded {
         Ok(Some(Recorded { sha, staged })) => {
@@ -3077,17 +3118,9 @@ fn record_transaction(b: &Before, taken: &Taken, was: &[Pkg], extras: &[String],
     let lock = lock_text(&after, &world)?;
     let delta = worldlock::delta(was, &installed_pkgs()?);
     let message = message(&world, (delta.0.len(), delta.1.len(), delta.2.len()));
-    let (sha, staged) = match commit(&held, &world, &lock, &message)? {
-        Some(Recorded { sha, staged }) => (Some(sha), staged),
-        None => (None, Vec::new()),
-    };
-    // A path of the commit that differs from it now was changed after it was read:
-    // the commit holds what was read, the later change is nobody's that is known.
-    // (A path somebody staged meanwhile is named for that, by `say_staged`.)
-    if let Ok(dirty) = dirty_paths() {
-        sorted.left.extend(dirty.into_iter().filter(|path| sorted.ours.contains(path) && !staged.contains(path)));
-        sorted.left.sort();
-    }
+    let recorded = commit(&held, &world, &lock, &message)?;
+    changed_later(&mut sorted, recorded.as_ref());
+    let (sha, staged) = recorded.map_or((None, Vec::new()), |r| (Some(r.sha), r.staged));
     Ok(Transaction { sha, staged, message, delta, sorted, services: said })
 }
 
@@ -3332,6 +3365,7 @@ fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     if new.is_empty() {
         return Ok(None);
     }
+    world_is_whole(&b, &new)?;
     for n in &new {
         if let Err(e) = try_record(n, owner.as_deref(), &BTreeSet::new()) {
             new.iter().for_each(|n| drop(try_forget(n)));
@@ -3367,8 +3401,9 @@ fn tried(r: &Begun, io: &mut Io) -> Result<Option<String>, String> {
         });
     }
     if r.b.repo {
-        let paths = if r.late { r.paths(BTreeSet::new(), io).map(|held| held.into_keys().collect()) } else { changed_since(&r.b) };
-        if let Ok(paths) = paths {
+        if let Ok((sorted, _)) = r.paths(BTreeSet::new()) {
+            say_left("ao", &sorted, io);
+            let paths = sorted.ours.iter().cloned().collect();
             for n in new {
                 let owner = std::fs::read(try_dir().join(n)).ok().and_then(|record| decode_record(&record).owner);
                 let _ = try_record(n, owner.as_deref(), &paths);
