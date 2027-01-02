@@ -1,8 +1,8 @@
-"""F147 on an installed disk, with a firmware that has Secure Boot. Run by test/loader-upgrade.sh in the
+"""F147, F90 and F178 on an installed disk, with a firmware that has Secure Boot. Run by test/loader-upgrade.sh in the
 QEMU container (test/qemu.py drive /image/<disk> /work/test/loader_upgrade.py).
 
 Here are only the machine, its firmware and its power: every start runs one part of
-test/guest-check/src/loader.rs, whose first lines say what the parts are, and is switched off by
+test/guest-check/src/loader.rs or image.rs, whose first lines say what the parts are, and is switched off by
 force right after it. The variables of the firmware outlive each start.
 """
 import os
@@ -49,6 +49,6 @@ def enrol(q, disk):
 def main(q, disk):
     shutil.copyfile(FIRMWARE % "VARS", VARS)
     done = part(q, disk, "loader-prepare") and enrol(q, disk) and all(
-        part(q, disk, f"loader-{name}") for name in ("refused", "goes-on", "ends", "follows"))
+        part(q, disk, name) for name in ("loader-refused", "loader-goes-on", "loader-ends", "loader-follows", "image-follows", "image-starts"))
     print("loader_upgrade.py: the end", flush=True)
     return 0 if done and not power.fails else 1

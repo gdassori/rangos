@@ -1,6 +1,7 @@
 #!/bin/sh
-# F130, F124: how build.sh stops without its mirror, and next to another build in the same
-# checkout. Compiles test/build_guard.rs, which has every check, and runs its unit tests first.
+# F130, F124, F62: how build.sh stops without its mirror, next to another build in the same
+# checkout, and at a command that fails. Compiles test/build_guard.rs, which has every check, and
+# runs its unit tests first.
 set -eu
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 mkdir -p "$ROOT/out/test"

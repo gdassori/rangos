@@ -15,7 +15,7 @@ use tui_kit::look::{self, Frame, Look, Theme, BOTTOM, HLINE, MARK, TEE, TOP, VLI
 use tui_kit::{fill, put, width};
 use view_core::model::{Event, Grid, Key, Modal, Model, Reading, State};
 use view_core::ui::{bar_ends, hints, over_time, range, share, unit, Scale, HELP};
-use view_core::{runtime, sanitize, Kind};
+use view_core::{sanitize, Kind};
 
 /// Below this size the view only says so (and keeps running): nothing is shown, so no
 /// key but quitting is taken (`Model::obscured`).
@@ -495,19 +495,23 @@ const CONFIRM_MIN_W: u16 = MIN_W - 2;
 fn draw_modal(buf: &mut Buffer, area: Rect, over: Rect, m: &mut Model, t: &Theme) {
     match &mut m.modal {
         Modal::None => {}
-        Modal::Confirm { widget, label, argv, yes, read } => {
-            let root = m.view.widgets[*widget].action.as_ref().is_some_and(|a| a.root);
-            let text = sanitize::line(&runtime::display(argv));
+        Modal::Confirm { ask, label, yes, read } => {
+            let text = ask.text();
             // As wide as the command, between the narrowest modal and the screen less a
             // margin; the screen itself is the last word (`max` then `min`, never `clamp`:
             // the bounds may cross).
-            let w = width(&text)
+            let w = text
+                .lines()
+                .chain([ask.question(&m.view)])
+                .map(width)
+                .max()
+                .unwrap_or(0)
                 .saturating_add(4)
                 .max(CONFIRM_MIN_W)
                 .min(area.width.saturating_sub(2))
                 .min(area.width);
             let cols = w.saturating_sub(4);
-            let lines = wrap(&text, cols);
+            let lines: Vec<String> = text.lines().flat_map(|l| wrap(l, cols)).collect();
             let fit = usize::from(area.height.saturating_sub(CONFIRM_ROWS));
             let h = lines.len().min(fit) as u16 + CONFIRM_ROWS;
             let inner = popup(buf, area, over, w, h, &format!("Confirm: {label}"), t);
@@ -529,8 +533,7 @@ fn draw_modal(buf: &mut Buffer, area: Rect, over: Rect, m: &mut Model, t: &Theme
             let (top, complete, more) = (read.top, read.complete, lines.len() > page);
 
             let tw = inner.width.saturating_sub(1);
-            let ask = if root { "Run this command as root?" } else { "Run this command?" };
-            put(buf, inner.x + 1, inner.y, tw, ask, t.text);
+            put(buf, inner.x + 1, inner.y, tw, ask.question(&m.view), t.text);
             for (n, l) in lines.iter().skip(top).take(page).enumerate() {
                 put(buf, inner.x + 1, inner.y + 2 + n as u16, tw, l, t.note);
             }
@@ -549,11 +552,11 @@ fn draw_modal(buf: &mut Buffer, area: Rect, over: Rect, m: &mut Model, t: &Theme
                 put(buf, x, y, left, "[ Yes ]", t.inactive);
             }
             let keys = match (complete, more) {
-                (false, _) => "j/k read to the end  n/Esc cancel",
-                (true, true) => "y run  n/Esc cancel  j/k scroll",
-                (true, false) => "y run  n/Esc cancel",
+                (false, _) => "j/k read to the end  n/Esc cancel".to_string(),
+                (true, true) => format!("y {}  n/Esc cancel  j/k scroll", ask.yes()),
+                (true, false) => format!("y {}  n/Esc cancel", ask.yes()),
             };
-            put(buf, inner.x + 1, inner.bottom().saturating_sub(1), tw, keys, t.muted);
+            put(buf, inner.x + 1, inner.bottom().saturating_sub(1), tw, &keys, t.muted);
         }
         Modal::Help => {
             let w = HELP.iter().map(|l| width(l)).max().unwrap_or(0) + 4;
@@ -1178,6 +1181,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_new_commands_of_a_file_stand_one_under_the_other() {
+        let ask = |more: usize| {
+            let mut new = vec!["text m <- true".to_string(); more];
+            new.extend(["text n <- id -u".to_string(), "button \"B\" -> rm \u{1b}[1m x  (as root)".to_string()]);
+            let (ask, label) = (view_core::model::Ask::File(new), "v.view".to_string());
+            Modal::Confirm { ask, label, yes: false, read: Reading::default() }
+        };
+        let src = "view \"V\"\ntext a \"A\" <- echo x\n";
+        let mut t = T::new("file", 80, 24, &[], src);
+        t.m.modal = ask(0);
+        let s = t.keys(&[]);
+        let all = s.join("\n");
+        let at = |what: &str| s.iter().position(|l| l.contains(what)).unwrap_or_else(|| panic!("{what}\n{all}"));
+        assert!(at("Confirm: v.view") < at("Take the new commands of this file?"), "{all}");
+        assert!(at("of this file?") < at("text n <- id -u"), "{all}");
+        assert_eq!(at("text n <- id -u") + 1, at("-> rm ^[[1m x  (as root)"), "{all}");
+        assert!(at("y take them") > at("as root"), "{all}");
+        // No room for all of them: the question is whole, and there is no yes before the last one was seen.
+        let mut t = T::new("file-small", MIN_W, MIN_H, &[], src);
+        t.m.modal = ask(4);
+        let s = t.keys(&[]);
+        assert!(has(&s, "Take the new commands of this file?") && !has(&s, "as root"), "{}", s.join("\n"));
+        assert!(!has(&s, "y take them") && has(&s, "read to the end"), "{}", s.join("\n"));
+        let s = (0..6).map(|_| t.keys(&[Event::key(Key::Down)])).last().unwrap();
+        assert!(has(&s, "as root") && has(&s, "y take them"), "{}", s.join("\n"));
     }
 
     #[test]

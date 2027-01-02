@@ -40,12 +40,11 @@
 #                               --timezone <place>: its time zone, as `timezone` below takes
 #                               it (F153). UTC if none is given; the output names it.
 #                               The firmware packages are those `plan` shows; if the
-#                               package index cannot give them the disk is not touched.
+#                               package index cannot give them, the desktop or an extra
+#                               package, the disk is not touched.
 #                               --from <bundle | directory | https address>: from the /etc
 #                               repository of another machine (T11.19); its own options are
 #                               those of the answers file, --from-commit and so on.
-#                               package index cannot give them, the desktop or an extra
-#                               package, the disk is not touched.
 #                               --desktop yes|no: with the desktop or without (T08.22);
 #                               `plan` takes it too and says what it needs on the disk.
 #   plan and run also take --described-machine <file>, for tests only: the firmware is
@@ -251,15 +250,11 @@ root_of() { case "$1" in *[0-9]) echo "${1}p2" ;; *) echo "${1}2" ;; esac; }
 disk_name() { basename "$1"; }
 
 mirror_branch() {
-	MIRROR=https://dl-cdn.alpinelinux.org/alpine
-	BRANCH=v3.25
 	f=/etc/os/apps-sysroot.conf
-	if [ -r "$f" ]; then
-		m=$(sed -n 's/^ALPINE_MIRROR=//p' "$f" | head -n1)
-		b=$(sed -n 's/^ALPINE_BRANCH=//p' "$f" | head -n1)
-		[ -n "$m" ] && MIRROR=$m
-		[ -n "$b" ] && BRANCH=$b
-	fi
+	MIRROR=$(sed -n 's/^ALPINE_MIRROR=//p' "$f" 2>/dev/null | head -n1)
+	BRANCH=$(sed -n 's/^ALPINE_BRANCH=//p' "$f" 2>/dev/null | head -n1)
+	# No other is guessed: packages of another branch would not fit this kernel and this system.
+	[ -n "$MIRROR" ] && [ -n "$BRANCH" ] || die "no package mirror or no branch in $f on this medium (it is part of the image); nothing was changed"
 }
 
 # ---------------------------------------------------------------------------
@@ -1212,6 +1207,8 @@ install_boot_image() {
 	[ -x /usr/libexec/os/boot-image ] || die "no /usr/libexec/os/boot-image on this medium (it is part of the image)"
 	[ -d "$target/etc/kernel-hooks.d" ] || die "no kernel-hooks in $target (it is part of the base package set)"
 	mkdir -p "$target/usr/libexec/os" "$target/etc/kernel"
+	# It asks ao-priv (install_ao brings the rest of it).
+	cp /usr/bin/ao "$target/usr/bin/ao" && ln -sf /usr/bin/ao "$target/usr/libexec/os/ao-priv" || die "cannot copy ao to $target"
 	sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" /usr/libexec/os/boot-image > "$target/usr/libexec/os/boot-image"
 	chown 0:0 "$target/usr/libexec/os/boot-image"
 	chmod 755 "$target/usr/libexec/os/boot-image"
@@ -1959,7 +1956,12 @@ cmd_run() {
 		[ -z "$fault" ] || die "run: unusable passphrase_file $passfile: $fault; refusing before touching the disk"
 	fi
 	[ -n "$hostname_val" ] || hostname_val=$PRODUCT_ID
+	valid_host "$hostname_val" || die "run: '$hostname_val' is not a hostname (letters, digits, -); refusing before touching the disk"
 	[ -n "$user_val$from_repo" ] || die "run: no user given"
+	if [ -n "$user_val" ]; then
+		valid_user "$user_val" || die "run: '$user_val' is not a user name (a-z 0-9 _ -, a letter first); refusing before touching the disk"
+		! system_account "$user_val" || die "run: '$user_val' is an account of the system; refusing before touching the disk"
+	fi
 	[ -n "$userpassfile" ] || die "run: no user_password_file given"
 	[ -f "$userpassfile" ] || die "run: no such user_password_file: $userpassfile"
 	fault=$(secret_fault "$userpassfile" password)
@@ -2234,13 +2236,16 @@ ENTRY
 title $PRETTY_NAME (previous kernel)
 efi ${BOOT_IMAGE#/boot/efi}.bak
 ENTRY
-	# Both copies follow the package from here on (F147). Each operation of ours sees to that; this
-	# hook of apk does it for an apk by hand. Not in /etc/apk, which is in the history of /etc.
+	# Both copies follow the package from here on (F147), and the boot image all that is in it (F90).
+	# Each operation of ours sees to that; this hook of apk does it for an apk by hand. Not in /etc/apk, which is in the history of /etc.
 	mkdir -p "$target/lib/apk/commit_hooks.d"
 	cat > "$target/lib/apk/commit_hooks.d/50-boot-loader" <<'HOOK'
 #!/bin/sh
-# Written by the installer: keeps the boot loader the one of the package systemd-boot.
-[ "$1" != post-commit ] || exec /usr/libexec/os/ao-priv boot-loader
+# Written by the installer: keeps the boot loader the one of the package systemd-boot, and the
+# boot image made of what is installed.
+[ "$1" = post-commit ] || exit 0
+/usr/libexec/os/ao-priv boot-image
+exec /usr/libexec/os/ao-priv boot-loader
 HOOK
 	chmod 755 "$target/lib/apk/commit_hooks.d/50-boot-loader"
 }

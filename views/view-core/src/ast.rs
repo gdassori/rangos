@@ -60,6 +60,13 @@ pub struct Command {
     pub argv: Vec<Word>,
 }
 
+impl Command {
+    /// The same words, wherever they stand in the file (`==` is for two places that are the same).
+    pub fn same(&self, other: &Command) -> bool {
+        self.argv.iter().map(|w| &w.parts).eq(other.argv.iter().map(|w| &w.parts))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Stage {
     Lines,

@@ -1,10 +1,14 @@
-//! F82: what the sound of a machine needs (`sof-firmware`) goes with the desktop, in the installer's
-//! plan, in what an install asks apk for, in the wizard and in the list that the installed system keeps.
+//! The installer, in what it decides before it touches a disk:
+//! - F82: what the sound of a machine needs (`sof-firmware`) goes with the desktop, in the plan, in
+//!   what an install asks apk for, in the wizard and in the list that the installed system keeps;
+//! - F33: a user or a machine with a name that cannot be one is refused, also outside the wizard;
+//! - F35: without the mirror and the branch of the image no other is guessed.
+//!
 //! No virtual machine, no disk, no network: the installer runs in a container of the image's own
 //! Alpine branch. Every program that could touch a disk is this one under another name: it
 //! records its call in /fix/calls.
 //!
-//! Usage: installer_sound <checkout>   (test/installer-sound.sh compiles and runs it)
+//! Usage: installer_check <checkout>   (test/installer-check.sh compiles and runs it)
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{symlink, PermissionsExt};
@@ -19,7 +23,9 @@ const AUDIO: &str = "pci:v00008086d000051C8sv00000000sd00000000bc04sc01i00";
 const SHOWN: &str = "    with the desktop: audio PCI 8086:51C8, driver snd_sof_pci_intel_tgl: sof-firmware";
 /// The desktop of this test, as build.sh writes the list.
 const DESKTOP: &str = "sway\nfoot\n";
-const RUN: &str = "installer run --disk /dev/vdq --confirm-name vdq --user tester --passphrase-file /fix/pass --user-password-file /fix/userpass";
+const RUN: &str = "installer run --disk /dev/vdq --confirm-name vdq --passphrase-file /fix/pass --user-password-file /fix/userpass";
+/// The mirror and the branch of the image.
+const CONF: &str = "/etc/os/apps-sysroot.conf";
 /// A machine without that device, in a file.
 const PLAIN: &str = "--described-machine /fix/plain.txt";
 
@@ -76,6 +82,21 @@ fn installs(s: &Said, sound: bool) -> Result<(), String> {
     if asked.iter().all(|p| p == real) { Ok(()) } else { Err("it asked the index for something else than it installs".into()) }
 }
 
+/// It ended with that reason, and nothing was called that lays out a disk or installs on one.
+fn refused(s: &Said, why: &str) -> Result<(), String> {
+    let touched = |l: &str| ["mount ", "cryptsetup ", "os-data-init --yes"].iter().any(|t| l.starts_with(t));
+    if let Some(call) = s.calls.lines().find(|l| touched(l)) {
+        return Err(format!("the disk was touched: {call}"));
+    }
+    let said = s.text.lines().last().unwrap_or_default();
+    if said == format!("installer: {why}") { Ok(()) } else { Err(format!("its last line is not: {why}")) }
+}
+
+/// It went on to the disk.
+fn begun(s: &Said) -> Result<(), String> {
+    if s.calls.lines().any(|l| l.starts_with("os-data-init --yes")) { Ok(()) } else { Err("it did not go on to the disk".into()) }
+}
+
 /// `name() { ... }` of a script, as it stands there.
 fn function(script: &str, name: &str) -> Result<String, String> {
     let at = script.find(&format!("\n{name}() {{\n")).ok_or(format!("the installer has no function {name}"))?;
@@ -130,12 +151,13 @@ impl Drop for Fixture {
 fn fixture(root: &Path, installer: &str) -> Result<Fixture, String> {
     let read = |p: &str| fs::read_to_string(root.join(p)).map_err(|e| format!("{p}: {e}"));
     let branch = recipe(&read("recipe.conf")?, "ALPINE_BRANCH").ok_or("recipe.conf has no ALPINE_BRANCH")?;
-    let dir = std::env::temp_dir().join(format!("installer-sound.{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("installer-check.{}", std::process::id()));
     let f = Fixture { dir, image: format!("alpine:{}", branch.trim_start_matches('v')) };
     let moved = [("/sys/", "/fix/sys/"), ("/proc/cpuinfo", "/fix/cpuinfo"), ("/proc/cmdline", "/fix/cmdline")];
     let program = moved.iter().fold(installer.to_string(), |t, (from, to)| t.replace(from, to));
     f.put("root/usr/sbin/installer", &program, 0o755)?;
     f.put("root/etc/os-release", "ID=testos\nPRETTY_NAME=\"Test\"\n", 0o644)?;
+    f.put(&format!("root{CONF}"), "ALPINE_MIRROR=https://mirror.invalid\nALPINE_BRANCH=v0\n", 0o644)?;
     f.put("root/usr/share/os/firmware.map", &read("overlay/usr/share/os/firmware.map")?, 0o644)?;
     f.put("root/usr/share/testos/desktop.packages", DESKTOP, 0o644)?;
     for name in ["sway/config", "xdg/foot/foot.ini", "xdg/foot/launcher.ini"] {
@@ -186,7 +208,7 @@ fn run(root: &Path) -> Result<bool, String> {
         ("--desktop no", false, "run, no desktop: it is not installed"),
         (&format!("--desktop yes {PLAIN}"), false, "run, a machine whose sound needs nothing: it is not installed"),
     ] {
-        let s = f.sh(&format!("{RUN} {more} < /dev/null"))?;
+        let s = f.sh(&format!("{RUN} --user tester {more} < /dev/null"))?;
         tell(what, &s, installs(&s, sound));
     }
 
@@ -213,6 +235,35 @@ fn run(root: &Path) -> Result<bool, String> {
         ))?;
         tell(what, &s, if s.text == format!("more:{more}\n") { Ok(()) } else { Err("another answer".into()) });
     }
+
+    let host = |n: &str| format!("run: '{n}' is not a hostname (letters, digits, -); refusing before touching the disk");
+    let user = |n: &str| format!("run: '{n}' is not a user name (a-z 0-9 _ -, a letter first); refusing before touching the disk");
+    for (words, why) in [
+        ("--user tester --hostname 'my machine'", host("my machine")),
+        ("--user tester --hostname -x", host("-x")),
+        ("--user Tester", user("Tester")),
+        ("--user ../x", user("../x")),
+        ("--user daemon", "run: 'daemon' is an account of the system; refusing before touching the disk".to_string()),
+    ] {
+        let s = f.sh(&format!("{RUN} {words} < /dev/null"))?;
+        tell(&format!("run {words}: refused before the disk is touched (F33)"), &s, refused(&s, &why));
+    }
+    let answers = "disk = \"/dev/vdq\"\nconfirm_name = \"vdq\"\npassphrase_file = \"/fix/pass\"\nuser_password_file = \"/fix/userpass\"\nuser = \"A B\"\n";
+    f.put("answers.toml", answers, 0o644)?;
+    let s = f.sh("installer run --answers /fix/answers.toml < /dev/null")?;
+    tell("run --answers, with such a name in the file: the same (F33)", &s, refused(&s, &user("A B")));
+    let s = f.sh(&format!("{RUN} --user tester-1 --hostname My-laptop2 < /dev/null"))?;
+    tell("run, with names that can be: it goes on to the disk", &s, begun(&s));
+
+    let missing = format!("no package mirror or no branch in {CONF} on this medium (it is part of the image); nothing was changed");
+    for (what, before) in [("no file", format!("rm {CONF}")), ("no branch in it", format!("sed -i /BRANCH/d {CONF}"))] {
+        let s = f.sh(&format!("{before}; {RUN} --user tester < /dev/null"))?;
+        tell(&format!("run, {what} with the mirror of the image: refused, and no other is guessed (F35)"), &s, refused(&s, &missing));
+    }
+    let s = f.sh(&format!("{RUN} --user tester < /dev/null"))?;
+    let asked = s.calls.lines().filter(|l| l.contains(" -X ")).collect::<Vec<_>>();
+    let ours = !asked.is_empty() && asked.iter().all(|l| l.contains(" -X https://mirror.invalid/v0/main -X https://mirror.invalid/v0/community "));
+    tell("the packages come from the mirror and the branch of the image", &s, if ours { Ok(()) } else { Err("apk was given others".into()) });
     Ok(good)
 }
 
@@ -232,7 +283,7 @@ fn main() -> ExitCode {
         return ExitCode::from(status);
     }
     let [root] = args.as_slice() else {
-        eprintln!("usage: installer_sound <checkout>");
+        eprintln!("usage: installer_check <checkout>");
         return ExitCode::from(2);
     };
     match run(Path::new(root)) {
@@ -273,6 +324,16 @@ mod tests {
         assert!(installs(&said("", ask), true).is_err());
         assert!(installs(&said("", &format!("{ask}apk --root /t add alpine-base\n")), false).is_err());
         assert_eq!(installs(&said("", "apk --root /t add alpine-base\n"), false), Ok(()));
+    }
+
+    #[test]
+    fn a_refusal_is_its_reason_and_an_untouched_disk() {
+        let calls = "mountpoint -q /mnt\nos-data-init --check /dev/vdq\n";
+        assert_eq!(refused(&said("installer: us\ninstaller: no\n", calls), "no"), Ok(()));
+        assert!(refused(&said("installer: no\ninstaller: us\n", calls), "no").is_err());
+        assert!(refused(&said("installer: no\n", "os-data-init --yes /dev/vdq\n"), "no").is_err());
+        assert!(begun(&said("", calls)).is_err());
+        assert_eq!(begun(&said("", "os-data-init --yes /dev/vdq\n")), Ok(()));
     }
 
     #[test]

@@ -7,6 +7,8 @@
 //! found, 3 no window, 4 view archived or unknown name, 130 `Ctrl-c`. Started without a terminal
 //! (from the launcher) nobody reads that: then the view opens in a terminal window instead.
 mod draw;
+mod lively;
+mod place;
 mod raster;
 mod window;
 
@@ -17,6 +19,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use view_core::live::Live;
 use view_core::model::{Key, Modal, Model, Quit};
 use window::{In, Window};
 
@@ -26,6 +29,8 @@ const FONTS: &str = "/usr/share/fonts/dejavu";
 const SIZE: (u32, u32) = (960, 640);
 /// How often what is on the screen is compared with the model.
 const TICK: Duration = Duration::from_millis(100);
+/// The same while tiles are on their way: the compositor asks for a picture 60 times a second or so.
+const STEP: Duration = Duration::from_millis(4);
 
 /// The view has been on the screen.
 static SHOWN: AtomicBool = AtomicBool::new(false);
@@ -90,7 +95,7 @@ fn app_id(target: &str) -> String {
 
 /// `Err`: there was no view to show or no window to show it in, and the reason has been printed.
 fn run(target: &str) -> Result<u8, u8> {
-    let mut model = view_core::open::open("vw-gui", target)?;
+    let (mut model, mut live) = view_core::open::open_live("vw-gui", target)?;
     let no = |why: String| {
         eprintln!("vw-gui: {why}");
         3
@@ -104,7 +109,7 @@ fn run(target: &str) -> Result<u8, u8> {
     let mut window = Window::open(&app_id(target), &title, SIZE).map_err(no)?;
     let mut ui = draw::Ui::new(fonts, colours());
     model.start(Instant::now());
-    let code = show(&mut model, &mut window, &mut ui, &got).map_err(no);
+    let code = show(&mut model, &mut live, &mut window, &mut ui, &got).map_err(no);
     // The commands still running get SIGTERM, then SIGKILL after 2 s.
     model.stop();
     code
@@ -121,11 +126,12 @@ fn repeats(model: &Model, key: Key, ctrl: bool) -> bool {
     }
 }
 
-fn show(model: &mut Model, window: &mut Window, ui: &mut draw::Ui, got: &AtomicUsize) -> Result<u8, String> {
+fn show(model: &mut Model, live: &mut Live, window: &mut Window, ui: &mut draw::Ui, got: &AtomicUsize) -> Result<u8, String> {
     let mut raster = raster::Raster::default();
     let mut last = vec![];
     // The compositor wants a picture whether it differs or not.
     let mut wanted = true;
+    model.stands = true;
     loop {
         // The model moves on only with what is on the screen: a click is on the rows that were
         // there. A window that cannot be seen gets no `ready` for its last picture, so the sources
@@ -133,13 +139,16 @@ fn show(model: &mut Model, window: &mut Window, ui: &mut draw::Ui, got: &AtomicU
         if window.ready() {
             let now = Instant::now();
             model.tick(now);
+            live.look(model, now);
             let (size, scale) = (window.size(), window.scale());
+            ui.active = window.active();
             let out = ui.frame(model, size, scale, now);
             raster.update(out.textures_delta);
             if wanted || out.shapes != last {
                 last = out.shapes.clone();
                 let triangles = ui.tessellate(out.shapes, scale);
-                window.draw(|to| raster.draw(to, ui.t.background, &triangles, scale))?;
+                // What is not drawn on is clear: between the tiles one sees what is behind the window.
+                window.draw(|to| raster.draw(to, egui::Color32::TRANSPARENT, &triangles, scale))?;
                 SHOWN.store(true, Ordering::SeqCst);
                 wanted = false;
             }
@@ -154,7 +163,8 @@ fn show(model: &mut Model, window: &mut Window, ui: &mut draw::Ui, got: &AtomicU
             0 => {}
             sig => return Ok(128 + sig as u8),
         }
-        for came in window.wait(TICK)? {
+        // What the sources say can wait for a tenth of a second; a tile on its way cannot.
+        for came in window.wait(if ui.moves(Instant::now()) { STEP } else { TICK })? {
             let now = Instant::now();
             match came {
                 // What is on the screen was laid out for another size: no key acts on it
@@ -162,11 +172,14 @@ fn show(model: &mut Model, window: &mut Window, ui: &mut draw::Ui, got: &AtomicU
                 In::Resized => (model.obscured, wanted) = (true, true),
                 In::Redraw => wanted = true,
                 In::Key { key, ctrl, shift, again } => {
+                    if !again && ui.key(model, key, ctrl) {
+                        continue;
+                    }
                     if !again || repeats(model, key, ctrl) {
                         model.handle(view_core::model::Event::Key { key, ctrl, shift }, now);
                     }
                 }
-                In::Pointer(at) => ui.pointer(at),
+                In::Pointer(at) => ui.pointer(at, now),
                 In::Press => {
                     if let Some(ev) = ui.press(model, now) {
                         model.handle(ev, now);

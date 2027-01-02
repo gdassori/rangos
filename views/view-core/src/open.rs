@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! From the word a renderer is given to the model of the view (D07.2, D07.8): which file it
 //! means, that the file passes `check`, and what of its origin the model has to know.
+use crate::live::Live;
 use crate::model::Model;
 use crate::sanitize;
 use std::path::{Path, PathBuf};
@@ -59,6 +60,17 @@ fn resolve(who: &str, target: &str) -> Result<PathBuf, u8> {
 /// with the reason already printed: 1 with the lines of `vw check`, 2 no such file, 4 archived
 /// or an unknown name.
 pub fn open(who: &str, target: &str) -> Result<Model, u8> {
+    open_live(who, target).map(|(model, _)| model)
+}
+
+/// What a view tells of itself to the broker: its hash and its file. The hash is of what was
+/// read, not of what the file is later. It stands first: a request has room for 300 characters.
+pub(crate) fn origin(src: &str, file: &Path) -> String {
+    format!("view sha256={} {}", sha256::hex(src.as_bytes()), file.display()).chars().take(300).collect()
+}
+
+/// The same, with what looks after its file while it is open (D07.12).
+pub fn open_live(who: &str, target: &str) -> Result<(Model, Live), u8> {
     let path = resolve(who, target)?;
     let src = match std::fs::read_to_string(&path) {
         Ok(s) => s,
@@ -76,12 +88,6 @@ pub fn open(who: &str, target: &str) -> Result<Model, u8> {
         }
         return Err(1);
     }
-    let mut model = Model::new(view);
-    model.confirm_all = crate::imported(&src);
-    // The hash is of what was read, not of what the file is later. It stands first: a request
-    // has room for 300 characters.
-    let file = std::fs::canonicalize(&path).unwrap_or(path);
-    let origin = format!("view sha256={} {}", sha256::hex(src.as_bytes()), file.display());
-    model.origin = origin.chars().take(300).collect();
-    Ok(model)
+    let live = Live::new(&path, src, &view);
+    Ok((live.model(view), live))
 }

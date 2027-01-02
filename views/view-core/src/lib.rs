@@ -7,12 +7,14 @@ pub mod commands;
 pub mod exec;
 pub mod expand;
 pub mod library;
+pub mod live;
 pub mod model;
 pub mod open;
 pub mod parse;
 pub mod runtime;
 pub mod sanitize;
 pub mod stages;
+pub mod tiles;
 pub mod ui;
 
 pub use ast::*;

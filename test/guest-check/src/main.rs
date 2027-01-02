@@ -12,11 +12,13 @@
 //! - `rebuild-...` (T11.19, test/rebuild.sh): a machine installed from the `/etc` repository of another
 //!   one; see `rebuild`.
 //! - `loader-...` (F147, test/loader-upgrade.sh): the boot loader on the ESP and its package; see `loader`;
+//! - `image-...` (F90, F178, test/loader-upgrade.sh): the boot image and the packages in it; see `image`;
 //! - `repeat-...` (T10.15, test/rebuild.sh repeat): a machine made again from its repository, compared
 //!   file by file; see `repeat`;
 //! - `net-pack...` (F167, F169, test/net-medium.sh): the network pack of the medium, when its last step
 //!   fails, when it was changed and on another medium; see `netpack`;
-//! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`;
+//! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`,
+//!   and `tiles` for `views-look` and `views-tiles` (T07.10, T08.24);
 //! - `wifi-...` (F116, test/wifi.sh): a Wi-Fi link that is lost, and a refused passphrase; see `wifi`.
 //!
 //! Under the name `iwd` it checks nothing: it is an iwd that is slow to start (F126, test/wifi.sh);
@@ -24,6 +26,7 @@
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
+mod image;
 mod lateiwd;
 mod loader;
 mod machine;
@@ -32,6 +35,7 @@ mod question;
 mod rebuild;
 mod repeat;
 mod terminal;
+mod tiles;
 mod views;
 mod wifi;
 
@@ -97,6 +101,8 @@ fn main() -> ExitCode {
         "loader-goes-on" => loader::goes_on(&m, &mut report),
         "loader-ends" => loader::ends_it(&mut report),
         "loader-follows" => loader::follows(&mut report),
+        "image-follows" => image::follows(&mut report),
+        "image-starts" => image::starts(&mut report),
         "repeat-first" => repeat::first(account, &mut report),
         "repeat-change" => repeat::change(&mut report),
         "repeat-back" => repeat::back(&mut report),
@@ -109,6 +115,8 @@ fn main() -> ExitCode {
         "net-pack-other" => netpack::other(&mut report),
         "views-image" => views::image(&m, &mut report),
         "views-session" => views::session(&m, &mut report),
+        "views-look" => tiles::looks(&mut m, &mut report),
+        "views-tiles" => tiles::moves(&mut m, &mut report),
         "views-disk" => views::disk(&mut m, &mut report),
         "wifi-lost" => wifi::lost(&m, &mut report, more),
         "wifi-refused" => wifi::refused(&m, &mut report),
