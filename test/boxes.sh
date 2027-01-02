@@ -15,8 +15,8 @@
 # Whatever can wait for the network or for another program runs under `timeout` ($T) and prints
 # its exit status with a tag of its own: 143 says that this is the step that did not end (F125).
 #
-# Hosts the guest contacts: registry-1.docker.io, auth.docker.io and the storage host they
-# name (the images), deb.debian.org (the packages of the box); the build of the disk asks the
+# Hosts the guest contacts: mirror.gcr.io, a mirror of Docker Hub, and when that fails
+# registry-1.docker.io, auth.docker.io and the storage host they name (the images), deb.debian.org (the packages of the box); the build of the disk asks the
 # package mirror. test.deb is made here, with ar and tar: nothing of a vendor is downloaded.
 #
 # Secrets (F30) are only ever in mode-600 files under out/test; values inside the guest are
@@ -105,6 +105,15 @@ T="timeout @STEP@"
 inbox() { tag=$1; shift; $T distrobox enter deb -- "$@" </dev/null >/tmp/inbox 2>/dev/null; echo "$tag-RC=$?"; echo "$tag: $(cat /tmp/inbox)"; }
 # etc <TAG>: the state of the /etc repository, as root sees it.
 etc() { echo "$1: $(doas sh -c 'HOME=/root git -C /etc rev-parse HEAD; HOME=/root git -C /etc status --porcelain' | sha256sum)"; }
+# The images of Docker Hub come from its mirror, by their own names: the Hub refuses an address that
+# asks too often, and the machines of CI share theirs (F184). Where the mirror fails, podman asks the Hub.
+mkdir -p "$HOME/.config/containers/registries.conf.d"
+cat > "$HOME/.config/containers/registries.conf.d/mirror.conf" <<'MIRROR'
+[[registry]]
+location = "docker.io"
+[[registry.mirror]]
+location = "mirror.gcr.io"
+MIRROR
 echo "WHOAMI: $(id -un) $(id -u)"
 echo "SUBUID: $(cat /etc/subuid) SUBGID: $(cat /etc/subgid)"
 echo "TUN: $(stat -c '%a' /dev/net/tun)"

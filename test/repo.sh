@@ -5,7 +5,7 @@
 # The vendor is made here: two signing keys (gpg, thrown away with the test), a package, and
 # the repository's index signed with either key. In the guest `nc` serves it on 127.0.0.1,
 # which a box of distrobox shares with the system. One boot, with a network interface: the box
-# itself is made from docker.io and deb.debian.org, as in test/boxes.sh.
+# itself is made from Docker Hub's image and deb.debian.org, as in test/boxes.sh.
 #
 # Secrets (F30) are only ever in mode-600 files under out/test; values inside the guest are
 # printed as distinct tags, each on its own line, and matched as whole lines (F29).
@@ -97,6 +97,15 @@ nc=$!
 signed() { cp "www/InRelease.$1" www/dists/stable/InRelease; }
 signed 1
 url=http://127.0.0.1:8058
+# The images of Docker Hub come from its mirror, by their own names: the Hub refuses an address that
+# asks too often, and the machines of CI share theirs (F184). Where the mirror fails, podman asks the Hub.
+mkdir -p "$HOME/.config/containers/registries.conf.d"
+cat > "$HOME/.config/containers/registries.conf.d/mirror.conf" <<'MIRROR'
+[[registry]]
+location = "docker.io"
+[[registry.mirror]]
+location = "mirror.gcr.io"
+MIRROR
 echo "WHOAMI: $(id -un)"
 etc ETC-BEFORE
 
