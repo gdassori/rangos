@@ -14,13 +14,15 @@
 //!
 //! Exit status: 0 something was on its way, look again; 1 nothing was; 2 usage.
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 pub const NAME: &str = "disks-wait";
 
 const AT_MOST: Duration = Duration::from_secs(10);
+/// "No such device or address".
+const ENXIO: i32 = 6;
 const AGAIN: Duration = Duration::from_millis(50);
 /// A hub or a USB disk that is there for less time than this can still have something to say.
 const YOUNG_MS: u64 = 1000;
@@ -86,8 +88,8 @@ impl Sys {
         }
         let bus = |name: &str| entries(&self.root.join("sys/bus").join(name).join("devices"));
         let pci = bus("pci").into_iter().filter(|d| !d.join("driver").exists() && word(d, "class").is_some_and(|c| c.starts_with("0x01") || c.starts_with("0x0c03")));
-        let virtio = bus("virtio").into_iter().filter(|d| !d.join("block").exists() && word(d, "device").is_some_and(|id| id == "0x0002"));
-        let nvme = entries(&self.root.join("sys/class/nvme")).into_iter().filter(|d| !named(d, "nvme").iter().any(|n| n.join("size").exists()));
+        let virtio = bus("virtio").into_iter().filter(|d| !self.disks_of(d) && word(d, "device").is_some_and(|id| id == "0x0002"));
+        let nvme = entries(&self.root.join("sys/class/nvme")).into_iter().filter(|d| !named(d, "nvme").iter().any(|n| n.join("size").exists() && self.opens(n)));
         let first = pci.chain(virtio).chain(nvme).next()?;
         Some(format!("the controller {}", first.file_name()?.to_string_lossy()))
     }
@@ -110,11 +112,33 @@ impl Sys {
                         return Some(format!("the USB device at {}", port.file_name()?.to_string_lossy()));
                     }
                 }
-                Some("08") if younger(YOUNG_MS) || (intf.join("driver").exists() || self.udev_works()) && !asked(intf) => return Some(format!("the USB disk {}", name())),
+                Some("08") if younger(YOUNG_MS) || (intf.join("driver").exists() || self.udev_works()) && !self.asked(intf) => return Some(format!("the USB disk {}", name())),
                 _ => {}
             }
         }
         None
+    }
+
+    /// Has the kernel asked what hangs on this storage device, and made the disks of it? A disk is a
+    /// unit of type 0; the others (the CD of a modem) are none.
+    fn asked(&self, intf: &Path) -> bool {
+        let units: Vec<PathBuf> = named(intf, "host").iter().flat_map(|h| named(h, "target")).flat_map(|t| entries(&t)).filter(|u| u.join("type").exists()).collect();
+        !units.is_empty() && units.iter().all(|u| word(u, "type").as_deref() != Some("0") || self.disks_of(u))
+    }
+
+    /// There are disks of this device, and who looks for one now can read it.
+    fn disks_of(&self, device: &Path) -> bool {
+        let disks = entries(&device.join("block"));
+        !disks.is_empty() && disks.iter().all(|d| self.opens(d))
+    }
+
+    /// The kernel shows a disk in /sys first, then makes its name in /dev, and for some milliseconds
+    /// more, 138 on a slow machine, that name is of no device: ENXIO (F179). Any other answer is one
+    /// of the disk itself, a card reader without a card among them.
+    fn opens(&self, disk: &Path) -> bool {
+        let name = self.root.join("dev").join(disk.file_name().unwrap_or_default());
+        let opened = fs::File::open(name);
+        !opened.is_err_and(|e| e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(ENXIO))
     }
 }
 
@@ -123,17 +147,11 @@ fn between(state: &str) -> bool {
     matches!(state, "attached" | "powered" | "reconnecting" | "unauthenticated" | "default" | "addressed")
 }
 
-/// Has the kernel asked what hangs on this storage device, and made the disks of it? A disk is a
-/// unit of type 0; the others (the CD of a modem) are none.
-fn asked(intf: &Path) -> bool {
-    let units: Vec<PathBuf> = named(intf, "host").iter().flat_map(|h| named(h, "target")).flat_map(|t| entries(&t)).filter(|u| u.join("type").exists()).collect();
-    !units.is_empty() && units.iter().all(|u| word(u, "type").as_deref() != Some("0") || !entries(&u.join("block")).is_empty())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+    use std::os::unix::net::UnixListener;
 
     struct Made(Sys);
 
@@ -211,6 +229,15 @@ mod tests {
         m.put(&format!("{unit}/type"), "0");
         assert!(m.coming().is_some());
         m.put(&format!("{unit}/block/sda/size"), "131072");
+        assert!(m.coming().is_some(), "it has no name in /dev yet");
+        // A name that opens as that of a disk does before the kernel has finished with it: ENXIO.
+        let name = m.0.root.join("dev/sda");
+        fs::create_dir_all(name.parent().unwrap()).unwrap();
+        let early = UnixListener::bind(&name).unwrap();
+        assert_eq!(fs::File::open(&name).unwrap_err().raw_os_error(), Some(ENXIO));
+        assert!(m.coming().is_some(), "and then one that is of no device");
+        drop(early);
+        m.gone("dev/sda").put("dev/sda", "");
         assert_eq!(m.coming(), None);
     }
 
@@ -247,10 +274,14 @@ mod tests {
         m.put("sys/class/nvme/nvme0/state", "connecting");
         assert_eq!(m.coming().unwrap(), "the controller nvme0");
         m.put("sys/class/nvme/nvme0/nvme0n1/size", "1000");
+        assert_eq!(m.coming().unwrap(), "the controller nvme0");
+        m.put("dev/nvme0n1", "");
         assert_eq!(m.coming(), None);
         m.put("sys/bus/virtio/devices/virtio0/device", "0x0001").put("sys/bus/virtio/devices/virtio1/device", "0x0002");
         assert_eq!(m.coming().unwrap(), "the controller virtio1");
         m.put("sys/bus/virtio/devices/virtio1/block/vda/size", "1000");
+        assert_eq!(m.coming().unwrap(), "the controller virtio1");
+        m.put("dev/vda", "");
         assert_eq!(m.coming(), None);
     }
 
