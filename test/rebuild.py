@@ -4,6 +4,9 @@ test/rebuild.sh in the QEMU container (test/qemu.py drive /image/<medium> /work/
 Here are only the machines and the git server: the live medium with two blank disks, then each of
 the two disks that were installed. What is done in them, and every check, is in
 test/guest-check/src/rebuild.rs, whose first lines say what its parts are.
+
+With the disk of the notes (test/rebuild.sh repeat, T10.15): machine A, its changes, its way
+back, then B and C made from its repository. The same there: test/guest-check/src/repeat.rs.
 """
 import http.server
 import os
@@ -67,7 +70,47 @@ def its_first_start(q, disk, name, old):
         m.vm.close()
 
 
+NOTES = "/work/out/test/rebuild-notes.img"
+
+
+def repeat(q, image):
+    """Each step is a start of a machine, and one part of test/guest-check. The notes go with it."""
+    user, a, b = os.environ["LOGIN_USER"], "/image/extra-disk.img", "/image/extra-disk2.img"
+    notes = ["-drive", f"file={NOTES},format=raw,if=none,id=notes", "-device", "virtio-blk-pci,drive=notes,serial=notes", *q.GUEST_CHECK]
+    card = ["-nic", "user,model=virtio-net-pci"]
+
+    def medium(what):
+        os.environ["LIVE_FIRST"] = "1"  # the second time a disk beside it can be started too
+        vm = q.Vm(image, net=True, extra=notes)
+        try:
+            return (check("the medium starts", vm.wait_for(r"(?m)^OS-READY", q.BOOT_TIMEOUT) and q.prime(vm)
+                          and all(q.push_file(vm, os.environ[src], f"/tmp/{dst}") for src, dst in (("PASSPHRASE_FILE", "pass"), ("LOGIN_PASS_FILE", "userpass"))), vm.text()[-2000:])
+                    and q.guest_check(vm, what, user, 900))
+        finally:
+            vm.close()
+
+    def machine(disk, name, what, net, more=""):
+        m = power.Machine(q, disk, [*net, *notes])
+        try:
+            asked = m.vm.wait_for(r"[Pp]assphrase.*:", 60 * SLOW)
+            m.vm.send(q.secret_from("PASSPHRASE_FILE") + "\n")
+            return (check(f"{name} starts from its own disk", asked and m.vm.wait_for(rf"{name} login:", 60 * SLOW), m.vm.text()[-3000:])
+                    and m.login() and q.guest_check(m.vm, what, user, 400, m.password, more=more))
+        finally:
+            m.vm.close()
+
+    steps = [("repeat-first", lambda w: medium(w)), ("repeat-change", lambda w: machine(a, "a", w, card)), ("repeat-back", lambda w: machine(a, "a", w, [])),
+             ("repeat-again", lambda w: medium(w)), ("repeat-compare b", lambda _: machine(b, "b", "repeat-compare", card, "b")),
+             ("repeat-compare c", lambda _: machine(a, "c", "repeat-compare", card, "c"))]
+    # Each one needs what the one before has left.
+    return all(check(f"test/guest-check {what} ran to its end with every check passing", step(what)) for what, step in steps)
+
+
 def main(q, image):
+    if os.path.exists(NOTES):
+        good = repeat(q, image)
+        print("rebuild.py: the end", flush=True)
+        return 0 if good and not power.fails else 1
     old = on_the_medium(q, image, serve())
     if old:
         its_first_start(q, "/image/extra-disk2.img", "new", old)
