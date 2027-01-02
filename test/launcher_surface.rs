@@ -596,10 +596,8 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
         Ok(last)
     };
 
-    // End the foot-hosted resident of T08.18 and start the measured layer-surface resident.
-    serial.run("pkill -x os-launcher || true", Duration::from_secs(20))?;
-    thread::sleep(Duration::from_secs(2));
-    let started = in_session(serial, "(RANG_SURFACE=1 /usr/libexec/os/os-launcher --resident --show > /tmp/surface-resident.log 2>&1 &); sleep 3; pgrep -f 'os-launcher --resident'; cat /tmp/surface-resident.log")?;
+    // The resident launcher that the configuration of sway started: a surface, and no window.
+    let started = in_session(serial, "i=0; until rang launcher shown; do i=$((i+1)); [ $i -lt 60 ] || break; sleep 1; done; pgrep -f 'os-launcher --resident'")?;
     let pid = started.lines().find_map(|l| l.trim().parse::<u64>().ok());
     let Some(pid) = pid else { return Err(format!("surface resident did not start: {started}")) };
     fails_counter(fails, "the layer-surface resident is running", Ok(format!("pid {pid}")));

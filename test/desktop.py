@@ -117,6 +117,11 @@ greetd --config /tmp/greetd.toml > /tmp/greetd.log 2>&1 &""")
                 return found[0] if found else None
             time.sleep(0.5)
 
+    def launcher(self, shown=True, seconds=20):
+        """Waits until the launcher is on the screen, or is hidden. It is no window of sway's: it
+        says so itself."""
+        return self.until("rang launcher shown" if shown else "rang launcher shown 2>&1 | grep -q 'it is hidden'", seconds)
+
     def key(self, *names):
         """One key, with the keys held down before it: key("meta_l", "ret")."""
         self.qmp("send-key", keys=[{"type": "qcode", "data": n} for n in names], **{"hold-time": 40})
@@ -159,7 +164,7 @@ def main(q, image):
         out = d.in_session("swaymsg -p -t get_outputs | head -n 3")
         check("sway draws on the card, not on a headless output: Virtual-1", "Output Virtual-1 " in out, out + "\n" + d.why())
         # The launcher is there when the session starts (test/launcher-desktop.sh).
-        d.window(r"\.launcher$")
+        check("the launcher is there when the session starts", d.launcher(), d.why())
         d.in_session("rang launcher hide")
         # The wallpaper comes a moment after sway: one colour is a picture of a few kilobytes.
         check("the wallpaper is drawn", d.until("grim /tmp/s.png && [ $(wc -c < /tmp/s.png) -gt 20000 ]"), d.why())

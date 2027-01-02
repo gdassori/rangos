@@ -1,7 +1,7 @@
 //! The Wayland side of the surface skin: one `wlr-layer-shell` surface on the overlay layer,
 //! with exclusive keyboard focus and software `wl_shm` buffers recycled between frames.
 use crate::state::Key;
-use crate::surface::{key_of, paint::Canvas};
+use crate::surface::{key_of, paint::Canvas, pastes};
 use kbvm::lookup::LookupTable;
 use kbvm::{GroupIndex, Keycode, ModifierMask};
 use std::fs::File;
@@ -22,6 +22,8 @@ const BTN_LEFT: u32 = 0x110;
 /// What came from the compositor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
+    /// The keys of a terminal for it: the clipboard, or what was selected last.
+    Paste { primary: bool },
     Key(Key),
     /// A pointer position in points of the surface; `None` when it left.
     Pointer(Option<(f32, f32)>),
@@ -327,6 +329,10 @@ impl State {
         let shift = self.mods.0 & ModifierMask::SHIFT.0 != 0;
         let alt = self.mods.0 & ModifierMask::ALT.0 != 0;
         for sym in keymap.lookup(self.group, self.mods, Keycode::from_evdev(code)).with_ctrl_transform(false) {
+            if let Some(primary) = pastes(sym.keysym(), sym.char(), ctrl, shift) {
+                self.came.push(Event::Paste { primary });
+                break;
+            }
             if let Some(key) = key_of(sym.keysym(), sym.char(), ctrl, shift).and_then(|key| alt_key(key, alt)) {
                 self.came.push(Event::Key(key));
                 break;

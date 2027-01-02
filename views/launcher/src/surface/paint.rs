@@ -3,6 +3,7 @@
 //! nothing behind a text but one flat colour; the fin is in one place, the ring of the field.
 //! A pure function of the core `State`, the `Palette`, the `Fonts` and the motion progress.
 //! Places are in points; the picture has `scale` pixels for each of them.
+use crate::draw::{wrap, FOOTER_MAX};
 use crate::index::Kind;
 use crate::keys;
 use crate::matcher::{self, Class};
@@ -33,6 +34,10 @@ const STATUS_UP: f32 = 16.0;
 const TOP: f32 = 150.0 / 720.0;
 /// The rows the body has room for at least and at most.
 const ROWS: (usize, usize) = (6, 9);
+/// A line of what the system has to say: its height, its text, and the characters that fit.
+const NOTICE_H: f32 = 22.0;
+const NOTICE_TEXT: f32 = 13.0;
+const NOTICE_MAX: u16 = 80;
 const EDGE: f32 = 1.5;
 const DOT: f32 = 10.0;
 /// From the left edge of a row: its dot, its name, its description.
@@ -49,6 +54,8 @@ pub struct Layout {
     pub field: Rect,
     pub body: Rect,
     pub rows: Vec<Rect>,
+    /// Between the field and the rows: what the system has to say, and where each line is.
+    pub notices: Vec<(f32, String)>,
     /// The top of the bubble with the status fields.
     pub status: f32,
     /// Points of the surface for one of the numbers above: under 1 on a screen too low for them.
@@ -67,15 +74,18 @@ fn body_h(rows: usize) -> f32 {
 impl Layout {
     /// `high`: the points from the top of the screen to its bottom, which is the height of the surface.
     pub fn of(st: &State, high: u32, rise: i32) -> Layout {
+        let said: Vec<String> = st.notices.iter().flat_map(|n| wrap(&view_core::sanitize::line(n), NOTICE_MAX, FOOTER_MAX)).collect();
+        let above = if said.is_empty() { 0.0 } else { said.len() as f32 * NOTICE_H + PAD };
         // The longest list with the bubble below it.
-        let most = FIELD_H - OVERLAP + body_h(ROWS.1) + PAD + STATUS_H + STATUS_UP;
+        let most = FIELD_H - OVERLAP + above + body_h(ROWS.1) + PAD + STATUS_H + STATUS_UP;
         let zoom = (high as f32 / (most + MARGIN)).clamp(0.1, 1.0);
         let high = high as f32 / zoom;
         let top = (high * TOP).min(high - most).floor() + rise as f32;
         let left = (SURFACE_W as f32 / zoom - BODY_W) / 2.0;
         let n = shown(st);
-        let body = (left, top + FIELD_H - OVERLAP, BODY_W, body_h(n));
-        let list = top + FIELD_H + PAD;
+        let body = (left, top + FIELD_H - OVERLAP, BODY_W, above + body_h(n));
+        let notices = said.into_iter().enumerate().map(|(i, line)| (top + FIELD_H + PAD + (i as f32 + 0.5) * NOTICE_H, line)).collect();
+        let list = top + FIELD_H + PAD + above;
         let rows = (0..n)
             .map(|i| {
                 let ask = !st.help && st.rows[i].0.row.kind == Kind::Agent;
@@ -83,7 +93,7 @@ impl Layout {
             })
             .collect();
         let field = (left + (BODY_W - FIELD_W) / 2.0, top, FIELD_W, FIELD_H);
-        Layout { field, body, rows, status: high - STATUS_UP - STATUS_H, zoom }
+        Layout { field, body, rows, notices, status: high - STATUS_UP - STATUS_H, zoom }
     }
 
     /// The row at a place of the surface, or `None` beside them. The keys of the help are no rows
@@ -303,6 +313,9 @@ pub fn frame(c: &mut Canvas, st: &State, p: &Palette, fonts: &Fonts, motion: Mot
     pen.surface(at.body, BODY_R, p);
     pen.surface(at.field, FIELD_H / 2.0, p);
     field(&mut pen, st, p, at.field);
+    for (mid, line) in &at.notices {
+        pen.text(at.body.0 + PAD + 18.0, *mid, line, NOTICE_TEXT, Face::MonoBold, p.foreground);
+    }
     if st.help {
         for (r, (key, what)) in at.rows.iter().zip(state::help(Some("hide"))) {
             pen.text(r.0 + NAME_X, r.1 + r.3 / 2.0, &keys::on_desktop(key), 14.0, Face::Mono, p.foreground);
@@ -310,7 +323,8 @@ pub fn frame(c: &mut Canvas, st: &State, p: &Palette, fonts: &Fonts, motion: Mot
         }
     } else if at.rows.is_empty() {
         let hint = "Type a program, a view or a command; Enter opens the selected row.";
-        pen.text(at.body.0 + PAD + NAME_X, at.field.1 + FIELD_H + PAD + ROW_H / 2.0, hint, 14.0, Face::Sans, p.muted);
+        let list = at.notices.last().map_or(at.field.1 + FIELD_H, |(mid, _)| mid + NOTICE_H / 2.0) + PAD;
+        pen.text(at.body.0 + PAD + NAME_X, list + ROW_H / 2.0, hint, 14.0, Face::Sans, p.muted);
     } else {
         rows(&mut pen, st, p, &at.rows, &motion);
     }
@@ -471,6 +485,23 @@ mod tests {
             assert!(at.body.0 * at.zoom >= MARGIN - 0.01);
             assert_eq!(at.zoom < 1.0, high < 588, "{high}");
         }
+    }
+
+    #[test]
+    fn what_the_system_has_to_say_is_whole_above_the_rows() {
+        let mut st = list(&["a"; 9], false);
+        let plain = Layout::of(&st, 800, 0);
+        st.notices = vec!["The disk is almost full".into(), "x".repeat(150)];
+        for high in [400, 720, 800] {
+            let at = Layout::of(&st, high, 0);
+            assert_eq!(at.notices.iter().map(|(_, l)| l.len()).collect::<Vec<_>>(), [23, 80, 70]);
+            assert!(at.notices[0].0 > at.field.1 + FIELD_H && at.notices[2].0 + NOTICE_H / 2.0 <= at.rows[0].1);
+            assert!(at.body.1 + at.body.3 < at.status && at.field.1 >= 0.0, "{high}");
+            assert_eq!(at.row_at(&st, (300.0, at.notices[1].0 * at.zoom)), None);
+        }
+        assert!(plain.notices.is_empty() && plain.rows[0].1 == plain.field.1 + FIELD_H + PAD);
+        let Some(fonts) = fonts() else { return };
+        assert!(fonts.width("x", NOTICE_TEXT, Face::MonoBold) * f32::from(NOTICE_MAX) <= BODY_W - 2.0 * (PAD + 18.0));
     }
 
     #[test]

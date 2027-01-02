@@ -12,7 +12,7 @@ For installation and release status, see [Versions and channels](versions.md).
 ## The launcher
 
 On the console, the launcher is the first screen after login. On the desktop,
-it is a window that can be opened or hidden with Mod+Space or Mod+d (Mod is the
+it lies over the windows and is opened or hidden with Mod+Space or Mod+d (Mod is the
 Super key). The same launcher can be started from a shell:
 
 ```sh
@@ -30,6 +30,7 @@ that could be installed. The last line explains what the selection will run.
 | Enter | Run the selected row |
 | Alt+Enter | In an empty box, open a login shell |
 | Esc | Clear the text; in an empty box, hide the desktop launcher or leave the terminal launcher |
+| Ctrl+V | On the desktop, paste the clipboard; a pasted text runs nothing |
 | F1 | Show the current key reference |
 
 A text program runs in the foreground of the console. The launcher returns

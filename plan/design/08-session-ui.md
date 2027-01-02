@@ -693,6 +693,8 @@ fails, `desktop` ships the text skin inside a dedicated foot window (`app_id` `P
 rule: floating, no border, centred, sticky; its own foot configuration: 14 pt, 16 px padding). That form is
 also the first desktop deliverable (T08.18), so the desktop has a working launcher before the surface skin
 exists. No question to the user: Q07.1 settled the same trade for views ("TUI in foot").
+Since T08.24 the surface skin is what the desktop starts, and this form is used where the surface cannot be: a
+compositor without the protocol, no fonts, or `RANG_SURFACE=0` in the environment of the resident process.
 
 **Completion sources.** All local, all read at open, none started per keystroke.
 
@@ -1000,6 +1002,19 @@ and says so. Updated 2026-12-25 (T08.12): the package numbers and the console ca
   is escaped, and the name of the window has letters, digits and `-_.+` only (a name can hold a format of tmux,
   and a format a command). The agent gets a new window `agent`, not the one of the layout: what runs there is not
   asked to take a text. An install stays in the popup, for its questions; then the command opens its window.
+
+**As built, T08.24 (2027-01-02): the surface is the launcher of the desktop.**
+- `os-launcher --resident --show` opens the surface; if the first one cannot be opened it says why in the log of the
+  desktop and goes on as the window of foot below, with the same socket, words and keys.
+- A fourth word, `shown`, asks whether it is on the screen (status 0, or 1 and "it is hidden"): a surface is not in
+  the tree of sway, where a window could be looked for. `show` leaves one that is there as it is, with what was typed.
+- What the system has to say (`disk.notice`, `esp.notice`, `os-login.notice`) stands between the field and the rows.
+  These and the status fields are read when it is shown, when a file of `/run/os` changes and when the minute does, only
+  while it is shown; hidden it sleeps.
+- A program that cannot be started leaves the launcher on the screen, with the reason in its last line.
+- `Ctrl+V` and `Ctrl+Shift+V` paste the clipboard and `Shift+Insert` what was selected last, with `wl-paste`, which is
+  waited for half a second. A pasted text runs nothing, as in the text skin.
+- No key is written to the log: the line with the time of each frame that the first version wrote is gone.
 
 **As built, T08.18 (2026-12-28).** The text skin in a window of foot; tested by `test/launcher-desktop.sh`.
 - `os-launcher --resident --show` is started by sway's configuration and lasts as long as the desktop. It holds the
