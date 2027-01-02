@@ -463,7 +463,7 @@ else
 	bad "Done-check 2a: an uncommitted /etc edit is reported in its own section (etc), exit 1"
 fi
 if all "$out" "ETC-APPLY-RC=1" "ETCSTAGED-RC=1" "ETCSTAGED-OUT:   new       /etc/diff-test-new (staged)" "ETCSTAGED-APPLY-RC=1" &&
-	rline "$out" 'ETC-APPLY: rang apply: /etc has uncommitted changes \(motd\): .*' && rline "$out" 'ETCSTAGED-APPLY: rang apply: /etc has staged changes .*'; then
+	rline "$out" 'ETC-APPLY: rang apply: /etc has uncommitted changes \(motd\)\. .*' && rline "$out" 'ETCSTAGED-APPLY: rang apply: /etc has staged changes .*'; then
 	ok "the same drift: rang apply refuses for the edit, and for a staged file rang diff marks as staged"
 else
 	bad "the same drift: rang apply refuses for the edit, and for a staged file rang diff marks as staged"
@@ -477,7 +477,7 @@ if all "$out" "APKADD-RC=0" "PKG-VERSION: apk's" "PKG-RC=1" "PKG-SECTIONS: [etc 
 else
 	bad "Done-check 2b: a package added with plain apk add is reported in its own section (packages), exit 1; the edit apk made to /etc/apk/world is in etc"
 fi
-if all "$out" "PKG-APPLY-RC=1" "PKGCOMMIT-APPLY-RC=0" && rline "$out" 'PKG-APPLY: rang apply: /etc has uncommitted changes \(apk/world\): .*' &&
+if all "$out" "PKG-APPLY-RC=1" "PKGCOMMIT-APPLY-RC=0" && rline "$out" 'PKG-APPLY: rang apply: /etc has uncommitted changes \(apk/world\)\. .*' &&
 	rline "$out" 'PKGCOMMIT-APPLY: rang apply: no package installed or removed; recorded in /etc as [0-9a-f]+ apply: \+tree' && clean PKGAFTER; then
 	ok "the same drift: rang apply refuses, rang apply --commit records it, and then rang diff finds nothing"
 else
@@ -505,14 +505,14 @@ fi
 
 # --- secrets ---
 if clean SHADOWEDIT && all "$out" "SHADOW-GIT-ADD-RC=1" "SHADOW-RC=1" "SHADOW-SECTIONS: [error etc ]" \
-	"SHADOW-OUT:   staged    /etc/shadow (password hashes): unstage it (git -C /etc restore --staged), do not commit it" "SHADOW-JSON-RC=1" &&
+	"SHADOW-OUT:   staged    /etc/shadow (password hashes): unstage it (doas git -C /etc restore --staged -- /etc/shadow), do not commit it" "SHADOW-JSON-RC=1" &&
 	rline "$out" 'SHADOW-JSON: .*"secrets":\[\{"path":"/etc/shadow","kind":"password hashes","state":"staged"\}\].*'; then
 	ok "Done-check 3a: /etc/shadow staged by mistake (git add refuses it, git add -f does not) is reported as an error, exit 1; edited and not staged it is no drift"
 else
 	bad "Done-check 3a: /etc/shadow staged by mistake (git add refuses it, git add -f does not) is reported as an error, exit 1; edited and not staged it is no drift"
 fi
 if all "$out" "KEY-RC=1" "KEY-SECTIONS: [error etc ]" \
-	"KEY-OUT:   staged    /etc/ssh/ssh_host_ed25519_key (an SSH host key): unstage it (git -C /etc restore --staged), do not commit it" "KEY-JSON-RC=1" &&
+	"KEY-OUT:   staged    /etc/ssh/ssh_host_ed25519_key (an SSH host key): unstage it (doas git -C /etc restore --staged -- /etc/ssh/ssh_host_ed25519_key), do not commit it" "KEY-JSON-RC=1" &&
 	rline "$out" 'KEY-JSON: .*"secrets":\[\{"path":"/etc/ssh/ssh_host_ed25519_key","kind":"an SSH host key","state":"staged"\}\].*'; then
 	ok "Done-check 3b: an SSH host key staged by mistake is reported as an error, exit 1"
 else
@@ -524,18 +524,18 @@ if all "$out" "KEYNEW-RC=1" "KEYNEW-SECTIONS: [error etc ]" "KEYIN-RC=1" "KEYIN-
 else
 	bad "the same key when no ignore rule names it, and after it was committed: an error, exit 1; ignored again, or taken out again, nothing is found"
 fi
-if all "$out" "SHADOW-APPLY-RC=1" "KEYNEW-APPLY-RC=1" "KEY-APPLY-RC=1" && rline "$out" 'SHADOW-APPLY: rang apply: .* must not be \(shadow\): unstage it .*' &&
-	rline "$out" 'KEY-APPLY: rang apply: .* must not be \(ssh/ssh_host_ed25519_key\): unstage it .*' &&
+if all "$out" "SHADOW-APPLY-RC=1" "KEYNEW-APPLY-RC=1" "KEY-APPLY-RC=1" && rline "$out" 'SHADOW-APPLY: rang apply: .* must not be \(shadow\): unstage it: doas git -C /etc restore --staged \. ; .*' &&
+	rline "$out" 'KEY-APPLY: rang apply: .* must not be \(ssh/ssh_host_ed25519_key\): unstage it: doas git -C /etc restore --staged \. ; .*' &&
 	rline "$out" 'KEYNEW-APPLY: rang apply: .* must not be committed \(ssh/ssh_host_ed25519_key\): as root, name it in /etc/\.gitignore .*'; then
 	ok "the same three: rang apply refuses, and does not say to commit them"
 else
 	bad "the same three: rang apply refuses, and does not say to commit them"
 fi
-SAYS='the last commit of /etc holds what no commit may hold (machine-id, shadow), and the next one would hold it too: as root, name it in /etc/.gitignore, take it out (git -C /etc rm --cached; the file stays on the disk) and commit that. What was committed stays in the older commits: rang(1), SECRETS IN THE HISTORY, says what to do about that; nothing was changed'
+SAYS='the last commit of /etc holds what no commit may hold (machine-id, shadow), and the next one would hold it too: as root, name it in /etc/.gitignore, take it out (doas git -C /etc rm --cached -- machine-id shadow; the file stays on the disk) and commit that. What was committed stays in the older commits: rang(1), SECRETS IN THE HISTORY, says what to do about that; nothing was changed'
 OLDER='  What was committed stays in the older commits: rang(1), SECRETS IN THE HISTORY, says what to do about that.'
 if all "$out" "TRACKED-RC=1" "TRACKED-SECTIONS: [error ]" "TRACKED-JSON-RC=1" "TRACKED-OUT: $OLDER" &&
-	rline "$out" 'TRACKED-OUT:   committed /etc/shadow \(password hashes\): .* take the file out of the repository \(git -C /etc rm --cached; .*' &&
-	rline "$out" 'TRACKED-OUT:   committed /etc/machine-id \(the identity of this machine\): .* take the file out of the repository \(git -C /etc rm --cached; .*'; then
+	rline "$out" 'TRACKED-OUT:   committed /etc/shadow \(password hashes\): .* take the file out of the repository \(doas git -C /etc rm --cached -- /etc/shadow; .*' &&
+	rline "$out" 'TRACKED-OUT:   committed /etc/machine-id \(the identity of this machine\): .* take the file out of the repository \(doas git -C /etc rm --cached -- /etc/machine-id; .*'; then
 	ok "shadow and the machine id in the last commit: each is an error with the remedy, and what the remedy does not do is said, exit 1"
 else
 	bad "shadow and the machine id in the last commit: each is an error with the remedy, and what the remedy does not do is said, exit 1"
