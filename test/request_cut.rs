@@ -339,6 +339,22 @@ fn checks(start: &str) -> Vec<Check<'_>> {
             recorded(start, &[])?;
             status("?? t-one.conf")
         })),
+        ("one of its packages is installed and committed by somebody else before the next request finds it, and that cannot finish it: what they committed stays", Box::new(move || {
+            cut(&["ao", "--yes", one, two], true)?;
+            run(&["apk", "add", "-q", one]).good()?;
+            git(&["add", "-A"])?;
+            git(&["commit", "-q", "-m", "theirs"])?;
+            fs::rename(REPO, "/away").map_err(|e| e.to_string())?;
+            for f in fs::read_dir("/var/cache/apk").into_iter().flatten().flatten() {
+                let _ = fs::remove_file(f.path());
+            }
+            let applied = Beside::start(&["rang", "apply"], "/tmp/second").map(Beside::end);
+            fs::rename("/away", REPO).map_err(|e| e.to_string())?;
+            says(&applied?.text, "installing t-one t-two failed")?;
+            there(&[one])?;
+            says(&git(&["show", "HEAD:apk/world"])?, "t-one\n")?;
+            says(&fs::read_to_string("/etc/apk/world").unwrap_or_default(), "t-one\n")
+        })),
         ("ao rm is killed, its apk works on: the removal is recorded before the next request", Box::new(move || {
             run(&["ao", "--yes", one]).good()?;
             let from = head()?;
