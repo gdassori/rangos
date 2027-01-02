@@ -506,6 +506,30 @@ fn checks(start: &str) -> Vec<Check<'_>> {
             let held = git(&["ls-tree", "--name-only", "HEAD", "gone t", "new"])?;
             same("what the commit has of them", &held.trim().to_string(), &"new".to_string())
         })),
+        ("a secret that is staged, and one that is committed (F70): the commands of rang diff and of the refusal take it out of both, and the file stays", Box::new(move || {
+            let typed = |text: &str, from: &str, to: &str| -> Result<(), String> {
+                let command = text.split_once(from).and_then(|(_, rest)| rest.split_once(to)).ok_or(text.to_string())?.0.replace("doas ", "");
+                run(&["sh", "-c", &command]).good().map(drop)
+            };
+            let index = || git(&["ls-files", "--", "ssh"]).map(|l| l.trim().to_string());
+            fs::create_dir_all("/etc/ssh").map_err(|e| e.to_string())?;
+            put("/etc/ssh/ssh_host_t_key", "no key\n", 0o600)?;
+            git(&["add", "-f", "ssh/ssh_host_t_key"])?;
+            typed(&run(&["rang", "diff"]).text, "unstage it (", "), do not commit it")?;
+            same("the index", &index()?, &String::new())?;
+            git(&["add", "-f", "ssh/ssh_host_t_key"])?;
+            git(&["commit", "-qm", "a mistake"])?;
+            let refused = run(&["ao", "--yes", one]);
+            same("the status", &refused.code, &Some(1))?;
+            typed(&run(&["rang", "diff"]).text, "out of the repository (", "; it stays on the disk)")?;
+            same("the index", &index()?, &String::new())?;
+            git(&["reset", "-q"])?;
+            typed(&refused.text, "take it out (", "; the file stays on the disk)")?;
+            same("the index", &index()?, &String::new())?;
+            let left = fs::read_to_string("/etc/ssh/ssh_host_t_key").unwrap_or_default();
+            fs::remove_file("/etc/ssh/ssh_host_t_key").map_err(|e| e.to_string())?;
+            same("the file", &left, &"no key\n".to_string())
+        })),
         ("a name taken out of the world file by hand (F58): ao add, rm and try refuse and change nothing, until the edit is recorded or taken back", Box::new(move || {
             run(&["ao", "--yes", one, two]).good()?;
             let from = head()?;

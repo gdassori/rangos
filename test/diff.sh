@@ -505,14 +505,14 @@ fi
 
 # --- secrets ---
 if clean SHADOWEDIT && all "$out" "SHADOW-GIT-ADD-RC=1" "SHADOW-RC=1" "SHADOW-SECTIONS: [error etc ]" \
-	"SHADOW-OUT:   staged    /etc/shadow (password hashes): unstage it (git -C /etc restore --staged), do not commit it" "SHADOW-JSON-RC=1" &&
+	"SHADOW-OUT:   staged    /etc/shadow (password hashes): unstage it (doas git -C /etc restore --staged -- /etc/shadow), do not commit it" "SHADOW-JSON-RC=1" &&
 	rline "$out" 'SHADOW-JSON: .*"secrets":\[\{"path":"/etc/shadow","kind":"password hashes","state":"staged"\}\].*'; then
 	ok "Done-check 3a: /etc/shadow staged by mistake (git add refuses it, git add -f does not) is reported as an error, exit 1; edited and not staged it is no drift"
 else
 	bad "Done-check 3a: /etc/shadow staged by mistake (git add refuses it, git add -f does not) is reported as an error, exit 1; edited and not staged it is no drift"
 fi
 if all "$out" "KEY-RC=1" "KEY-SECTIONS: [error etc ]" \
-	"KEY-OUT:   staged    /etc/ssh/ssh_host_ed25519_key (an SSH host key): unstage it (git -C /etc restore --staged), do not commit it" "KEY-JSON-RC=1" &&
+	"KEY-OUT:   staged    /etc/ssh/ssh_host_ed25519_key (an SSH host key): unstage it (doas git -C /etc restore --staged -- /etc/ssh/ssh_host_ed25519_key), do not commit it" "KEY-JSON-RC=1" &&
 	rline "$out" 'KEY-JSON: .*"secrets":\[\{"path":"/etc/ssh/ssh_host_ed25519_key","kind":"an SSH host key","state":"staged"\}\].*'; then
 	ok "Done-check 3b: an SSH host key staged by mistake is reported as an error, exit 1"
 else
@@ -531,11 +531,11 @@ if all "$out" "SHADOW-APPLY-RC=1" "KEYNEW-APPLY-RC=1" "KEY-APPLY-RC=1" && rline 
 else
 	bad "the same three: rang apply refuses, and does not say to commit them"
 fi
-SAYS='the last commit of /etc holds what no commit may hold (machine-id, shadow), and the next one would hold it too: as root, name it in /etc/.gitignore, take it out (git -C /etc rm --cached; the file stays on the disk) and commit that. What was committed stays in the older commits: rang(1), SECRETS IN THE HISTORY, says what to do about that; nothing was changed'
+SAYS='the last commit of /etc holds what no commit may hold (machine-id, shadow), and the next one would hold it too: as root, name it in /etc/.gitignore, take it out (doas git -C /etc rm --cached -- machine-id shadow; the file stays on the disk) and commit that. What was committed stays in the older commits: rang(1), SECRETS IN THE HISTORY, says what to do about that; nothing was changed'
 OLDER='  What was committed stays in the older commits: rang(1), SECRETS IN THE HISTORY, says what to do about that.'
 if all "$out" "TRACKED-RC=1" "TRACKED-SECTIONS: [error ]" "TRACKED-JSON-RC=1" "TRACKED-OUT: $OLDER" &&
-	rline "$out" 'TRACKED-OUT:   committed /etc/shadow \(password hashes\): .* take the file out of the repository \(git -C /etc rm --cached; .*' &&
-	rline "$out" 'TRACKED-OUT:   committed /etc/machine-id \(the identity of this machine\): .* take the file out of the repository \(git -C /etc rm --cached; .*'; then
+	rline "$out" 'TRACKED-OUT:   committed /etc/shadow \(password hashes\): .* take the file out of the repository \(doas git -C /etc rm --cached -- /etc/shadow; .*' &&
+	rline "$out" 'TRACKED-OUT:   committed /etc/machine-id \(the identity of this machine\): .* take the file out of the repository \(doas git -C /etc rm --cached -- /etc/machine-id; .*'; then
 	ok "shadow and the machine id in the last commit: each is an error with the remedy, and what the remedy does not do is said, exit 1"
 else
 	bad "shadow and the machine id in the last commit: each is an error with the remedy, and what the remedy does not do is said, exit 1"

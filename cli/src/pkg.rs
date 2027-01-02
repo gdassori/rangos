@@ -494,22 +494,24 @@ pub fn path_list(paths: &[Vec<u8>]) -> String {
     shown.join(", ")
 }
 
+/// Paths as words of a command that a person types; None when one cannot be typed.
+pub(crate) fn shell_words<P: AsRef<[u8]>>(paths: &[P]) -> Option<String> {
+    let one = |p: &P| {
+        let p = std::str::from_utf8(p.as_ref()).ok().filter(|p| !p.chars().any(char::is_control))?;
+        let plain = p.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@%+=,./-".contains(&b));
+        Some(if plain { p.to_string() } else { format!("'{}'", p.replace('\'', "'\\''")) })
+    };
+    paths.iter().map(one).collect::<Option<Vec<_>>>().map(|w| w.join(" "))
+}
+
 /// How somebody settles uncommitted paths of /etc (F70): commands that do it when they are typed
 /// as they stand, so each one names its paths. `git restore` gives back only what the last commit
 /// has (`held`); a file that is new is named for itself, because nothing keeps a copy of it.
 /// Paths that are many, or that no line can show as they are, are left to `git status`.
 fn settle(paths: &[Vec<u8>], held: &BTreeSet<Vec<u8>>) -> String {
-    let words = |of: &[&Vec<u8>]| -> Option<String> {
-        let one = |p: &&Vec<u8>| {
-            let p = std::str::from_utf8(p).ok().filter(|p| !p.chars().any(char::is_control))?;
-            let plain = p.bytes().all(|b| b.is_ascii_alphanumeric() || b"_@%+=,./-".contains(&b));
-            Some(if plain { p.to_string() } else { format!("'{}'", p.replace('\'', "'\\''")) })
-        };
-        of.iter().map(one).collect::<Option<Vec<_>>>().map(|w| w.join(" "))
-    };
     let (old, new): (Vec<_>, Vec<_>) = paths.iter().partition(|p| held.contains(*p));
     let all: Vec<&Vec<u8>> = paths.iter().collect();
-    let (true, Some(all), Some(old), Some(new)) = (paths.len() <= 8, words(&all), words(&old), words(&new)) else {
+    let (true, Some(all), Some(old), Some(new)) = (paths.len() <= 8, shell_words(&all), shell_words(&old), shell_words(&new)) else {
         return format!(
             "doas git -C {ETC} status lists them. To record one: doas git -C {ETC} add -- and its path, and at the end doas git -C {ETC} commit. To take back one that was changed or deleted: doas git -C {ETC} restore -- and its path. One that is untracked there is new: no commit has a copy of it"
         );

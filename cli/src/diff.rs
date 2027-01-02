@@ -167,8 +167,9 @@ pub(crate) fn staged_secrets(status: &[StatusEntry]) -> Vec<Vec<u8>> {
 /// somebody then goes to an older commit and back, git deletes the files from the disk.)
 pub(crate) fn no_commit_on_top(paths: &[Vec<u8>]) -> String {
     format!(
-        "the last commit of /etc holds what no commit may hold ({}), and the next one would hold it too: as root, name it in /etc/.gitignore, take it out (git -C /etc rm --cached; the file stays on the disk) and commit that. {OLDER_KEEP_IT}",
-        pkg::path_list(paths)
+        "the last commit of /etc holds what no commit may hold ({}), and the next one would hold it too: as root, name it in /etc/.gitignore, take it out (doas git -C /etc rm --cached -- {}; the file stays on the disk) and commit that. {OLDER_KEEP_IT}",
+        pkg::path_list(paths),
+        pkg::shell_words(paths).unwrap_or("and its path".into())
     )
 }
 
@@ -357,9 +358,10 @@ impl Report {
             }
         };
         let rows = self.secrets.iter().flatten().map(|x| {
+            let path = pkg::shell_words(&[&x.path]).unwrap_or("and its path".into());
             let advice = match x.state {
-                "staged" => "unstage it (git -C /etc restore --staged), do not commit it",
-                "committed" => "ao and rang apply refuse until it is out: take the file out of the repository (git -C /etc rm --cached; it stays on the disk) and commit that",
+                "staged" => &*format!("unstage it (doas git -C /etc restore --staged -- {path}), do not commit it"),
+                "committed" => &*format!("ao and rang apply refuse until it is out: take the file out of the repository (doas git -C /etc rm --cached -- {path}; it stays on the disk) and commit that"),
                 "older" => "an older commit of /etc still holds it",
                 _ => "the next git add would take it: name it in /etc/.gitignore, do not commit it",
             };
@@ -865,7 +867,7 @@ mod tests {
         assert_eq!(
             r.text(),
             "error: secrets, which do not belong in the /etc repository:\n\
-             \x20 staged    /etc/shadow (password hashes): unstage it (git -C /etc restore --staged), do not commit it\n\
+             \x20 staged    /etc/shadow (password hashes): unstage it (doas git -C /etc restore --staged -- /etc/shadow), do not commit it\n\
              etc: not committed (git -C /etc status):\n\
              \x20 modified  /etc/motd\n\
              \x20 new       /etc/a\\u{1b}[2J\"b (staged)\n\
