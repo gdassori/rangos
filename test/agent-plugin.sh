@@ -21,10 +21,10 @@
 #
 # In the guest, before the scenario and as root: the steps of the installer that write
 # under /usr/share/<product id>, or read there (install_keyboard of F95, install_desktop of T08.22,
-# install_agent_defs, install_theme of T08.6, install_views of F162, install_priv of T06.2, which only reads, install_commands of T05.6, then
+# install_agent_defs, install_theme of T08.6, install_views of F162, install_catalog of F148, install_priv of T06.2, which only reads, install_commands of T05.6, then
 # install_agent_context, in the installer's order; the lines of /usr/sbin/installer on the
 # medium) are run on trees of this test, where files of another owner are already under
-# that directory: they keep their owner and mode. That these eight are all the steps that
+# that directory: they keep their owner and mode. That these nine are all the steps that
 # name the directory is checked too, so that another one cannot be added without being
 # run here. A real install
 # cannot show this: the installer makes the target itself, nothing can be put there before
@@ -82,7 +82,7 @@ if [ "$AGENT_PLUGIN_SCENARIO" = installer ]; then
   trap 'rm -rf "$t"' EXIT
   medium=/usr/share/$PRODUCT_ID
   # The steps, in the order cmd_run of the installer runs them (install_ao calls the first).
-  steps="install_keyboard install_desktop install_agent_defs install_theme install_views install_priv install_commands install_agent_context"
+  steps="install_keyboard install_desktop install_agent_defs install_theme install_views install_catalog install_priv install_commands install_agent_context"
   code=""
   for f in $steps; do
     code="$code
@@ -106,9 +106,9 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
     )
   }
   # others <directory>: owner, mode and name of all that is under it and is none of
-  # agents.d, theme, views, commands, keyboard and agent, and of the desktop sway, xdg, wallpaper and
+  # agents.d, theme, views, catalog, commands, keyboard and agent, and of the desktop sway, xdg, wallpaper and
   # desktop.packages: what the steps make (install_priv makes nothing there).
-  others() { find "$1" \( -path "$1/sway" -o -path "$1/xdg" -o -path "$1/wallpaper" -o -path "$1/desktop.packages" -o -path "$1/desktop.services" -o -path "$1/agents.d" -o -path "$1/theme" -o -path "$1/views" -o -path "$1/commands" -o -path "$1/keyboard" -o -path "$1/agent" \) -prune -o -exec stat -c '%u:%g %a %n' {} + | sort; }
+  others() { find "$1" \( -path "$1/sway" -o -path "$1/xdg" -o -path "$1/wallpaper" -o -path "$1/desktop.packages" -o -path "$1/desktop.services" -o -path "$1/agents.d" -o -path "$1/theme" -o -path "$1/views" -o -path "$1/catalog" -o -path "$1/commands" -o -path "$1/keyboard" -o -path "$1/agent" \) -prune -o -exec stat -c '%u:%g %a %n' {} + | sort; }
   # same_files <directory> <directory of the medium> <pattern>: the first is root's, 755,
   # and holds the files of the second that match the pattern and nothing else, each root's,
   # 644, the same bytes.
@@ -134,13 +134,15 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
   }
   # copied <directory>: agents.d in it holds the definitions of the medium, commands the
   # commands database of the medium (T05.6), keyboard the layouts (F95), theme the palette (T08.6), and
-  # views the views (F162), as same_files says;
+  # views the views (F162), as same_files says, catalog the catalogue of the medium (F148);
   # the desktop as desktop says; /etc has the rules of rang priv (T06.2).
   copied() {
     desktop "$1" && same_files "$1/agents.d" "$medium/agents.d" '*.agent' && same_files "$1/commands" "$medium/commands" '*' &&
       same_files "$1/keyboard/maps" "$medium/keyboard/maps" '*' && [ "$(stat -c '%u:%g %a' "$1/keyboard" "$1/keyboard/layouts" | tr '\n' ' ')" = "0:0 755 0:0 644 " ] &&
       cmp -s "$medium/keyboard/layouts" "$1/keyboard/layouts" &&
       same_files "$1/theme" "$medium/theme" 'palette' && same_files "$1/views" "$medium/views" '*.view' &&
+      same_files "$1/catalog/reviewed" "$medium/catalog/reviewed" '*.cat' && diff -r "$medium/catalog" "$1/catalog" >/dev/null &&
+      [ -z "$(find "$1/catalog" \( ! -user 0 -o ! -group 0 \) | head -n 1)" ] &&
       cmp -s "$medium/priv.policy" "$1/../../../etc/$PRODUCT_ID/priv.policy"
   }
   # context <tree>: the agent directory and /etc/claude-code of the tree are there, all of
@@ -152,10 +154,10 @@ $(sed -n "/^$f() {\$/,/^}\$/p" /usr/sbin/installer)"
   }
 
   readers=$(sed -n '/^desktop_list() {.*}$/p; /^desktop_pick() {$/,/^}$/p' /usr/sbin/installer)
-  if [ "$named" = "desktop_list desktop_pick install_agent_context install_agent_defs install_commands install_desktop install_keyboard install_priv install_theme install_views " ] && case $readers in *target*) false ;; *"desktop_list() {"*"desktop_pick() {"*) ;; *) false ;; esac; then
-    ok "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_desktop, install_agent_defs, install_theme, install_views, install_priv, install_commands and install_agent_context, the eight run here, and no other (desktop_list and desktop_pick only read there)"
+  if [ "$named" = "desktop_list desktop_pick install_agent_context install_agent_defs install_catalog install_commands install_desktop install_keyboard install_priv install_theme install_views " ] && case $readers in *target*) false ;; *"desktop_list() {"*"desktop_pick() {"*) ;; *) false ;; esac; then
+    ok "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_desktop, install_agent_defs, install_theme, install_views, install_catalog, install_priv, install_commands and install_agent_context, the nine run here, and no other (desktop_list and desktop_pick only read there)"
   else
-    bad "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_desktop, install_agent_defs, install_theme, install_views, install_priv, install_commands and install_agent_context, the eight run here, and no other (desktop_list and desktop_pick only read there)"
+    bad "the steps of the installer that name /usr/share/$PRODUCT_ID are install_keyboard, install_desktop, install_agent_defs, install_theme, install_views, install_catalog, install_priv, install_commands and install_agent_context, the nine run here, and no other (desktop_list and desktop_pick only read there)"
     echo "  named: $named"
   fi
 
