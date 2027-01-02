@@ -479,10 +479,13 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
     lowest step.
   - On the first console the rows `suspend`, `reboot` and `power off` of the launcher ask `y/N`, then hand the screen
     to `rang power`: what it says stays there until a key, so that the box is not under the lines of the shutdown.
-  - Not built: the notice at 10 % and the sleep at 4 % (`os-battery`, no task has it), and a lock when the machine
-    wakes on the console. Until then a low battery is only the field `bat:9%-`, red in the tmux session and plain
-    under the box of the launcher. Whoever builds the notice writes it to a file in `/run/os` and names that in
-    `session-tty` (`--notice`, D08.10): on the first console no login shell comes first that would show it.
+  - The battery (F106): `os-battery` is a name of `rang` that cron starts every minute, as root, and no loop in the
+    session: it has to work when nobody is logged in, or when the session hangs. From 10 % down it writes
+    `/run/os/battery.notice`, which a login shell and the launcher show (`--notice`, D08.10), and sends it once to a
+    running desktop (`notify-send`). At 4 % it asks the login manager for the sleep. Woken without a charger,
+    the machine sleeps again at 3, 2 and 1 %, so that there is time to save. The udev rule takes the notice away
+    when the charger comes. A charger that is too weak counts as none: what decides is that the battery loses power.
+  - Not built: a lock when the machine wakes on the console. The live medium has no cron and so no `os-battery`.
 
 ### D03.8 Logs
 - Decision: busybox `syslogd` + `klogd` (Alpine `syslog` service). Live medium (X21.1):

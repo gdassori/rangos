@@ -10,7 +10,8 @@ The disk is started five times, and each start ends in another way:
   2. the same machine with mains power that is off and a battery at 20 % (two ACPI devices,
      made below), and made-up files over /sys for the profiles and the lights, which no
      virtual machine has: the kernel's event brings the profile, the user sets the
-     others without a password; `rang power off` ends it;
+     others without a password; then the battery falls to 9 % and to 4 % (F106): cron brings the
+     notice and puts the machine to sleep; `rang power off` ends it;
   3. `loginctl poweroff` ends it;
   4. the power key ends it, with nobody logged in on the serial line;
   5. the rows of the launcher on the first console, with the keyboard of the machine: `suspend` puts
@@ -304,6 +305,58 @@ echo "SLEPT: $(slept)"
         m.vm.close()
 
 
+def low_battery(m):
+    """F106: the battery's numbers are files of the test, bound over those of the kernel; cron, the udev
+    rule, the notices and the sleep are the system's."""
+    out = m.run(r"""
+doas sh -s <<'ROOT'
+b=$(dirname "$(ls /sys/class/power_supply/*/capacity)")
+echo 9 > /run/fake/capacity; echo Discharging > /run/fake/status; echo 0 > /run/fake/online
+echo "BEFORE: $(ls /run/os/battery.notice 2>&1)"
+mount --bind /run/fake/capacity "$b/capacity" && mount --bind /run/fake/status "$b/status"
+n=0; until [ -s /run/os/battery.notice ] || [ $n -ge 100 ]; do n=$((n + 1)); sleep 1; done
+echo "AT-9: $(stat -c '%a %U' /run/os/battery.notice) $(cat /run/os/battery.notice)"
+ROOT
+echo "LOGIN: $(sh -ic '. /etc/profile.d/diskwatch.sh' 2>/dev/null </dev/null)"
+""", 130)
+    said = "The battery is at 9 %: connect the charger. At 4 % the machine goes to sleep."
+    check("F106: a battery at 9 %: cron brings the notice within a minute, and everybody can read it",
+          "No such file" in (field(out, "BEFORE") or "") and field(out, "AT-9") == "644 root " + said, out)
+    check("F106: a login shell shows it", field(out, "LOGIN") == said, out)
+    check("F106: the launcher that is open on the first console shows it", *m.shows("The battery is at 9 %: connect the charger"))
+
+    def wake():
+        if m.event("SUSPEND", 150):
+            time.sleep(3)
+            m.tell("system_wakeup")
+    threading.Thread(target=wake, daemon=True).start()
+    out = m.run(r"""
+doas sh -s <<'ROOT'
+slept() { cat /sys/power/suspend_stats/success; }
+echo Charging > /run/fake/status; echo 1 > /run/fake/online
+udevadm trigger --action=change --subsystem-match=power_supply && udevadm settle
+echo "CHARGER: $(ls /run/os/battery.notice 2>&1)"
+echo 4 > /run/fake/capacity; /usr/libexec/os/os-battery
+echo "CHARGING-AT-4: $(slept) $(ls /run/os/battery.notice 2>&1)"
+echo 0 > /run/fake/online; echo Discharging > /run/fake/status
+n=0; until [ "$(slept)" -gt 0 ] || [ $n -ge 100 ]; do n=$((n + 1)); sleep 1; done
+echo "AT-4: $(slept) $(cat /run/os/battery.notice)"
+/usr/libexec/os/os-battery; echo "AWAKE: $? $(cat /run/os/battery.slept)"; sleep 5
+echo "STAYS-AWAKE: $(slept)"
+echo "LOG: $(grep -c 'os-battery: The battery is at' /var/log/messages)"
+ROOT
+""", 200)
+    gone = lambda name: "No such file" in (field(out, name) or "")
+    check("F106: with the charger in, the notice goes at once (the udev rule), and a battery at 4 % that charges is left alone",
+          gone("CHARGER") and gone("CHARGING-AT-4") and field(out, "CHARGING-AT-4").startswith("0 "), out)
+    check("F106: a battery at 4 %: cron puts the machine to sleep within a minute (QEMU's event), with a notice that says why",
+          m.event("SUSPEND", 1) and m.event("WAKEUP", 1)
+          and field(out, "AT-4") == "1 The battery is at 4 %: connect the charger. The machine goes to sleep to keep your work, and again at 3 %.", f"{m.events}\n{out}")
+    check("F106: woken without a charger it is not put to sleep again at the same percentage",
+          field(out, "AWAKE") == "0 4" and field(out, "STAYS-AWAKE") == "1", out)
+    check("F106: the log has one line for each of the two, not one every minute", field(out, "LOG") == "2", out)
+
+
 def laptop(q, disk):
     with open(SSDT, "wb") as f:
         f.write(ssdt(20))
@@ -358,6 +411,7 @@ ask power profile saver
         check("rang brightness, by the user, without a password: 50 % shown, 25 % set, 10 % more, and 0 % is the lowest step; the light of the keyboard",
               light == {"brightness": 50, "brightness 25%": 25, "brightness +10%": 35, "brightness 0%": 1, "brightness --keyboard +5%": 50}
               and re.search(r"^40 %$", out, re.M) and field(out, "PANEL") == "480", out)
+        low_battery(m)
         m.vm.send("rang power off\n")
         m.ends("rang power off, by the user: the machine is off", "guest-shutdown")
     finally:
