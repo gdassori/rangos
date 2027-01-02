@@ -460,6 +460,76 @@ fn checks(start: &str) -> Vec<Check<'_>> {
             run(&["ao", "try", "--yes", "--promote", one]).good()?;
             recorded(start, &[("add: t-one", &[one])]).and_then(|()| status(" M motd\n?? t-staged\n?? t-theirs"))
         })),
+        ("something is staged in /etc (F70): ao refuses, and the command it names unstages it, after which ao works and the file is as it was", Box::new(move || {
+            put("/etc/motd", "by hand\n", 0o644)?;
+            git(&["add", "motd"])?;
+            let ran = run(&["ao", "--yes", one]);
+            same("the status", &ran.code, &Some(1))?;
+            there(&[])?;
+            // As it stands in the message, without doas: this is root.
+            let (_, rest) = ran.text.split_once("To unstage them: doas ").ok_or(ran.text.clone())?;
+            let (command, _) = rest.split_once(" To record them: ").ok_or(rest.to_string())?;
+            run(&command.split(' ').collect::<Vec<_>>()).good()?;
+            run(&["ao", "--yes", one]).good()?;
+            same("motd", &fs::read_to_string("/etc/motd").unwrap_or_default(), &"by hand\n".to_string())?;
+            recorded(start, &[("add: t-one", &[one])]).and_then(|()| status(" M motd"))
+        })),
+        ("rang apply refuses a changed, a deleted and a new file of /etc (F70), and each command it names does what it says, for its own paths only", Box::new(move || {
+            put("/etc/gone t", "committed\n", 0o644)?;
+            git(&["add", "gone t"])?;
+            git(&["commit", "-qm", "a file"])?;
+            let motd = fs::read_to_string("/etc/motd").map_err(|e| e.to_string())?;
+            let dirty = || -> Result<String, String> {
+                put("/etc/motd", "by hand\n", 0o644)?;
+                fs::remove_file("/etc/gone t").map_err(|e| e.to_string())?;
+                put("/etc/new", "new\n", 0o644)?;
+                let ran = run(&["rang", "apply"]);
+                same("the status", &ran.code, &Some(1))?;
+                status(" M motd\n D \"gone t\"\n?? new").or_else(|_| status(" D \"gone t\"\n M motd\n?? new"))?;
+                Ok(ran.text)
+            };
+            // As they stand in the message, by a shell and without doas: this is root.
+            let typed = |text: &str, from: &str, to: &str| -> Result<(), String> {
+                let command = text.split_once(from).and_then(|(_, rest)| rest.split_once(to)).ok_or(text.to_string())?.0.replace("doas ", "");
+                run(&["sh", "-c", &command]).good().map(drop)
+            };
+            let text = dirty()?;
+            typed(&text, "To take back what was changed or deleted: ", ". New, so no commit has a copy: new. Nothing was changed")?;
+            same("motd", &fs::read_to_string("/etc/motd").unwrap_or_default(), &motd)?;
+            same("the deleted one", &fs::read_to_string("/etc/gone t").unwrap_or_default(), &"committed\n".to_string())?;
+            status("?? new")?;
+            let text = dirty()?;
+            std::env::set_var("GIT_EDITOR", "echo by hand >");
+            let recorded = typed(&text, "To record them: ", ". To take back");
+            std::env::remove_var("GIT_EDITOR");
+            recorded.and_then(|()| status(""))?;
+            let held = git(&["ls-tree", "--name-only", "HEAD", "gone t", "new"])?;
+            same("what the commit has of them", &held.trim().to_string(), &"new".to_string())
+        })),
+        ("a secret that is staged, and one that is committed (F70): the commands of rang diff and of the refusal take it out of both, and the file stays", Box::new(move || {
+            let typed = |text: &str, from: &str, to: &str| -> Result<(), String> {
+                let command = text.split_once(from).and_then(|(_, rest)| rest.split_once(to)).ok_or(text.to_string())?.0.replace("doas ", "");
+                run(&["sh", "-c", &command]).good().map(drop)
+            };
+            let index = || git(&["ls-files", "--", "ssh"]).map(|l| l.trim().to_string());
+            fs::create_dir_all("/etc/ssh").map_err(|e| e.to_string())?;
+            put("/etc/ssh/ssh_host_t_key", "no key\n", 0o600)?;
+            git(&["add", "-f", "ssh/ssh_host_t_key"])?;
+            typed(&run(&["rang", "diff"]).text, "unstage it (", "), do not commit it")?;
+            same("the index", &index()?, &String::new())?;
+            git(&["add", "-f", "ssh/ssh_host_t_key"])?;
+            git(&["commit", "-qm", "a mistake"])?;
+            let refused = run(&["ao", "--yes", one]);
+            same("the status", &refused.code, &Some(1))?;
+            typed(&run(&["rang", "diff"]).text, "out of the repository (", "; it stays on the disk)")?;
+            same("the index", &index()?, &String::new())?;
+            git(&["reset", "-q"])?;
+            typed(&refused.text, "take it out (", "; the file stays on the disk)")?;
+            same("the index", &index()?, &String::new())?;
+            let left = fs::read_to_string("/etc/ssh/ssh_host_t_key").unwrap_or_default();
+            fs::remove_file("/etc/ssh/ssh_host_t_key").map_err(|e| e.to_string())?;
+            same("the file", &left, &"no key\n".to_string())
+        })),
         ("a name taken out of the world file by hand (F58): ao add, rm and try refuse and change nothing, until the edit is recorded or taken back", Box::new(move || {
             run(&["ao", "--yes", one, two]).good()?;
             let from = head()?;
