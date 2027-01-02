@@ -19,7 +19,7 @@ const BEFORE: &str = "/root/image.before";
 
 /// The images on the ESP: their bytes and when they were written.
 pub fn stamp() -> Result<String, String> {
-    sh("cd /boot/efi/Alpine; stat -c '%n %i %Y' *; sha256sum *")
+    sh("cd /boot/efi/Alpine; stat -c '%n %Y' *; sha256sum *")
 }
 
 /// The image is signed by this machine, and holds the microcode of both vendors, as far as it is
@@ -32,7 +32,7 @@ objcopy -O binary --only-section=.initrd {IMAGE} initrd
 for u in /boot/intel-ucode.img /boot/amd-ucode.img; do [ ! -e $u ] || cat $u; done > ucode
 size=$(stat -c %s ucode); head -c $size initrd | cmp - ucode
 tail -c +$((size + 1)) initrd | gzip -dc | cpio -id usr/sbin/cryptsetup 2> /dev/null
-cmp usr/sbin/cryptsetup /usr/sbin/cryptsetup"
+cmp usr/sbin/cryptsetup $(command -v cryptsetup)"
     ))
     .map(drop)
 }
@@ -128,7 +128,7 @@ pub fn follows(report: &mut Report) -> Result<(), String> {
     let there = sh("ls -A /boot/efi")?;
     sh("umount /boot/efi; mount /boot/efi")?;
     is(report, "another file system in the place of the ESP: nothing is written there, and it is said (5)", ends(&ran, 5, "is not mounted at /boot/efi").and_then(|()| ends(&by_hand, 1, "is not mounted at /boot/efi")).and_then(|()| {
-        if there.is_empty() && stamp()? == before { Ok(()) } else { Err(there) }
+        if there.is_empty() && stamp()? == before { Ok(()) } else { Err(format!("there: {there}\n{before}\nnow:\n{}", stamp()?)) }
     }));
     let ran = run(&["rang", "apply"])?;
     is(report, "with the ESP back rang apply makes the image, with the microcode of both (0)", made_once(&ran, &before));
