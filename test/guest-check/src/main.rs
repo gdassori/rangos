@@ -17,7 +17,7 @@
 //! - `net-pack...` (F167, F169, test/net-medium.sh): the network pack of the medium, when its last step
 //!   fails, when it was changed and on another medium; see `netpack`;
 //! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`,
-//!   and `tiles` for `views-tiles` (T07.10, T08.24).
+//!   and `tiles` for `views-look` and `views-tiles` (T07.10, T08.24).
 //!
 //! Under the name `iwd` it checks nothing: it is an iwd that is slow to start (F126, test/wifi.sh);
 //! see `lateiwd`.
@@ -109,7 +109,8 @@ fn main() -> ExitCode {
         "net-pack-other" => netpack::other(&mut report),
         "views-image" => views::image(&m, &mut report),
         "views-session" => views::session(&m, &mut report),
-        "views-tiles" => tiles::all(&mut m, &mut report),
+        "views-look" => tiles::looks(&mut m, &mut report),
+        "views-tiles" => tiles::moves(&mut m, &mut report),
         "views-disk" => views::disk(&mut m, &mut report),
         _ => return usage(),
     };

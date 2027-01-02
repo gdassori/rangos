@@ -429,6 +429,8 @@ def run_capture(vm, cmd, timeout=CMD_TIMEOUT, doas_secret="", confirm="", luks_s
 # and it presses the keys of the machine through a monitor of its own.
 GUEST_CHECK = ["-drive", "file=/work/out/test/guest-check,format=raw,if=virtio,readonly=on",
                "-qmp", "tcp:127.0.0.1:4445,server=on,wait=off"]
+# After these, for a machine without a network card: that monitor on its second serial port.
+KEYS_BY_SERIAL = ["-chardev", "socket,id=keys,host=127.0.0.1,port=4445", "-device", "isa-serial,chardev=keys"]
 
 
 def guest_check(vm, what, user, timeout, secret="", more=""):

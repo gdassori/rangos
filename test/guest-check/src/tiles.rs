@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! T07.10 and T08.24: the tiles of a view in a window of its own, in the session of the desktop
-//! (`views-tiles`, test/vw_gui.py). What is looked at are the pixels of pictures that grim takes:
+//! (`views-look` and `views-tiles`, test/vw_gui.py). What is looked at are the pixels of pictures that grim takes:
 //!
 //! - the shapes of the Raft look (D08.10) in all three themes: the surface inside its round corners and
 //!   what is behind the window outside of them, a view with the keyboard and one without, and a question;
@@ -72,6 +72,28 @@ struct Screen<'a> {
 }
 
 impl Screen<'_> {
+    /// A workspace without a window, and a ground of one colour that no theme has: with high contrast
+    /// the surface is as black as the wallpaper.
+    fn on_a_plain_ground(m: &mut Machine) -> Result<Screen<'_>, String> {
+        let env = desktop(m)?;
+        let mut s = Screen { m, env, behind: Picture { w: 0, h: 0, px: vec![] } };
+        s.run("swaymsg -q workspace number 9")?;
+        s.run("swaymsg -q 'output * bg #305070 solid_color'")?;
+        if !s.m.until(20.0, || s.take("").is_ok_and(|p| p.px.chunks(3).all(|c| c == [0x30, 0x50, 0x70]))) {
+            return Err("the screen does not become one colour".into());
+        }
+        s.behind = s.take("")?;
+        Ok(s)
+    }
+
+    /// The wallpaper again. swaymsg waits three seconds for the answer, and a slow machine may need more.
+    fn leave(&self) -> Result<(), String> {
+        self.run("swaymsg -q workspace number 1")?;
+        let _ = self.run("swaymsg -q reload");
+        self.m.rest(3.0);
+        Ok(())
+    }
+
     fn run(&self, command: &str) -> Result<String, String> {
         user(self.m, &format!("{} {command}", self.env))
     }
@@ -109,25 +131,32 @@ impl Screen<'_> {
         self.m.end(view, 20.0).map(drop)
     }
 
-    /// The edges of the tiles in pictures taken one right after the other while `z` is pressed: how many
-    /// are neither those before nor those after.
+    /// Pictures of one line, one right after the other, while `z` enlarges a tile and puts it back four
+    /// times: how many of them show the tiles neither as they are before nor as they are after, and how
+    /// many there are.
     fn on_their_way(&mut self) -> Result<(usize, usize), String> {
         let from = self.tiles()?;
-        let strip = format!("{{ i=0; while [ $i -lt 40 ]; do grim -t ppm -g \"0,{LINE} {}x1\" /tmp/tiles-$i.ppm; i=$((i+1)); done; }}", self.behind.w);
-        let taking = self.m.start(&format!("{} sh -c '{strip}'", self.env))?;
         self.m.types("z")?;
-        self.m.end(taking, 60.0)?;
-        self.m.rest(1.0);
+        let (large, told) = self.settles(1);
         let to = self.tiles()?;
-        let (mut between, mut all) = (0, 0);
-        for i in 0..40 {
-            let bytes = std::fs::read(format!("/tmp/tiles-{i}.ppm")).map_err(|e| e.to_string())?;
-            let now = Picture::read(&bytes).ok_or("no picture of a line")?.tiles(0, &self.behind, LINE);
-            all += 1;
-            between += usize::from(now != from && now != to);
+        self.m.types("z")?;
+        if !large || !self.settles(from.len()).0 {
+            return Err(format!("z does not enlarge a tile and put it back: {told}"));
         }
-        if from == to {
-            return Err(format!("z changed nothing: {from:?}"));
+        self.run("sh -c 'rm -f /tmp/way-*'")?;
+        let strip = format!("i=0; while [ ! -e /tmp/way-end ] && [ $i -lt 900 ]; do grim -t ppm -g \"0,{LINE} {}x1\" /tmp/way-$i.ppm; i=$((i+1)); done", self.behind.w);
+        let taking = self.m.start(&format!("{} sh -c '{strip}'", self.env))?;
+        for _ in 0..8 {
+            self.m.types("z")?;
+            self.m.rest(1.0);
+        }
+        self.run("touch /tmp/way-end")?;
+        self.m.end(taking, 20.0)?;
+        let (mut between, mut all) = (0, 0);
+        while let Ok(bytes) = std::fs::read(format!("/tmp/way-{all}.ppm")) {
+            let now = Picture::read(&bytes).ok_or("no picture of a line")?.tiles(0, &self.behind, LINE);
+            between += usize::from(now != from && now != to);
+            all += 1;
         }
         Ok((between, all))
     }
@@ -151,14 +180,6 @@ fn wrong(p: &Picture, want: &[(&str, usize, usize, Colour)]) -> Vec<String> {
 
 fn look(s: &mut Screen, report: &mut Report, theme: &str) -> Result<(), String> {
     s.run(&format!("rang theme {theme}"))?;
-    s.run("swaymsg -q reload")?;
-    // A ground of one colour that no theme has: with high contrast the surface is as black as the wallpaper.
-    s.run("swaymsg -q 'output * bg #305070 solid_color'")?;
-    let plain = s.m.until(20.0, || s.take("").is_ok_and(|p| p.px.chunks(3).all(|c| c == [0x30, 0x50, 0x70])));
-    if !plain {
-        return Err("the screen does not become one colour".into());
-    }
-    s.behind = s.take("")?;
     let json = s.run("rang theme --json")?;
     let (card, edge, accent, ground) = (colour(&json, "card")?, colour(&json, "box_line")?, colour(&json, "accent")?, colour(&json, "background")?);
     let view = s.open("processes")?;
@@ -185,19 +206,20 @@ fn look(s: &mut Screen, report: &mut Report, theme: &str) -> Result<(), String> 
     s.m.types("\t\n")?;
     let mut asked = None;
     let came = s.m.until(20.0, || {
-        asked = s.take("").ok().filter(|p| p.at(30, low + 4) != card);
+        asked = s.take("").ok().filter(|p| p.at(60, 0) != edge);
         asked.is_some()
     });
     let p = asked.unwrap_or(p);
     let (x, mixed) = (p.w / 2, |a: Colour, b: Colour| [0, 1, 2].map(|i| (f32::from(a[i]) * 0.72 + f32::from(b[i]) * 0.28).round() as i32));
-    let dim = p.at(30, low + 4);
-    let close = (0..3).all(|i| (i32::from(dim[i]) - mixed(ground, card)[i]).abs() <= 2);
+    // The edge of a tile: with high contrast a surface is as black as what dims it.
+    let dim = p.at(60, 0);
+    let close = (0..3).all(|i| (i32::from(dim[i]) - mixed(ground, edge)[i]).abs() <= 2);
     // From the middle of its width down: the ring, the surface, and at the end the ring again.
     let rings: Vec<usize> = (1..p.h).filter(|&y| p.at(x, y) == accent && p.at(x, y - 1) != accent).collect();
     let body = rings.first().is_some_and(|&y| p.at(x, y + 6) == card) && rings.len() >= 2;
     let clear = p.at(1, 1) == s.behind.at(1, 1) && p.at(right.start - 4, 2) == s.behind.at(right.start - 4, 2);
     report.check(&format!("T08.24: a question has its ring and its surface, the view behind it is dimmed, and what is around the tiles is not ({theme})"),
-        came && close && body && clear, &format!("came {came}, the line of the keys {dim:?}, not {:?}, rings from y={rings:?}, around {clear}", mixed(ground, card)));
+        came && close && body && clear, &format!("came {came}, the edge of a tile {dim:?}, not {:?}, rings from y={rings:?}, around {clear}", mixed(ground, edge)));
     s.m.types("n")?;
     s.m.rest(1.0);
 
@@ -206,7 +228,10 @@ fn look(s: &mut Screen, report: &mut Report, theme: &str) -> Result<(), String> 
     let gone = s.m.until(20.0, || s.take("").is_ok_and(|p| (1..p.w / 2 - 20).all(|x| p.at(x, LINE) != accent)));
     s.m.rest(2.0);
     let p = s.take("")?;
-    let row = |x: std::ops::Range<usize>| x.filter(|&x| (0..p.h).any(|y| p.at(x, y) == accent)).count();
+    let side = p.tiles(LINE, &s.behind, LINE);
+    let half = |t: &Range<usize>| t.len() > p.w / 2 - 20;
+    report.check(&format!("T07.10: with half of the width they stand in one column ({theme})"), side.len() == 2 && side.iter().all(half), &format!("the tiles of both windows at y={LINE}: {side:?}"));
+    let row = |x: Range<usize>| x.filter(|&x| (0..p.h).any(|y| p.at(x, y) == accent)).count();
     let (here, there) = (row(0..p.w / 2 - 10), row(p.w / 2 + 10..p.w));
     // The line of the keys: in the middle of its dot the surface is seen, or the dot is full.
     let (dot, full) = (p.at(14 + 21, p.h - 14 - 17), p.at(p.w / 2 + 7 + 21, p.h - 14 - 17));
@@ -217,14 +242,18 @@ fn look(s: &mut Screen, report: &mut Report, theme: &str) -> Result<(), String> 
     s.close(view)
 }
 
-pub fn all(m: &mut Machine, report: &mut Report) -> Result<(), String> {
-    let env = desktop(m)?;
-    let mut s = Screen { m, env, behind: Picture { w: 0, h: 0, px: vec![] } };
-    s.run("swaymsg -q workspace number 9")?;
+/// `views-look`.
+pub fn looks(m: &mut Machine, report: &mut Report) -> Result<(), String> {
+    let mut s = Screen::on_a_plain_ground(m)?;
     for theme in ["os-light", "contrast", "os-dark"] {
         look(&mut s, report, theme)?;
     }
+    s.leave()
+}
 
+/// `views-tiles`.
+pub fn moves(m: &mut Machine, report: &mut Report) -> Result<(), String> {
+    let mut s = Screen::on_a_plain_ground(m)?;
     // Motion: `z` gives the tile with the keyboard the whole window, with nothing of sway in between.
     for (motion, turned) in [(true, "on"), (false, "off")] {
         s.run(&format!("rang ui motion {turned}"))?;
@@ -232,14 +261,17 @@ pub fn all(m: &mut Machine, report: &mut Report) -> Result<(), String> {
         let (good, told) = s.settles(2);
         report.check(&format!("T07.10: with motion {turned} the view opens in two columns"), good, &told);
         s.m.rest(1.0);
-        // There and back a few times: a picture may miss a fifth of a second.
+        // A slow machine takes one picture in the time of a few moves: then again.
         let (mut between, mut all) = (0, 0);
-        for _ in 0..4 {
+        for _ in 0..if motion { 6 } else { 1 } {
             let (b, a) = s.on_their_way()?;
             (between, all) = (between + b, all + a);
+            if between > 0 {
+                break;
+            }
         }
         let what = if motion { "pictures show a tile on its way" } else { "with motion off no picture shows a tile on its way: the first one is the last" };
-        report.check(&format!("T07.10: {what} ({between} of {all})"), (between > 0) == motion, "");
+        report.check(&format!("T07.10: {what} ({between} of {all})"), all > 0 && (between > 0) == motion, "");
         s.close(view)?;
     }
     s.run("rang ui motion on")?;
@@ -268,8 +300,7 @@ pub fn all(m: &mut Machine, report: &mut Report) -> Result<(), String> {
     let (two, told) = s.settles(2);
     report.check("T07.10: a tile that is taken out of the file goes, and the others take its room", two, &told);
     s.close(view)?;
-    s.run("swaymsg -q workspace number 1")?;
-    s.run("swaymsg -q reload").map(drop)
+    s.leave()
 }
 
 #[cfg(test)]

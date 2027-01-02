@@ -131,7 +131,7 @@ def shown(desc, good, picture, looked):
 
 
 def main(q, image):
-    d = desktop.Desktop(q, image, extra=["-device", "virtio-tablet-pci", *q.GUEST_CHECK])  # the mouse
+    d = desktop.Desktop(q, image, extra=["-device", "virtio-tablet-pci", *q.GUEST_CHECK, *q.KEYS_BY_SERIAL])  # the mouse
     product = desktop.recipe("PRODUCT_ID")
     colours = palette("os-dark")
 
@@ -152,7 +152,8 @@ def main(q, image):
             time.sleep(0.5 * SLOW)
 
     def start(view):
-        d.in_session(f"setsid vw-gui {view} </dev/null >>/tmp/vw-gui.log 2>&1 &")
+        # It writes down what sway tells it: what came of a click, if one is lost (F180).
+        d.in_session(f"WAYLAND_DEBUG=1 setsid vw-gui {view} </dev/null >/tmp/vw-gui.log 2>&1 &")
         return d.window(rf"^{product}\.view\.{view}$")
 
     def click(window, x, y):
@@ -253,7 +254,7 @@ def main(q, image):
         for view in VIEWS:
             if view != "disk":
                 window = start(view)
-            if not check(f"Done-check: the view {view} opens in sway, found by its app_id", window, d.why() + d.root("cat /tmp/vw-gui.log")):
+            if not check(f"Done-check: the view {view} opens in sway, found by its app_id", window, d.why() + d.root("tail -n 40 /tmp/vw-gui.log")):
                 continue
             picture = settled(f"view-{view}-dark", window, lambda p, v=view: not shows(v, p))
             wrong = shows(view, picture) if picture else ["no picture"]
@@ -334,7 +335,8 @@ def main(q, image):
                     click(window, left + 52, no[len(no) // 2])
                 p = settled("view", window, lambda p: not asked(p))
                 time.sleep(2 * SLOW)
-                dimmed("Done-check: a click on No refuses as well", p, False, no and victim())
+                if not dimmed("Done-check: a click on No refuses as well", p, False, no and victim()):
+                    print(d.root("grep 'wl_pointer.*\\(enter\\|leave\\|motion\\|button\\)\\|configure' /tmp/vw-gui.log | tail -n 20"))
                 d.key("ret")
                 settled("view", window, asked)
                 d.key("y")
@@ -372,7 +374,8 @@ done""", timeout=120)
         d.root("mv /tmp/DejaVuSans-Bold.ttf /usr/share/fonts/dejavu/")
         d.in_session("swaymsg '[app_id=\"^foot$\"] kill'")
         check("test/guest-check views-session ran to its end with every check passing (F65, F162)", q.guest_check(d.vm, "views-session", d.user, 180))
-        check("test/guest-check views-tiles ran to its end with every check passing (T07.10, T08.24)", q.guest_check(d.vm, "views-tiles", d.user, 420))
+        check("test/guest-check views-look ran to its end with every check passing (T08.24)", q.guest_check(d.vm, "views-look", d.user, 300))
+        check("test/guest-check views-tiles ran to its end with every check passing (T07.10)", q.guest_check(d.vm, "views-tiles", d.user, 420))
 
         # The light theme: what is opened after the change has it.
         said = d.in_session("rang theme os-light && swaymsg reload")
