@@ -392,7 +392,7 @@ fetch_locked() {
 verify_signatures() {
   logf=$OUT/.verify.log
   if ! "$APK" verify --keys-dir "$ALPINE_KEYS_DIR" $(lock_files "$1") > "$logf" 2>&1; then
-    grep -v ': OK$' "$logf" >&2
+    grep -v ': OK$' "$logf" >&2 || true
     rm -f "$logf"
     die "a package of $1 is not signed by a pinned Alpine key (keys/alpine)"
   fi
@@ -537,7 +537,7 @@ lock() {
 }
 
 efi() {
-  { [ -f "$OUT/initrd.img" ] && [ -f "$OUT/kernel/vmlinuz" ]; } || rootfs || return 1
+  if [ ! -f "$OUT/initrd.img" ] || [ ! -f "$OUT/kernel/vmlinuz" ]; then rootfs; fi
   need_epoch
   install_tools
   rm -f "$OUT/$PRODUCT_ID.efi"
@@ -555,7 +555,7 @@ efi() {
 iso() {
   # Never wrap a pre-existing test UKI in a release ISO (or the reverse). The
   # rootfs and kernel can be reused; the UKI must be built in the requested mode.
-  efi || return 1
+  efi
   need_epoch
   install_tools
   esp=$OUT/.esp.img
@@ -598,7 +598,7 @@ iso() {
 # and takes the recipe's own. Its only timestamp is a SOURCE_DATE_EPOCH the caller gave
 # (T09.3): the commit time the build falls back to (need_epoch) is not handed on.
 sbom() {
-  { [ -f "$OUT/rootfs/lib/apk/db/installed" ] && [ -f "$OUT/local.lock" ]; } || rootfs || return 1
+  if [ ! -f "$OUT/rootfs/lib/apk/db/installed" ] || [ ! -f "$OUT/local.lock" ]; then rootfs; fi
   (
     [ -n "$EPOCH_GIVEN" ] || unset SOURCE_DATE_EPOCH
     LOCK_FILE=${LOCK_FILE:-recipe.lock} LOCAL_LOCK=$OUT/local.lock KERNEL_FLAVOR=$KERNEL_FLAVOR \
@@ -628,7 +628,7 @@ views() {
   if [ "$VARIANT" = desktop ]; then views_gui=vw-gui; views_surface="--features launcher/surface"; fi
   # shellcheck disable=SC2086 # one word or none
   if first_programs vw os-launcher $views_gui; then return 0; fi
-  install_tools || return 1
+  install_tools
   export CARGO_TARGET_DIR=/tmp/views-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   # The desktop skin's feature set differs from the other variants': its own target dir keeps
   # parallel builds from overwriting one another's os-launcher before it is installed.
@@ -638,7 +638,6 @@ views() {
   # which the compiler refuses ("cannot produce proc-macro").
   views_target=$(rustc -vV | sed -n 's/^host: //p')
   [ -n "$views_target" ] || return 1
-  # Checked by hand, as is every step here: called as `views || ...`, errexit is off.
   mkdir -p "$OUT/bin" || return 1
   views_log=$PWD/$OUT/views-test.log
   (cd views && cargo test --release --target "$views_target" ${views_gui:+--workspace $views_surface} > "$views_log" 2>&1) \
@@ -660,10 +659,9 @@ views() {
 # installed system, whose own os-release does not carry it (T05.2).
 cli() {
   if first_programs rang ao; then return 0; fi
-  install_tools || return 1
+  install_tools
   export CARGO_TARGET_DIR=/tmp/cli-target RUSTFLAGS="-C target-feature=+crt-static" PRODUCT_ID
   (cd cli && cargo test --release && cargo build --release) || return 1
-  # Checked by hand, as is every step here: called as `cli || ...`, errexit is off.
   mkdir -p "$OUT/bin" || return 1
   install -m 755 "$CARGO_TARGET_DIR/release/rang" "$OUT/bin/rang" || return 1
   install -m 755 "$CARGO_TARGET_DIR/release/ao" "$OUT/bin/ao" || return 1
@@ -677,14 +675,13 @@ cli() {
 # --locked: its one registry crate must be exactly what verify/Cargo.lock pins (version
 # and checksum), or the build stops.
 # Not to be confused with `./build.sh verify`, the reproducible-build check (T02.2).
-# Every step is checked by hand: the function is called as `os_verify || rc=$?`, and in
-# such a list the shell's errexit is off. The binary of an earlier build is removed before
-# anything else, and the new one is put in place by a rename, so whatever fails, a test
-# that runs afterwards finds either this build's os-verify or none.
+# The binary of an earlier build is removed before anything else, and the new one is put in
+# place by a rename, so whatever fails, a test that runs afterwards finds either this build's
+# os-verify or none.
 os_verify() {
   rm -f out/bin/os-verify out/bin/os-verify.new || return 1
   # The compiler of the tools lock, as for rang, ao and vw (D02.6).
-  install_tools || return 1
+  install_tools
   export CARGO_TARGET_DIR=/tmp/os-verify-target RUSTFLAGS="-C target-feature=+crt-static"
   (cd verify && cargo test --release --locked && cargo build --release --locked) || return 1
   mkdir -p out/bin || return 1
@@ -698,11 +695,11 @@ os_verify() {
 
 # guest-check: run the unit tests, then build the static musl program that some tests run in
 # their guest (guest_check of test/common.sh and of test/qemu.py). It goes to out/test, which no
-# image, package or packed artifact is made from, and `all` does not build it. As in os_verify
-# every step is checked by hand, and a failed build leaves no earlier program behind.
+# image, package or packed artifact is made from, and `all` does not build it. A failed
+# build leaves no earlier program behind.
 guest_check() {
   rm -f out/test/guest-check || return 1
-  install_tools || return 1
+  install_tools
   export CARGO_TARGET_DIR=/tmp/guest-check-target RUSTFLAGS="-C target-feature=+crt-static"
   (cd test/guest-check && cargo test --release --locked && cargo build --release --locked) || return 1
   mkdir -p out/test || return 1
@@ -715,11 +712,11 @@ guest_check() {
 
 # rollback-check: run the unit tests, then build the static musl program that test/update.sh runs
 # in its guest (T05.12). A test's own: it goes to out/test, which no image, package or packed
-# artifact is made from, and `all` does not build it. As in os_verify every step is checked by
-# hand, and a failed build leaves no earlier program behind.
+# artifact is made from, and `all` does not build it. A failed build leaves no earlier
+# program behind.
 rollback_check() {
   rm -f out/test/rollback-check || return 1
-  install_tools || return 1
+  install_tools
   export CARGO_TARGET_DIR=/tmp/rollback-check-target RUSTFLAGS="-C target-feature=+crt-static"
   (cd test/rollback-check && cargo test --release --locked && cargo build --release --locked) || return 1
   mkdir -p out/test || return 1
@@ -734,7 +731,7 @@ rollback_check() {
 # checked-in pictures with what it writes (test/wallpaper.py calls this). Nothing is built into
 # out/, and `all` does not run it: the generator is an authoring tool, no part of an image.
 wallpaper() {
-  install_tools || return 1
+  install_tools
   export CARGO_TARGET_DIR=/tmp/wallpaper-target
   (cd assets/wallpaper/generator && cargo test --release --locked && cargo build --release --locked) || return 1
   "$CARGO_TARGET_DIR/release/wallpaper" --check . || return 1
@@ -937,8 +934,7 @@ rootfs() {
   rm -f "$OUT/.set.locked" "$OUT/.set.installed"
   # out/local.lock (T09.3): the stub is installed in the image but was built here, not
   # fetched, so the lock has no line for it. Same "name version sha256" format, for the
-  # SBOM, which lists every installed package with the SHA-256 of its .apk. Every step is
-  # checked: this function runs with errexit off (it is called as `rootfs || rc=$?`).
+  # SBOM, which lists every installed package with the SHA-256 of its .apk.
   stubsum=$(sha256sum < "$STUB_APK") || die "cannot hash $STUB_APK"
   printf '%s\n' "# local.lock: generated by ./build.sh rootfs. The .apk files this build made itself." \
     "$stub $STUB_VER ${stubsum%% *}" > "$OUT/local.lock" || die "cannot write $OUT/local.lock"
@@ -1032,7 +1028,7 @@ rootfs() {
   done
   rm -f "$OUT/.shadow"
 
-  cli || { echo "build.sh: cli build failed" >&2; return 1; }
+  cli
   install -m 755 "$OUT/bin/rang" "$OUT/rootfs/usr/bin/rang" || return 1
   install -m 755 "$OUT/bin/ao" "$OUT/rootfs/usr/bin/ao" || return 1
   # ao-priv (T05.2): the root half of `ao add|try|rm` is the same binary under a second
@@ -1098,7 +1094,7 @@ rootfs() {
   mkdir -p "$OUT/rootfs/etc/os"
   sed -e "s|@ALPINE_MIRROR@|$ALPINE_MIRROR|g" -e "s|@ALPINE_BRANCH@|$ALPINE_BRANCH|g" \
     templates/apps-sysroot.conf.in > "$OUT/rootfs/etc/os/apps-sysroot.conf"
-  views || { echo "build.sh: views build failed" >&2; return 1; }
+  views
   install -m 755 "$OUT/bin/vw" "$OUT/rootfs/usr/bin/vw" || return 1
   if [ "$VARIANT" = desktop ]; then
     install -m 755 "$OUT/bin/vw-gui" "$OUT/rootfs/usr/bin/vw-gui" || return 1
@@ -1347,19 +1343,20 @@ if [ -n "${HOST_UID:-}" ]; then trap 'chown -R "$HOST_UID:$HOST_GID" out 2>/dev/
 # A second build starts from nothing: no file of an earlier one may stand in for its own.
 if [ -n "${BUILD_VERIFY:-}" ]; then rm -rf "$OUT"; fi
 
-rc=0
+# Each is called as a command of its own, never as `rootfs || ...` or in an `if`, and so are the
+# functions they call (cli, views, install_tools): there the shell turns errexit off for all that
+# the function runs, and a step that fails is passed over (F62).
 case "$CMD" in
-  rootfs) rootfs || rc=$? ;;
-  efi) efi || rc=$? ;;
-  iso) iso || rc=$? ;;
-  views) views || rc=$? ;;
-  cli) cli || rc=$? ;;
-  os-verify) os_verify || rc=$? ;;
-  guest-check) guest_check || rc=$? ;;
-  rollback-check) rollback_check || rc=$? ;;
-  wallpaper) wallpaper || rc=$? ;;
-  lock) lock || rc=$? ;;
-  sbom) sbom || rc=$? ;;
-  all) { check && rootfs && iso && sbom; } || rc=$? ;;
+  rootfs) rootfs ;;
+  efi) efi ;;
+  iso) iso ;;
+  views) views ;;
+  cli) cli ;;
+  os-verify) os_verify ;;
+  guest-check) guest_check ;;
+  rollback-check) rollback_check ;;
+  wallpaper) wallpaper ;;
+  lock) lock ;;
+  sbom) sbom ;;
+  all) check; rootfs; iso; sbom ;;
 esac
-exit $rc
