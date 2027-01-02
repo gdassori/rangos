@@ -156,7 +156,7 @@ fn the_same_seed_gives_the_same_bytes_and_another_seed_does_not() {
         assert_eq!(&png[16..26], [0, 0, 10, 0, 0, 0, 5, 160, 8, 2], "{theme}: 2560x1440, 8 bits, RGB");
     }
     let (mut a, mut b) = (Rng::new("a"), Rng::new("a"));
-    assert!((0..100).all(|_| a.next() == b.next()));
+    assert!((0..100).all(|_| a.draw() == b.draw()));
     assert_eq!(raft("another-nest").len(), 14);
 }
 
@@ -194,7 +194,7 @@ fn the_check_tells_a_stale_file() {
     std::fs::write(root.join("cli/data/theme.palette"), PALETTE).unwrap();
     let at = root.to_str().unwrap().to_string();
     assert!(run(&["--check".into(), at.clone()]).is_err(), "no files yet");
-    run(&[at.clone()]).unwrap();
+    run(std::slice::from_ref(&at)).unwrap();
     run(&["--check".into(), at.clone()]).unwrap();
     std::fs::write(root.join("assets/wallpaper/os-light.svg"), "<svg/>").unwrap();
     let said = run(&["--check".into(), at.clone()]).unwrap_err();

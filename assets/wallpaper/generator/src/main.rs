@@ -10,6 +10,7 @@
 
 mod png;
 
+use std::f64::consts::PI;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::process::ExitCode;
@@ -97,7 +98,7 @@ impl Rng {
         Rng(h)
     }
 
-    pub fn next(&mut self) -> f64 {
+    pub fn draw(&mut self) -> f64 {
         self.0 = self.0.wrapping_add(0x6d2b_79f5);
         let a = self.0;
         let mut t = (a ^ a >> 15).wrapping_mul(1 | a);
@@ -105,8 +106,6 @@ impl Rng {
         (t ^ t >> 14) as f64 / 4294967296.0
     }
 }
-
-const PI: f64 = 3.141592653589793;
 
 /// Sine of an angle in radians, from its series: the same bits on every machine.
 fn sin(x: f64) -> f64 {
@@ -153,7 +152,7 @@ pub fn raft(seed: &str) -> Vec<Disc> {
     let mut rng = Rng::new(seed);
     let mut rest: Vec<f64> = RADII[1..].iter().flat_map(|&(r, n)| vec![r; n]).collect();
     for i in (1..rest.len()).rev() {
-        let j = (rng.next() * (i + 1) as f64).floor() as usize;
+        let j = (rng.draw() * (i + 1) as f64).floor() as usize;
         rest.swap(i, j);
     }
     let first = RADII[0].0;
@@ -179,8 +178,8 @@ pub fn raft(seed: &str) -> Vec<Disc> {
                 // A place that touches a second disc is better: a raft, not a chain.
                 let near =
                     (0..discs.len()).filter(|&o| o != c && far(discs[o].x, discs[o].y, x, y) < discs[o].r + r + GAP + 14.0).count();
-                let score = ((x * 0.8) * (x * 0.8) + y * y).sqrt() - near as f64 * 60.0 + rng.next() * 30.0;
-                if best.map_or(true, |b| score < b.0) {
+                let score = ((x * 0.8) * (x * 0.8) + y * y).sqrt() - near as f64 * 60.0 + rng.draw() * 30.0;
+                if best.is_none_or(|b| score < b.0) {
                     best = Some((score, x, y));
                 }
             }
@@ -192,8 +191,8 @@ pub fn raft(seed: &str) -> Vec<Disc> {
     discs
 }
 
-/// Six eggs in the pocket under the raft. Rows of two, three and one, uneven on purpose:
-/// the group must not point anywhere.
+/// Six eggs in the pocket under the raft: two rows of three, the second half an egg further on.
+/// Close together, and the group must not point anywhere.
 pub fn eggs(discs: &[Disc]) -> Vec<(f64, f64)> {
     let room = EGG * 4.4;
     let mut best: Option<(f64, f64, f64)> = None;
@@ -206,14 +205,14 @@ pub fn eggs(discs: &[Disc]) -> Vec<(f64, f64)> {
                 continue;
             }
             let s = far(x, y, EGGS_NEAR.0, EGGS_NEAR.1);
-            if best.map_or(true, |b| s < b.0) {
+            if best.is_none_or(|b| s < b.0) {
                 best = Some((s, x, y));
             }
         }
     }
     let Some((_, x, y)) = best else { return Vec::new() };
     let (s, h) = (2.25 * EGG, 1.95 * EGG);
-    let rows = [(0.5, 0.0), (1.5, 0.0), (0.0, 1.0), (1.0, 1.0), (2.0, 1.0), (2.5, 2.0)];
+    let rows = [(0.0, 0.0), (1.0, 0.0), (2.0, 0.0), (0.5, 1.0), (1.5, 1.0), (2.5, 1.0)];
     let (ca, sa) = (cos(-0.45), sin(-0.45));
     let at: Vec<(f64, f64)> = rows.iter().map(|&(u, v)| (u * s * ca - v * h * sa, u * s * sa + v * h * ca)).collect();
     let n = at.len() as f64;
@@ -238,7 +237,7 @@ pub fn shapes(seed: &str, theme: &str, p: &Palette) -> Vec<Shape> {
     let mut tone = Rng::new(&format!("{seed}-tone"));
     let mut out = Vec::new();
     for (i, c) in discs.iter().enumerate() {
-        let u = (c.x / (X_MAX * 0.8) * 0.75 + tone.next() * 0.35).clamp(0.0, 0.999);
+        let u = (c.x / (X_MAX * 0.8) * 0.75 + tone.draw() * 0.35).clamp(0.0, 0.999);
         let t = (u * 3.0).floor() as usize;
         let fill = mix(p.background, family[t], share[(i + t) % 3]);
         let (x, y, r) = (tenths(c.x), tenths(c.y), tenths(c.r));
