@@ -66,7 +66,7 @@ pub fn image(m: &Machine, report: &mut Report) -> Result<(), String> {
 }
 
 /// Runs a command of the account to its end, and wants it to succeed.
-fn user(m: &Machine, command: &str) -> Result<String, String> {
+pub fn user(m: &Machine, command: &str) -> Result<String, String> {
     let ended = m.end(m.start(command)?, 30.0)?;
     if ended.code == Some(0) { Ok(ended.said) } else { Err(format!("{command}\n{}", ended.told())) }
 }
@@ -144,6 +144,14 @@ fn environment(names: &[String], dir: &str) -> Result<String, String> {
     Ok(format!("env XDG_RUNTIME_DIR={dir} XDG_CURRENT_DESKTOP=sway XDG_SESSION_TYPE=wayland WAYLAND_DISPLAY={wayland} SWAYSOCK={dir}/{}", find("sway-ipc.", ".sock")?))
 }
 
+/// The environment of a program of the session that runs now.
+pub fn desktop(m: &Machine) -> Result<String, String> {
+    let uid = user(m, "id -u")?.trim().to_string();
+    let dir = format!("/run/user/{uid}");
+    let names: Vec<String> = std::fs::read_dir(&dir).map_err(|e| format!("{dir}: {e}"))?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    environment(&names, &dir)
+}
+
 pub fn session(m: &Machine, report: &mut Report) -> Result<(), String> {
     let processes = || root(&["top", "-b", "-n", "1"]).unwrap_or_default().lines().take(12).collect::<Vec<_>>().join("\n");
     report.check("F65: the window of a terminal is closed: the view in it ends", m.until(10.0, || vws() == 0), &processes());
@@ -154,10 +162,7 @@ pub fn session(m: &Machine, report: &mut Report) -> Result<(), String> {
     view.run("kill-pane")?;
     report.check("F65: and so does one whose pane of tmux is killed", there && m.until(10.0, || vws() == 0), &format!("was there: {there}\n{}", processes()));
 
-    let uid = user(m, "id -u")?.trim().to_string();
-    let dir = format!("/run/user/{uid}");
-    let names: Vec<String> = std::fs::read_dir(&dir).map_err(|e| format!("{dir}: {e}"))?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-    let env = environment(&names, &dir)?;
+    let env = desktop(m)?;
     let product = directory()?.parent().and_then(|p| p.file_name()).ok_or("no name of the product")?.to_string_lossy().into_owned();
     let own = format!("/home/{}/.local/share/{product}/views", m.account);
     user(m, &format!("sh -c 'mkdir -p {own}; echo \"view \\\"My disks\\\"\" > {own}/disk.view'"))?;

@@ -1099,18 +1099,21 @@ impl Model {
         (!src.loaded && !matches!(self.w[w].state, State::Log(_))).then(|| "loading".to_string())
     }
 
-    /// Time since the last good refresh of the focused widget, for the title bar.
+    /// Time since the last good refresh of a widget with a source: `3s ago`, `live`, `no data yet`.
+    pub fn age_of(&self, w: usize, now: Instant) -> Option<String> {
+        let src = self.w[w].src.as_ref()?;
+        Some(match src.last_ok {
+            Some(t) => format!("{} ago", age(now.saturating_duration_since(t))),
+            None if matches!(self.w[w].state, State::Log(_)) && src.running => "live".to_string(),
+            None => "no data yet".to_string(),
+        })
+    }
+
+    /// The same of the focused widget, with its name, for the title bar.
     pub fn focus_age(&self, now: Instant) -> Option<String> {
         let f = self.focus?;
-        let src = self.w[f].src.as_ref()?;
         let name = self.view.widgets[f].id.clone().unwrap_or_default();
-        Some(match src.last_ok {
-            Some(t) => format!("{name}: {} ago", age(now.saturating_duration_since(t))),
-            None if matches!(self.w[f].state, State::Log(_)) && src.running => {
-                format!("{name}: live")
-            }
-            None => format!("{name}: no data yet"),
-        })
+        Some(format!("{name}: {}", self.age_of(f, now)?))
     }
 
     /// The status bar text while it applies: `Sync: ok`, `Unmount: not run: ...`.

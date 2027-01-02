@@ -1,7 +1,8 @@
 //! The machine from inside: its keyboard, its consoles, and programs of the account.
 //!
 //! The keyboard is the real one of the machine, not a device made here: QEMU's monitor listens on
-//! the other side of the network card (`GUEST_CHECK` of test/qemu.py) and presses its keys.
+//! the other side of the network card (`GUEST_CHECK` of test/qemu.py) and presses its keys. A
+//! machine without a network card has it on its second serial port instead (`KEYS_BY_SERIAL`).
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Output, Stdio};
@@ -12,6 +13,7 @@ use std::time::{Duration, Instant};
 
 /// QEMU's own network gives the host this address.
 const MONITOR: &str = "10.0.2.2:4445";
+const SERIAL: &str = "/dev/ttyS1";
 
 pub struct Machine {
     pub account: String,
@@ -82,6 +84,7 @@ fn keys(c: char) -> Result<Vec<String>, String> {
         'A'..='Z' => return Ok(vec!["shift".into(), c.to_ascii_lowercase().to_string()]),
         ' ' => "spc",
         '\n' => "ret",
+        '\t' => "tab",
         '\x1b' => "esc",
         '-' => "minus",
         '/' => "slash",
@@ -99,36 +102,62 @@ fn press(keys: &[String]) -> String {
 
 /// What is said to it, and what it says.
 struct Monitor {
-    to: TcpStream,
-    from: BufReader<TcpStream>,
+    to: Box<dyn Write>,
+    from: Box<dyn BufRead>,
+    /// The number of the last question.
+    asked: usize,
 }
 
 impl Monitor {
     fn new(patience: Duration) -> Result<Monitor, String> {
-        let told = |e: std::io::Error| format!("{MONITOR}: {e}");
-        let stream = TcpStream::connect(MONITOR).map_err(told)?;
-        stream.set_read_timeout(Some(patience)).map_err(told)?;
-        let (mut to, mut from) = (stream.try_clone().map_err(told)?, BufReader::new(stream));
-        tell(&mut to, &mut from, "{\"execute\":\"qmp_capabilities\"}")?;
-        Ok(Monitor { to, from })
+        let mut there = Self::by_network(patience).or_else(|net| Self::by_serial().map_err(|serial| format!("{MONITOR}: {net}; {serial}")))?;
+        // The firmware writes on every serial port, and the monitor took that for commands: a byte
+        // that is in no text ends whatever it still waits for the rest of.
+        there.to.write_all(b"\xff").map_err(|e| format!("the monitor: {e}"))?;
+        // On the serial port there is one connection for the life of the machine: an earlier run of
+        // this program may have said it already.
+        match tell(&mut there.to, &mut there.from, 0, "{\"execute\":\"qmp_capabilities\"}") {
+            Err(said) if !said.contains("negotiation is already complete") => return Err(said),
+            _ => {}
+        }
+        Ok(there)
+    }
+
+    fn by_network(patience: Duration) -> std::io::Result<Monitor> {
+        let stream = TcpStream::connect(MONITOR)?;
+        stream.set_read_timeout(Some(patience))?;
+        Ok(Monitor { to: Box::new(stream.try_clone()?), from: Box::new(BufReader::new(stream)), asked: 0 })
+    }
+
+    /// What the monitor said before the port was open is lost, and nobody needs it: its greeting.
+    fn by_serial() -> Result<Monitor, String> {
+        let port = std::fs::File::options().read(true).write(true).open(SERIAL).map_err(|e| format!("{SERIAL}: {e}"))?;
+        root(&["stty", "-F", SERIAL, "115200", "raw", "-echo"])?;
+        let to = port.try_clone().map_err(|e| format!("{SERIAL}: {e}"))?;
+        Ok(Monitor { to: Box::new(to), from: Box::new(BufReader::new(port)), asked: 0 })
     }
 }
 
-/// Says one thing to the monitor and waits for its answer; events come in between.
-fn tell(to: &mut impl Write, from: &mut impl BufRead, command: &str) -> Result<(), String> {
-    to.write_all(format!("{command}\n").as_bytes()).map_err(|e| format!("the monitor: {e}"))?;
+/// Says one thing to the monitor and waits for its answer, which has the number of the question;
+/// events come in between, and errors about what was no question of ours.
+fn tell(to: &mut impl Write, from: &mut impl BufRead, id: usize, command: &str) -> Result<(), String> {
+    let rest = command.strip_prefix('{').ok_or("no command")?;
+    to.write_all(format!("{{\"id\":{id},{rest}\n").as_bytes()).map_err(|e| format!("the monitor: {e}"))?;
     loop {
-        let mut said = String::new();
-        if from.read_line(&mut said).map_err(|e| format!("the monitor: {e}"))? == 0 {
+        let mut said = Vec::new();
+        if from.read_until(b'\n', &mut said).map_err(|e| format!("the monitor: {e}"))? == 0 {
             return Err("the monitor has closed".into());
         }
-        if said.starts_with("{\"return\"") {
-            return Ok(());
+        let said = String::from_utf8_lossy(&said);
+        if !answers(&said, id) {
+            continue;
         }
-        if said.starts_with("{\"error\"") {
-            return Err(format!("the monitor: {said}"));
-        }
+        return if said.contains("\"error\"") { Err(format!("the monitor: {said}")) } else { Ok(()) };
     }
+}
+
+fn answers(said: &str, id: usize) -> bool {
+    ["}", ","].iter().any(|end| said.contains(&format!("\"id\": {id}{end}")))
 }
 
 /// Runs a command as root, without a terminal.
@@ -210,7 +239,8 @@ impl Machine {
                 Some(there) => there,
                 none => none.insert(Monitor::new(Duration::from_secs_f64(20.0 * self.slow))?),
             };
-            tell(&mut monitor.to, &mut monitor.from, &press(&keys(c)?))?;
+            monitor.asked += 1;
+            tell(&mut monitor.to, &mut monitor.from, monitor.asked, &press(&keys(c)?))?;
             self.rest(0.12);
         }
         Ok(())
@@ -351,14 +381,22 @@ mod tests {
 
     #[test]
     fn the_answer_of_the_monitor_is_waited_for_past_its_events() {
-        let mut from = "{\"QMP\": {}}\r\n{\"event\": \"RESUME\", \"data\": {\"return\": 1}}\r\n{\"return\": {}}\r\nrest\r\n".as_bytes();
+        let mut from = "{\"QMP\": {}}\r\n{\"event\": \"RESUME\", \"data\": {\"return\": 1}}\r\n{\"error\": {\"desc\": \"stray\"}}\r\n{\"return\": {}, \"id\": 3}\r\nrest\r\n".as_bytes();
         let mut to = Vec::new();
-        tell(&mut to, &mut from, "{}").unwrap();
-        assert_eq!(to, b"{}\n");
+        tell(&mut to, &mut from, 3, "{\"execute\":\"stop\"}").unwrap();
+        assert_eq!(to, b"{\"id\":3,\"execute\":\"stop\"}\n");
         assert_eq!(from, b"rest\r\n", "no more is read than the answer");
-        let mut error = "{\"error\": {\"class\": \"GenericError\"}}\r\n".as_bytes();
-        assert!(tell(&mut to, &mut error, "{}").unwrap_err().contains("GenericError"));
-        assert!(tell(&mut to, &mut "{\"event\": \"RESUME\"}\r\n".as_bytes(), "{}").is_err(), "it closed without an answer");
+        let mut error = "{\"error\": {\"class\": \"GenericError\"}, \"id\": 4}\r\n".as_bytes();
+        assert!(tell(&mut to, &mut error, 4, "{}").unwrap_err().contains("GenericError"));
+        assert!(tell(&mut to, &mut "{\"event\": \"RESUME\"}\r\n".as_bytes(), 5, "{}").is_err(), "it closed without an answer");
+    }
+
+    #[test]
+    fn only_the_answer_to_a_question_is_one() {
+        assert!(answers("{\"return\": {}, \"id\": 7}\r\n", 7) && answers("{\"id\": 7, \"error\": {}}", 7));
+        for other in ["{\"return\": {}, \"id\": 77}", "{\"error\": {\"desc\": \"1:61: JSON parse error\"}}", "{\"event\": \"RTC_CHANGE\"}", ""] {
+            assert!(!answers(other, 7), "{other}");
+        }
     }
 
     #[test]

@@ -10,7 +10,8 @@ use std::collections::HashMap;
 /// share the same line for both: no pixel of it is drawn twice, and none is left out.
 const SUB: i64 = 256;
 
-/// A picture in the format of `wl_shm`: 0x00RRGGBB, a row after the other.
+/// A picture in the format of `wl_shm`: 0xAARRGGBB, a row after the other, each colour already
+/// multiplied by how much of the pixel is there.
 pub struct Canvas<'a> {
     pub px: &'a mut [u32],
     pub w: usize,
@@ -79,7 +80,7 @@ struct Clip {
 }
 
 fn pack(c: Color32) -> u32 {
-    u32::from_be_bytes([0, c.r(), c.g(), c.b()])
+    u32::from_be_bytes([c.a(), c.r(), c.g(), c.b()])
 }
 
 /// `a * b / 255`, rounded.
@@ -91,7 +92,7 @@ fn mul(a: u32, b: u32) -> u32 {
 fn blend(under: u32, r: u32, g: u32, b: u32, a: u32) -> u32 {
     let keep = 255 - a;
     let part = |at: u32, over: u32| (over + mul((under >> at) & 255, keep)).min(255) << at;
-    part(16, r) | part(8, g) | part(0, b)
+    part(24, a) | part(16, r) | part(8, g) | part(0, b)
 }
 
 fn triangle(to: &mut Canvas, mut v: [Vertex; 3], size: [usize; 2], pixels: &[Color32], clip: &Clip, scale: f32) {
@@ -159,7 +160,7 @@ fn triangle(to: &mut Canvas, mut v: [Vertex; 3], size: [usize; 2], pixels: &[Col
         let line = y as usize * to.w;
         let span = &mut to.px[line + from as usize..line + till as usize];
         match whole {
-            Some([r, g, b, 255]) => span.fill(r << 16 | g << 8 | b),
+            Some([r, g, b, 255]) => span.fill(0xff << 24 | r << 16 | g << 8 | b),
             Some([r, g, b, a]) => span.iter_mut().for_each(|px| *px = blend(*px, r, g, b, a)),
             None => {
                 // How much of each corner the first pixel has, and what the next one adds.
@@ -237,7 +238,7 @@ mod tests {
                 let (a, b) = if turned { (b, a) } else { (a, b) };
                 corners.extend([(middle, 0.1, half), (a, 0.1, half), (b, 0.1, half)]);
             }
-            assert!(frame(16, 12, 1.0, &corners, ALL).iter().all(|&px| px == 0x808080));
+            assert!(frame(16, 12, 1.0, &corners, ALL).iter().all(|&px| px == 0xff808080));
         }
     }
 
@@ -248,15 +249,15 @@ mod tests {
         let square = [a, b, c, a, c, d].map(|p| (p, 0.1, red));
         for (scale, side) in [(1.0, 2), (1.5, 3), (2.0, 4)] {
             let px = frame(8, 8, scale, &square, ALL);
-            assert_eq!(px.iter().filter(|&&p| p == 0xff0000).count(), side * side, "{scale}");
-            assert_eq!(px.iter().filter(|&&p| p == 0).count(), 64 - side * side, "{scale}");
+            assert_eq!(px.iter().filter(|&&p| p == 0xffff0000).count(), side * side, "{scale}");
+            assert_eq!(px.iter().filter(|&&p| p == 0xff000000).count(), 64 - side * side, "{scale}");
         }
         let px = frame(8, 8, 1.0, &square, Rect::from_min_max(pos2(2.0, 0.0), pos2(8.0, 2.0)));
-        assert_eq!(px.iter().position(|&p| p != 0), Some(8 + 2));
-        assert_eq!(px.iter().filter(|&&p| p != 0).count(), 1);
+        assert_eq!(px.iter().position(|&p| p != 0xff000000), Some(8 + 2));
+        assert_eq!(px.iter().filter(|&&p| p != 0xff000000).count(), 1);
         // Outside the picture there is nothing to write to.
         let far = [pos2(-90.0, -90.0), pos2(90.0, -90.0), pos2(0.0, 90.0)].map(|p| (p, 0.1, red));
-        assert!(frame(3, 2, 1.0, &far, ALL).iter().all(|&p| p == 0xff0000));
+        assert!(frame(3, 2, 1.0, &far, ALL).iter().all(|&p| p == 0xffff0000));
     }
 
     #[test]
@@ -265,7 +266,7 @@ mod tests {
         let ink = Color32::from_rgb(10, 200, 30);
         let (a, b, c, d) = (pos2(0.0, 0.0), pos2(4.0, 0.0), pos2(4.0, 1.0), pos2(0.0, 1.0));
         let quad = [(a, 0.0, ink), (b, 1.0, ink), (c, 1.0, ink), (a, 0.0, ink), (c, 1.0, ink), (d, 0.0, ink)];
-        assert_eq!(frame(4, 1, 1.0, &quad, ALL), [0x0ac81e, 0x0ac81e, 0, 0]);
+        assert_eq!(frame(4, 1, 1.0, &quad, ALL), [0xff0ac81e, 0xff0ac81e, 0xff000000, 0xff000000]);
         // From white to clear in four pixels, each at its middle.
         let clear = Color32::TRANSPARENT;
         let white = Color32::WHITE;
@@ -274,6 +275,17 @@ mod tests {
         for (got, want) in got.iter().zip([223, 159, 96, 32]) {
             assert!(got.abs_diff(want) <= 1, "{got} {want}");
         }
+    }
+
+    #[test]
+    fn what_is_not_drawn_on_is_clear() {
+        let mut px = vec![0xff123456; 4];
+        Raster::default().draw(&mut Canvas { px: &mut px, w: 2, h: 2 }, Color32::TRANSPARENT, &[], 1.0);
+        assert_eq!(px, [0; 4]);
+        // Half of white over nothing is half of white, and over that three quarters of it.
+        assert_eq!(blend(0, 128, 128, 128, 128), 0x80808080);
+        assert_eq!(blend(0x80808080, 128, 128, 128, 128), 0xc0c0c0c0);
+        assert_eq!(blend(0xff000000, 128, 128, 128, 128), 0xff808080);
     }
 
     #[test]
