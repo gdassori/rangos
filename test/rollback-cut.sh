@@ -249,8 +249,8 @@ for how in kill power; do
 	at ready $how "$A"
 	halted && [ "$(g rev-parse --short HEAD)" = "$B" ] && left=1 || left=0
 	by_hand=""; told rang rollback "$A"
-	check "$how before git moves the branch: the one lock to remove by hand is that of the index, and it ends" \
-		eval '[ $left$rc = 10 ] && [ "$by_hand" = " index.lock" ] && is "$A"'
+	check "$how before git moves the branch: nothing has to be removed by hand, and it ends" \
+		eval '[ $left$rc = 10 ] && [ -z "$by_hand" ] && is "$A"'
 done
 # While git moves the branch: its locks are there, and were given a name of ours.
 for how in kill power; do
@@ -258,8 +258,8 @@ for how in kill power; do
 	at locked $how "$A"
 	halted && [ -e $M/etc/.git/HEAD.lock ] && [ -s $M/etc/.git/refs/heads/main.lock ] && left=1 || left=0
 	by_hand=""; told rang rollback "$A"
-	check "$how while git moves the branch: the locks it leaves are taken away, but for the one of the index, and it ends" \
-		eval '[ $left$rc = 10 ] && [ "$by_hand" = " index.lock" ] && is "$A"'
+	check "$how while git moves the branch: the locks it leaves are taken away, none by hand, and it ends" \
+		eval '[ $left$rc = 10 ] && [ -z "$by_hand" ] && is "$A"'
 done
 # The locks of somebody else, who lives, whatever is in them and whatever its name is.
 for theirs in "HEAD.lock refs/heads/main.lock" HEAD.lock refs/heads/main.lock; do
@@ -383,6 +383,7 @@ while [ $n -lt "$CUTS" ]; do
 	fi
 done
 echo "INFO $n power cuts, the locks of git found after them:$(sort /tmp/locks | uniq -c | sed 's/  */ /g' | tr '\n' ','); $half between the generations, $((before + after)) before anything was changed or when all was; removed by hand, as told:${by_hand:- none}"
+check "F94: git's index lock had never to be removed by hand" eval 'case $by_hand in *index*) false ;; esac'
 check "Done-check: after each of $n power cuts the next command leads to all of one generation or the other, as asked" \
 	eval '[ $wrong = 0 ] && [ $half -ge 5 ]'
 

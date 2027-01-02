@@ -131,6 +131,12 @@ fn tell(to: &mut impl Write, from: &mut impl BufRead, command: &str) -> Result<(
     }
 }
 
+/// Runs a command as root, without a terminal.
+pub fn run(argv: &[&str]) -> Result<Ended, String> {
+    let out = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", argv[0]))?;
+    Ok(Ended::of(&out))
+}
+
 /// Runs a command as root, without a terminal, that has to succeed. What it printed on its standard output.
 pub fn root(argv: &[&str]) -> Result<String, String> {
     let out = Command::new(argv[0]).args(&argv[1..]).stdin(Stdio::null()).output().map_err(|e| format!("{}: {e}", argv[0]))?;

@@ -400,6 +400,12 @@ fn names(pattern: &str, path: &str) -> bool {
     pat.len() <= p.len() && pat.iter().zip(&p).all(|(a, b)| component_matches(a, b))
 }
 
+/// True if `path` belongs to this machine by the built-in `local` rules: what a new machine
+/// has of its own too, installed from the `/etc` of another one (`rebuild`, T11.19).
+pub(crate) fn stays(path: &str) -> bool {
+    parse_rules(DEFAULT_RULES, PRODUCT_ID).is_ok_and(|r| r.machine.iter().any(|l| names(l, path)))
+}
+
 /// True if `path` is a directory above what `pattern` holds.
 fn above(pattern: &str, path: &str) -> bool {
     let (pat, p) = (components(pattern), components(path));

@@ -670,7 +670,7 @@ fn run_root(args: &[String], io: &mut Io) -> u8 {
         io.fail("usage: ao-priv update [--json] <digest of the list that was shown>; use rang update apply");
         return 2;
     };
-    let status = match lock_for("rang update apply", io) {
+    let status = match lock_settled("rang update apply", io) {
         Ok(_lock) => update(digest, io),
         Err(e) => Err((1, e)),
     };

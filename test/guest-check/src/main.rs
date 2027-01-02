@@ -2,18 +2,23 @@
 //! out/test, `guest_check` of test/qemu.py starts it in the guest, and it is in no image, package or
 //! release.
 //!
-//!   guest-check <what> <account> <factor>
+//!   guest-check <what> <account> <factor> [<more>...]
 //!
-//! as root, with the account of the person and how many times slower than usual this machine is:
+//! as root, with the account of the person, how many times slower than usual this machine is, and
+//! what else that check has to know:
 //! - `priv` (F161, test/priv.sh): a question of `rang priv` that ends in the middle of the password,
 //!   on the text consoles;
 //! - `desktop` (F161, test/desktop-installed.sh): the same, with a window of sway in front;
+//! - `rebuild-...` (T11.19, test/rebuild.sh): a machine installed from the `/etc` repository of another
+//!   one; see `rebuild`.
 //! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`.
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
 mod machine;
 mod question;
+mod rebuild;
+mod terminal;
 mod views;
 
 use std::process::ExitCode;
@@ -56,16 +61,20 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let usage = || {
-        eprintln!("usage: guest-check <what> <account> <factor, 1 or more>");
+        eprintln!("usage: guest-check <what> <account> <factor, 1 or more> [<more>...]");
         ExitCode::from(2)
     };
-    let [what, account, slow] = words.as_slice() else { return usage() };
+    let [what, account, slow, more @ ..] = words.as_slice() else { return usage() };
     let Some(slow) = slow.parse().ok().filter(|s: &f64| *s >= 1.0) else { return usage() };
     let mut report = Report::default();
     let mut m = machine::Machine::new(account, slow);
     let ran = match *what {
         "priv" => question::on_the_consoles(&mut m, &mut report),
         "desktop" => question::with_a_window(&mut m, &mut report),
+        "rebuild-old" => rebuild::old(&m, &mut report, more),
+        "rebuild-repositories" => rebuild::repositories(&mut report, more),
+        "rebuild-new" => rebuild::new(&m, &mut report, more),
+        "rebuild-start" => rebuild::start(&m, &mut report, more),
         "views-image" => views::image(&m, &mut report),
         "views-session" => views::session(&m, &mut report),
         "views-disk" => views::disk(&mut m, &mut report),

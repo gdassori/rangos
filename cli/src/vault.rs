@@ -831,7 +831,7 @@ fn first_line_held(secret: &[u8], name: &str, runtime: &OsStr, tell: bool, err: 
             let _ = Command::new("notify-send").args(["--app-name", "rang", "--", &format!("{name}: copied, for {} s", BRIEFLY.as_secs())]).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
         }
     };
-    Ok(if held(c, first, BRIEFLY, copied)? { "it is out of the clipboard again" } else { "something else was copied" }.into())
+    Ok(if held(c, first, TAKEN, BRIEFLY, copied)? { "it is out of the clipboard again" } else { "something else was copied" }.into())
 }
 
 /// Says why there is nothing in the clipboard, over the windows: the launcher that asked is gone, and
@@ -846,22 +846,23 @@ fn on_the_desktop(why: &str) {
 
 /// Has `c`, which gets `line` on its stdin, hold the clipboard. It ends by itself when something else
 /// is copied, and only it is ended here: what came after it is never taken away. `copied` is called
-/// once, when it has the line and has not failed for `TAKEN`. Returns whether it was there until `limit`.
-fn held(mut c: Command, line: &[u8], limit: Duration, copied: impl FnOnce()) -> Result<bool, Fail> {
+/// once, when it has the line and is still there after `taken`. Returns whether it was there until `limit`.
+fn held(mut c: Command, line: &[u8], taken: Duration, limit: Duration, copied: impl FnOnce()) -> Result<bool, Fail> {
     sub::ends_with_us(&mut c);
     let failed = |e: io::Error| (1, format!("wl-copy: {e}"));
     let mut child = c.stdin(Stdio::piped()).stdout(Stdio::null()).spawn().map_err(failed)?;
     let given = child.stdin.take().map_or(Ok(()), |mut to| to.write_all(line));
     let (start, mut copied) = (Instant::now(), Some(copied));
     while given.is_ok() && start.elapsed() < limit {
+        // The time first: then the answer below is from after it.
+        let long_enough = start.elapsed() >= taken;
         match child.try_wait().map_err(failed)? {
             Some(status) if status.success() => return Ok(false),
             Some(_) => return no("wl-copy ended: the clipboard did not take it, or the desktop has ended"),
-            None => std::thread::sleep(Duration::from_millis(100)),
+            None if long_enough => copied.take().into_iter().for_each(|say| say()),
+            None => {}
         }
-        if start.elapsed() >= TAKEN {
-            copied.take().into_iter().for_each(|say| say());
-        }
+        std::thread::sleep(Duration::from_millis(100));
     }
     let _ = child.kill();
     let _ = child.wait();
@@ -946,24 +947,26 @@ mod tests {
     #[test]
     fn the_clipboard_is_held_for_a_while_and_what_came_after_is_left_alone() {
         let d = dir("held");
-        let run = |script: &str, limit: u64| {
+        let run = |script: &str, taken: u64, limit: u64| {
             let mut c = Command::new("sh");
             c.args(["-c", script, "sh"]).arg(d.join("got"));
             let start = Instant::now();
             let mut told = 0;
-            (held(c, b"a secret", Duration::from_millis(limit), || told += 1), start.elapsed(), told)
+            (held(c, b"a secret", Duration::from_millis(taken), Duration::from_millis(limit), || told += 1), start.elapsed(), told)
         };
-        let (done, took, told) = run("cat > \"$1\"; echo $$ >> \"$1\"; exec sleep 60", 500);
-        assert!(done == Ok(true) && took >= Duration::from_millis(500) && took < Duration::from_secs(30), "{done:?} {took:?}");
+        // Time enough for a slow machine to start a shell that writes two lines.
+        let (done, took, told) = run("cat > \"$1\"; echo $$ >> \"$1\"; exec sleep 60", 0, 3_000);
+        assert!(done == Ok(true) && took >= Duration::from_secs(3) && took < Duration::from_secs(30), "{done:?} {took:?}");
         assert_eq!(told, 1, "said once that it is copied");
         let got = std::fs::read_to_string(d.join("got")).unwrap();
         let pid = got.strip_prefix("a secret").unwrap().trim();
         assert!(!Path::new("/proc").join(pid).exists(), "{got}");
-        let (done, took, _) = run("cat > \"$1\"", 60_000);
+        let (done, took, _) = run("cat > \"$1\"", 0, 60_000);
         assert!(done == Ok(false) && took < Duration::from_secs(30), "{done:?} {took:?}");
-        let (done, _, told) = run("cat > \"$1\"; exit 1", 60_000);
+        // However slow this machine is, the end comes before `taken` is over.
+        let (done, _, told) = run("cat > \"$1\"; exit 1", 60_000, 60_000);
         assert_eq!((done.unwrap_err().0, told), (1, 0), "a clipboard that did not take it is not called copied");
-        assert_eq!(held(Command::new("/nonexistent/wl-copy"), b"x", Duration::ZERO, || ()).unwrap_err().0, 1);
+        assert_eq!(held(Command::new("/nonexistent/wl-copy"), b"x", Duration::ZERO, Duration::ZERO, || ()).unwrap_err().0, 1);
         std::fs::remove_dir_all(&d).unwrap();
     }
     fn dir(name: &str) -> PathBuf {

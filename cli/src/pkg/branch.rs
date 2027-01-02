@@ -34,11 +34,29 @@ fn own(git_dir: &Path) -> PathBuf {
     git_dir.join("branch.ao")
 }
 
+/// What HEAD is: the full name of a branch, or `HEAD` itself when it names a commit.
+pub(super) fn head_is() -> Result<String, String> {
+    let o = git().args(["symbolic-ref", "-q", "HEAD"]).stdin(Stdio::null()).output().map_err(|e| format!("cannot run git: {e}"))?;
+    match o.status.code() {
+        Some(0) => String::from_utf8(o.stdout).map(|name| name.trim_end_matches('\n').to_string()).map_err(|_| format!("the name of the branch of {ETC} is not UTF-8")),
+        Some(1) if o.stderr.is_empty() => Ok("HEAD".to_string()),
+        _ => Err(format!("git symbolic-ref: {}", String::from_utf8_lossy(&o.stderr).split_whitespace().collect::<Vec<_>>().join(" "))),
+    }
+}
+
+/// `head_is`, for a person.
+pub(super) fn head_shown(head: &str) -> String {
+    match head {
+        "HEAD" => "no branch (a detached HEAD)".to_string(),
+        name => format!("the branch {}", name.strip_prefix("refs/heads/").unwrap_or(name)),
+    }
+}
+
 /// The locks git takes to move the branch HEAD names, each with our second name for it.
 fn locks(git_dir: &Path) -> Vec<(PathBuf, PathBuf)> {
     let mut locks = vec![(git_dir.join("HEAD.lock"), git_dir.join("HEAD.lock.ao"))];
-    if let Ok(name) = git_out(&["symbolic-ref", "-q", "HEAD"]) {
-        locks.push((git_dir.join(format!("{}.lock", String::from_utf8_lossy(&name).trim())), git_dir.join("branch.lock.ao")));
+    if let Some(name) = head_is().ok().filter(|name| name != "HEAD") {
+        locks.push((git_dir.join(format!("{name}.lock")), git_dir.join("branch.lock.ao")));
     }
     locks
 }
@@ -132,13 +150,18 @@ impl Moving {
         told && self.from.by_ref().lines().map_while(Result::ok).any(|line| line == answer)
     }
 
-    /// Steps 2 and 3.
-    fn prepare(&mut self, new: &str, old: &str) -> Result<(), String> {
+    /// Steps 2 and 3. `head`: what HEAD has to be (`head_is`).
+    fn prepare(&mut self, head: &str, new: &str, old: &str) -> Result<(), String> {
         if !self.tell(&format!("start\nupdate HEAD {new} {old}\nprepare\n"), "prepare: ok") {
             return Err("git did not take the locks of the branch".to_string());
         }
+        // The move is that of the branch HEAD named when git took the lock of HEAD, and HEAD
+        // cannot change any more while git has that. So what it is now holds up to the move.
+        let is = head_is()?;
+        if is != head {
+            return Err(format!("somebody switched {ETC} from {} to {} while this ran, and this change is not put there", head_shown(head), head_shown(&is)));
+        }
         let mut named = vec![self.git_dir.clone()];
-        // (HEAD cannot change any more: its lock is git's.)
         for (lock, name) in locks(&self.git_dir) {
             match std::fs::hard_link(&lock, &name) {
                 Ok(()) => named.insert(0, name),
@@ -167,15 +190,16 @@ impl Moving {
     }
 }
 
-/// Moves the branch from the commit `old` to `new`, if it still ends at `old`: git checks.
-pub(super) fn move_branch(git_dir: &Path, message: &str, new: &str, old: &str) -> Result<(), String> {
+/// Moves the branch `head` (`head_is`) from the commit `old` to `new`, if it still is the
+/// one HEAD names, and still ends at `old`: git checks that.
+pub(super) fn move_branch(git_dir: &Path, message: &str, head: &str, new: &str, old: &str) -> Result<(), String> {
     settle(git_dir, WAIT)?;
     let mut moving = Moving::start(git_dir, message)?;
-    let done = moving.prepare(new, old).and_then(|()| moving.commit());
+    let done = moving.prepare(head, new, old).and_then(|()| moving.commit());
     let said = moving.end();
     done.or_else(|why| {
         // Git may have ended after it moved the branch and before it said so.
-        let moved = git_out(&["rev-parse", "--verify", "HEAD^{commit}"]).is_ok_and(|head| String::from_utf8_lossy(&head).trim() == new);
+        let moved = git_out(&["rev-parse", "--verify", &format!("{head}^{{commit}}")]).is_ok_and(|id| String::from_utf8_lossy(&id).trim() == new);
         if let Some(held) = lock_paths(git_dir).iter().find(|l| !moved && std::fs::symlink_metadata(l).is_ok()) {
             return Err(git_lock_held(held));
         }
@@ -233,7 +257,7 @@ mod tests {
             self.git.join("refs/heads/main.lock")
         }
         fn moves(&self) -> Result<(), String> {
-            move_branch(&self.git, "commit: two", &self.new, &self.old)
+            move_branch(&self.git, "commit: two", &head_is().unwrap(), &self.new, &self.old)
         }
         /// Nothing of ours or of git's is left, and the branch moves.
         fn free(&self) {
@@ -247,7 +271,7 @@ mod tests {
         fn killed(&self, named: bool) {
             let mut m = Moving::start(&self.git, "commit: two").unwrap();
             if named {
-                m.prepare(&self.new, &self.old).unwrap();
+                m.prepare("refs/heads/main", &self.new, &self.old).unwrap();
             } else {
                 assert!(m.tell(&format!("start\nupdate HEAD {} {}\nprepare\n", self.new, self.old), "prepare: ok"));
             }
@@ -277,6 +301,41 @@ mod tests {
         r.free();
     }
 
+    // Another branch at the very same commit, or none: git's own check of the commit passes.
+    #[test]
+    fn only_the_branch_that_was_meant_moves() {
+        let Some(r) = Repo::make("branch-meant") else { return };
+        git_out(&["branch", "other"]).unwrap();
+        let end = |name: &str| String::from_utf8(git_out(&["rev-parse", name]).unwrap()).unwrap().trim().to_string();
+        let to = |head: &str| match head {
+            "HEAD" => git_out(&["update-ref", "--no-deref", "HEAD", &r.old]).unwrap(),
+            name => git_out(&["symbolic-ref", "HEAD", name]).unwrap(),
+        };
+        let (main, other, none) = ("refs/heads/main", "refs/heads/other", "HEAD");
+        for (meant, is, said) in [
+            (main, other, "from the branch main to the branch other"),
+            (main, none, "from the branch main to no branch (a detached HEAD)"),
+            (none, main, "from no branch (a detached HEAD) to the branch main"),
+        ] {
+            to(is);
+            let e = move_branch(&r.git, "commit: two", meant, &r.new, &r.old).unwrap_err();
+            assert!(e.contains(said), "{e}");
+            assert_eq!([end(main), end(other), head(), head_is().unwrap()], [&r.old, &r.old, &r.old, is]);
+            // nobody's locks are left, and there it moves when it is meant
+            r.free();
+            to(is);
+            git_out(&["update-ref", "HEAD", &r.old]).unwrap();
+        }
+        // switched when git has its locks: it cannot be
+        to(main);
+        let mut m = Moving::start(&r.git, "commit: two").unwrap();
+        m.prepare(main, &r.new, &r.old).unwrap();
+        assert!(git_out(&["symbolic-ref", "HEAD", other]).unwrap_err().contains("HEAD.lock"));
+        m.commit().unwrap();
+        m.end();
+        assert_eq!([end(main), end(other)], [r.new.clone(), r.old.clone()]);
+    }
+
     #[test]
     fn the_locks_of_a_killed_git_of_ours_go() {
         let Some(r) = Repo::make("branch-killed") else { return };
@@ -289,7 +348,7 @@ mod tests {
     fn a_git_of_ours_that_still_runs_is_waited_for() {
         let Some(r) = Repo::make("branch-runs") else { return };
         let mut m = Moving::start(&r.git, "commit: two").unwrap();
-        m.prepare(&r.new, &r.old).unwrap();
+        m.prepare("refs/heads/main", &r.new, &r.old).unwrap();
         // this program is gone, and its git has not seen that yet
         let Moving { own, mut git, to, .. } = m;
         drop(own);

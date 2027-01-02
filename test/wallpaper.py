@@ -1,15 +1,24 @@
 #!/usr/bin/env python3
-"""Check the D08.10 wallpaper assets without third-party Python packages."""
+"""Check the D08.10 wallpaper assets without third-party Python packages.
+
+The generator (assets/wallpaper/generator, Rust) has its own unit tests and compares the
+checked-in files with what it writes: ./build.sh wallpaper, called here. WALLPAPER_CHECK=<a
+built generator> runs that program's --check instead, where there is no container.
+"""
 
 import configparser
 import importlib.util
+import os
 import pathlib
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "assets" / "wallpaper"
 NS = {"svg": "http://www.w3.org/2000/svg"}
+THEMES = ("os-dark", "os-light", "high-contrast")
+DISCS = 14
 
 
 def load(name, file):
@@ -26,36 +35,35 @@ def require(condition, reason):
 
 def check():
     sys.dont_write_bytecode = True
-    art = load("wallpaper_generator", ASSETS / "generate.py")
+    tool = os.environ.get("WALLPAPER_CHECK")
+    command = [tool, "--check", str(ROOT)] if tool else [str(ROOT / "build.sh"), "wallpaper"]
+    done = subprocess.run(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    require(done.returncode == 0, "the generator's tests or its --check failed:\n" + done.stdout[-3000:])
+    print("ok   - the generator's own tests pass and every file is what it writes" if not tool
+          else "ok   - every file is what the generator writes")
     png = load("check_png", ROOT / "test" / "check-png.py")
     canonical = ROOT / "cli" / "data" / "theme.palette"
     palette = configparser.ConfigParser(interpolation=None)
-    if canonical.exists():
-        palette.read(canonical, encoding="utf-8")
+    palette.read(canonical, encoding="utf-8")
     total = 0
 
-    require(set(art.THEMES) == {"os-dark", "os-light", "high-contrast"}, "theme set")
-    for theme, colors in art.THEMES.items():
-        bg, accent, middle, end = colors
-        if canonical.exists():
-            expected = tuple(palette[theme][key] for key in ("background", "accent", "fin_middle", "fin_end"))
-            require(colors == expected, f"{theme}: differs from the canonical palette")
+    for theme in THEMES:
+        bg, accent, ink = (palette[theme][key] for key in ("background", "accent", "foreground"))
 
         svg = ASSETS / f"{theme}.svg"
-        require(svg.read_text(encoding="utf-8") == art.artwork(theme), f"{theme}: stale SVG")
         root = ET.parse(svg).getroot()
         require(root.attrib.get("viewBox") == "0 0 2560 1440", f"{theme}: viewBox")
         require(root.find("svg:rect", NS).attrib.get("fill") == bg, f"{theme}: background")
-        paths = root.findall(".//svg:path", NS)
-        require(len(paths) >= 3, f"{theme}: missing curves")
-        stops = root.findall(".//svg:stop", NS)
-        group = root.find("svg:g", NS)
+        circles = root.findall("svg:circle", NS)
+        discs = [c for c in circles if float(c.attrib["r"]) >= 50]
+        require(len(discs) == DISCS, f"{theme}: {len(discs)} discs, not {DISCS}")
+        eggs = [c for c in circles if c.attrib.get("fill") == accent]
+        require(len(eggs) == 6, f"{theme}: {len(eggs)} eggs in the accent, not 6")
+        require(not root.findall(".//svg:stop", NS) and not root.findall(".//*[@opacity]"),
+                f"{theme}: a gradient or a translucent shape")
         if theme == "high-contrast":
-            require(not stops and group.attrib.get("stroke") == accent, f"{theme}: gradient or wrong accent")
-            require(all(p.attrib.get("opacity") == "1" for p in paths), f"{theme}: translucent curves")
-        else:
-            require([s.attrib.get("stop-color") for s in stops] == [accent, middle, end],
-                    f"{theme}: incorrect fin palette")
+            colors = {e.attrib[k] for e in root.iter() for k in ("fill", "stroke") if e.attrib.get(k, "none") != "none"}
+            require(colors == {bg, accent, ink}, f"{theme}: colours other than the three tokens: {sorted(colors)}")
 
         raster = ASSETS / f"{theme}.png"
         total += raster.stat().st_size
@@ -70,7 +78,7 @@ def check():
         # single sampled pixel. It covers the launcher at 1x and 1.5x.
         for y in range(360, 1080):
             start = (y * w + 640) * stride
-            require(pixels[start:start + len(row)] == row, f"{theme}: curve crosses the central safe area")
+            require(pixels[start:start + len(row)] == row, f"{theme}: a shape crosses the central safe area")
         require(any(pixels[i:i + stride] != color for i in range(0, len(pixels), 97 * stride)),
                 f"{theme}: blank raster")
         print(f"ok   - {theme}: source, palette, 2560x1440 opaque PNG, centre clear, {raster.stat().st_size} bytes")

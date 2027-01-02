@@ -129,6 +129,7 @@ design (9, 6); views (7).
   other classic Alpine admin already treats `/etc`.
 - Corrected 2026-12-26 (T05.13): X22 of `00-cross-area.md` wins over this section. No commit holds `shadow`, `gshadow` (nor their copies), SSH host keys, NetworkManager/iwd secrets, `machine-id` or LUKS key files; where the rules below name `shadow` or `machine-id`, they no longer apply.
 - What `rang rebuild` (T11.19) must bring, as the repository has none of it: from `rang backup` or made anew: `shadow`, `gshadow` (a password asked, a locked line for every other account of `passwd`), SSH host keys, network secrets, LUKS key files; made anew only: `machine-id`.
+- Done 2026-12-28 (T11.19, 11 D11.10): the password of the account is asked, every other account is locked, the rest is made anew or left to `rang backup`. There is no `gshadow` on a system that has none. A repository with such a file in any commit is refused, by name.
 - What `rang rollback` (T05.12) must bring: it leaves all of these as they are on disk, and adds to or takes from `shadow` the lines of the accounts that the older `passwd` has or lacks.
 - Decided 2026-12-26 (T05.13), for T05.12 and T11.19: a generation can hold such a file all the same (an older installer, a commit by hand). Neither `rang rollback` nor `rang rebuild` takes such a generation without saying so, naming the paths, and a rollback never deletes or replaces a file of that list on the disk. `ao` and `rang apply` make no commit on top of one (`build_commit` in `cli/src/pkg.rs`).
 - What the commit of a package change holds, and what it leaves and reports (decided
@@ -257,8 +258,22 @@ design (9, 6); views (7).
 - Shown: `test/rollback-cut.sh` cuts an ext4 off at many points (its shutdown ioctl), and
   `test/rollback.sh` a VM, once. Not shown: a disk that loses what it reported as written; a cut
   while musl or busybox is replaced, after which the machine may not start.
-  Known limit: stopped in the instant git's index is locked, root has to remove
-  `/etc/.git/index.lock` first; the message says so.
+- An operation stopped while it records its change (F94; `cli/src/pkg/settle.rs`): the next
+  `ao`, `rang apply`, `rang update apply`, `rang rollback`, `rang generations`, `os-try-gc` or
+  `ao-priv etc-commit` ends it first; the question of `rang priv` only names it. A lock
+  on git's index is ours only if it is the same file as `/etc/.git/index.ao`, which we make
+  first and link it to; every other one is left alone and named. If the commit was ready (a
+  note says which branch, from which to which), branch and index move to it, with what somebody
+  had staged; if not, only our lock goes. If ours was removed by hand meanwhile, or the branch
+  went elsewhere, or HEAD names another one now, even at the same commit, nothing is touched and
+  the message says what to type; `rang generations` still shows its list then, ends with 1 and
+  leaves the note of a rollback. Our lock is looked at once more right before it becomes the
+  index, also in an operation that was not stopped. `rang diff` repairs nothing. What HEAD names is compared once
+  more when git has its lock on HEAD, so it holds up to the move.
+- A program we start may outlive us when we are killed. So a file that one writes (the index a
+  commit is built in, the copy of git's index, the indexes of apk) has a name with the process id
+  and something random, never used again; a late one writes what nobody reads, and the next
+  operation removes it. Only the git that moves the branch is waited for, by its flock.
 - `/etc`: every path of the generation is written, but for the files of X22, `.gitignore` and
   what somebody else changed meanwhile (named). In `shadow` and `gshadow` whole lines come
   (locked, and named) or go. git keeps no modes: a file on the disk keeps its own, one that

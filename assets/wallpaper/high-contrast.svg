@@ -1,14 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="2560" height="1440" viewBox="0 0 2560 1440">
-  <title>Fin — high-contrast</title>
-  <desc>A quiet field framed by thin, sweeping fin curves. The central launcher area is clear.</desc>
-  <rect width="2560" height="1440" fill="#000000"/>
-  <g fill="none" stroke="#99ccff" stroke-linecap="round">
-    <path d="M 2780 -180 C 2300 65, 2445 440, 2220 785 S 1710 1300, 1010 1510" stroke-width="3" opacity="1"/>
-    <path d="M 2795 -18 C 2333 158, 2421 554, 2259 845 S 1806 1327, 1217 1510" stroke-width="3" opacity="1"/>
-    <path d="M 2810 144 C 2366 251, 2397 668, 2298 905 S 1902 1354, 1424 1510" stroke-width="3" opacity="1"/>
-    <path d="M 2825 306 C 2399 344, 2373 782, 2337 965 S 1998 1381, 1631 1510" stroke-width="3" opacity="1"/>
-    <path d="M -120 130 C 290 205, 420 480, 345 740 S 10 1120, 185 1510" stroke-width="2" opacity="1"/>
-    <path d="M -144 316 C 332 367, 453 570, 390 845 S 67 1210, 269 1510" stroke-width="2" opacity="1"/>
-    <path d="M -168 502 C 374 529, 486 660, 435 950 S 124 1300, 353 1510" stroke-width="2" opacity="1"/>
-  </g>
+<rect width="2560" height="1440" fill="#000000"/>
+<circle cx="160" cy="140" r="200" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="463.7" cy="-21.5" r="136" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="9.2" cy="449.2" r="136" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="240.6" cy="433" r="88" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="419.5" cy="176.5" r="54" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="743.7" cy="-21.5" r="136" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="393.4" cy="324.2" r="88" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="408.7" cy="507.8" r="88" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="176.1" cy="610.3" r="88" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="596.2" cy="125.6" r="54" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="8" cy="685.2" r="88" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="363.8" cy="746.7" r="136" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="940.5" cy="101.4" r="88" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="166.3" cy="760.5" r="54" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="281.1" cy="922.5" r="9" fill="#99ccff"/>
+<circle cx="299.3" cy="913.7" r="9" fill="#99ccff"/>
+<circle cx="317.5" cy="904.9" r="9" fill="#99ccff"/>
+<circle cx="297.8" cy="933.9" r="9" fill="#99ccff"/>
+<circle cx="316" cy="925.1" r="9" fill="#99ccff"/>
+<circle cx="334.3" cy="916.3" r="9" fill="#99ccff"/>
+<circle cx="210" cy="1290" r="30" fill="none" stroke="#ffffff" stroke-width="4"/>
+<circle cx="262" cy="1190" r="20" fill="none" stroke="#ffffff" stroke-width="4"/>
 </svg>

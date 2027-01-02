@@ -769,8 +769,10 @@ adds tokens to it rather than colours of its own.
 - Identity. 01-product and 01a-name define a name and a codename, no visual identity. This decision proposes
   the smallest one that the codename gives for free: the **fin**, a three-stop gradient after the fighting
   fish's fins, `#6fb1ff -> #b3a4ff -> #f08bd8` (light: `#0b4a94 -> #4a35b5 -> #8f1f7c`). It is used only where
-  there is no text: the 2 px line under the text field, the 3 px bar on the selected row, the prompt chevron,
-  thin curves in the default wallpaper. Text never sits on it and no meaning depends on it. On the console
+  there is no text: the 2 px line under the text field, the 3 px bar on the selected row, the prompt chevron.
+  Text never sits on it and no meaning depends on it. The wallpaper is not the fin: it is the nest of the
+  release (rulings 1.50, 1.51 and 1.53), for Betta the raft of bubbles, in flat tones mixed from `background`,
+  `accent` and `fin_middle`, with no gradient. On the console
   (16 colours, set to the palette with the console's palette escape by `rang theme`) the fin is the plain
   accent.
 - Contrast (computed in the design session with the WCAG luminance formula; T08.20 makes it a test):
@@ -1172,10 +1174,11 @@ lists the launcher keys of D08.10. Out of scope: new palette colours beyond D08.
 
 ### T08.21 Original fin wallpaper assets (D08.10)
 
-The original wallpaper family uses thin fin curves at the edges, a clear central launcher area,
-the dark and light fin palettes, and fewer solid accent curves in high contrast. SVG masters
-and 2560x1440 PNGs live in `assets/wallpaper/`; the authoring tool is not installed. T08.3
-will select the appropriate PNG when the desktop session consumes these assets.
+The first wallpaper family used thin fin curves at the edges. T08.23 replaced the pictures with
+the nest of the release (rulings 1.50, 1.51, 1.53); what stays from this task is their frame: one picture
+for each of the three themes, a central 1280x720 that is the ground colour alone, colours from the
+palette, at most 1 MiB together. SVG masters and 2560x1440 PNGs live in `assets/wallpaper/`; the
+authoring tool is not installed. `rang theme` names the PNG of the active theme for sway.
 
 ### T08.22 The desktop on an installed system: packages, session files, login (D08.1, D08.3)
 Depends: T08.3, T08.18, T08.1. Done-check: in `plan/tasks.md`. The installer copies the session files and adds the packages of
@@ -1185,7 +1188,10 @@ graphics card, or where sway has failed. Out of scope: Chromium in the image (D0
 ### T08.23 The nest of each release: artwork of the interface (ruling 1.50)
 Depends: T08.21. The theme is the hive; each release line has a nest of its own, built by the animal of its codename
 (ruling 1.23), and what stays the same is the palette, the calm centre, the lines and the cells. Betta: the raft of
-bubbles of the fighting fish. Done-check: in `plan/tasks.md`. Out of scope: later releases; a logo unless the owner wants one.
+bubbles of the fighting fish. The owner chose its calm form (rulings 1.51, 1.53): fourteen flat discs in the upper left
+corner, six eggs under them, the rest the ground colour; `assets/wallpaper/generator` (Rust, no dependencies) draws the
+SVG and the PNG from the palette and a seed, and `./build.sh wallpaper` checks them. It also writes the raft at the head
+of the documentation (`docs/assets/raft-dark.svg`, `raft-light.svg`), which the same check covers. Done-check: in `plan/tasks.md`. Out of scope: later releases; a logo unless the owner wants one.
 
 ### T08.24 The Raft look: launcher, views, question, notifications (ruling 1.51)
 Depends: T08.23, T08.19, T07.7. What the owner chose from five themes: rounded bodies that touch, pill rows, no lines.
