@@ -58,6 +58,7 @@ def main():
     for opt in ("bom", "apk-info", "lock", "own-lock", "product-id", "product-name",
                 "product-version", "kernel-package", "kernel-release"):
         ap.add_argument(f"--{opt}", required=True)
+    ap.add_argument("--pack-lock", default=None)
     ap.add_argument("--cargo-lock", action="append", default=[])
     ap.add_argument("--expect-package", action="append", default=[])
     ap.add_argument("--timestamp", default=None)
@@ -99,8 +100,17 @@ def main():
     check(all(c.get("purl") == c.get("bom-ref") for c in components), "every component has a purl (its bom-ref)")
     apk = [c for c in components if c.get("purl", "").startswith("pkg:apk/")]
     cargo = [c for c in components if c.get("purl", "").startswith("pkg:cargo/")]
-    check(len(apk) + len(cargo) == len(components), "every component is an apk package or a crate",
-          short(c.get("purl", "?") for c in components if c not in apk and c not in cargo))
+    # Those of the network pack (F89) are on the medium, not installed: looked at by themselves.
+    of_pack = [c for c in apk if {"name": f"{a.product_id}:part", "value": "network-pack"} in c.get("properties", [])]
+    apk = [c for c in apk if c not in of_pack]
+    pack = read_lock(a.pack_lock) if a.pack_lock else {}
+    check(len(of_pack) == len(pack) and {c["name"]: (c["version"], sha256_of(c)) for c in of_pack} == pack,
+          f"the {len(pack)} packages of the network pack are those of {a.pack_lock or 'no lock file'}",
+          short(set(pack) ^ {c["name"] for c in of_pack}))
+    check(all(c.get("licenses") and c.get("purl", "").startswith("pkg:apk/alpine/") for c in of_pack),
+          "each of them carries a licence, and is Alpine's")
+    check(len(apk) + len(of_pack) + len(cargo) == len(components), "every component is an apk package or a crate",
+          short(c.get("purl", "?") for c in components if c not in apk + of_pack + cargo))
 
     # The image's own list: `apk info -v`.
     with open(a.apk_info, encoding="utf-8") as f:
@@ -147,8 +157,8 @@ def main():
     check(all(c.get("licenses") for c in own) and len(own) > 0,
           f"the {len(own)} crates of the workspaces carry the licence of their Cargo.toml")
 
-    check(len(components) == len(installed) + len(crates),
-          f"component count {len(components)} = {len(installed)} installed apk packages + {len(crates)} crates")
+    check(len(components) == len(installed) + len(pack) + len(crates),
+          f"component count {len(components)} = {len(installed)} installed apk packages + {len(pack)} of the network pack + {len(crates)} crates")
 
     # Known components, by name.
     by_name = {c["name"]: c for c in apk}

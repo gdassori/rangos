@@ -118,6 +118,21 @@ printf 'contact: someone@gmail.com  // privacy-check: allow: test fixture\n' >"$
 (cd "$WORK/repo" && git add sample.txt)
 check "allow-marked line" 0 "" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
 
+# --- the copyright lines of one licence text, and nothing else (T01.1) ---
+
+L=recipe/firmware-licences/LICENSE.wireless-regdb
+mkrepo
+mkdir -p "$WORK/repo/recipe/firmware-licences"
+printf 'Copyright (c) 2008, Some One <someone@gmail.com>\n' >"$WORK/repo/$L"
+(cd "$WORK/repo" && git add .)
+check "a copyright line of LICENSE.wireless-regdb" 0 "" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK' && '$PRIVACY_CHECK' --staged"
+printf 'write to someone@gmail.com\n' >>"$WORK/repo/$L"
+check "another line of that file" 1 "email" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+mkrepo
+printf 'Copyright (c) 2008, Some One <someone@gmail.com>\n' >"$WORK/repo/sample.txt"
+(cd "$WORK/repo" && git add sample.txt)
+check "a copyright line of another file" 1 "email" sh -c "cd '$WORK/repo' && '$PRIVACY_CHECK'"
+
 # --- local denylist, via --staged, never echoes the matched string ---
 
 mkrepo

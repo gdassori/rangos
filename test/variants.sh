@@ -149,7 +149,7 @@ for v in $VARIANTS; do
   [ "$v" != "$VARIANT" ] || continue
   d=$(dir "$v"); bom=$d/$PRODUCT_ID.cdx.json; sfx=$(printf %s "$v" | tr - _)
   # This variant's lock file and packages, as the recipe gives them (KEY_<variant> lines).
-  eval "lockf=\${LOCK_FILE_$sfx-\${LOCK_FILE:-recipe.lock}} added=\${PACKAGES_$sfx-}"
+  eval "lockf=\${LOCK_FILE_$sfx-\${LOCK_FILE:-recipe.lock}} added=\${PACKAGES_$sfx-} packf=\${NET_PACK_LOCK_$sfx-}"
   case $v in core-vm) flavor=virt ;; *) flavor=lts ;; esac
   rm -f "$bom"
   if VARIANT="$v" ./build.sh sbom && [ -s "$bom" ]; then
@@ -165,6 +165,7 @@ for v in $VARIANTS; do
     --product-id "$PRODUCT_ID" --product-name "$PRODUCT_NAME" --product-version "$PRODUCT_VERSION" \
     --kernel-package "linux-$flavor" --kernel-release "$(cat "$d/kernel/version")" \
     --cargo-lock cli/Cargo.lock --cargo-lock views/Cargo.lock --expect-package "$PRODUCT_ID-initramfs-stub"
+  [ -z "$packf" ] || set -- "$@" --pack-lock "$packf"
   for p in $PACKAGES $added; do set -- "$@" --expect-package "$p"; done
   if python3 test/sbom-check.py "$@" > "$tmp/$v.sbom-check" 2>&1; then
     ok "$v: content of the SBOM ($(grep -c '^ok' "$tmp/$v.sbom-check") checks against $lockf, $d/local.lock, linux-$flavor)"
@@ -172,7 +173,8 @@ for v in $VARIANTS; do
     bad "$v: content of the SBOM"; grep -v '^ok' "$tmp/$v.sbom-check"
   fi
   # The generator keeps the inputs it is given: the same ones by hand, the same bytes.
-  if LOCK_FILE=$lockf LOCAL_LOCK=$d/local.lock KERNEL_FLAVOR=$flavor scripts/sbom "$d/rootfs" "$tmp/$v.cdx.json" > /dev/null \
+  if LOCK_FILE=$lockf LOCAL_LOCK=$d/local.lock KERNEL_FLAVOR=$flavor \
+    NET_PACK_LOCK=$packf NET_PACK_DB=${packf:+$d/net-pack.installed} scripts/sbom "$d/rootfs" "$tmp/$v.cdx.json" > /dev/null \
     && cmp -s "$tmp/$v.cdx.json" "$bom"; then
     ok "$v: scripts/sbom given the same inputs writes the same bytes"
   else

@@ -1,0 +1,10 @@
+#!/bin/sh
+# Usage: scripts/third-party [--check]
+# Writes THIRD_PARTY.md, or checks that it is up to date: compiles scripts/third_party.rs, which
+# has the rest, and runs it. Needs rustc, cargo and git; to write also curl and the package mirror,
+# to check the built images of every variant (./build.sh all).
+set -eu
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+mkdir -p "$ROOT/out/test"
+rustc --edition 2021 "$ROOT/scripts/third_party.rs" -o "$ROOT/out/test/third_party"
+exec "$ROOT/out/test/third_party" "$ROOT" "$@"
