@@ -1,6 +1,6 @@
 #!/bin/sh
 # T11.19 end-to-end: a machine installed from the /etc repository of another one (D11.10).
-#   test/rebuild.sh  needs out/<PRODUCT_ID>.efi (./build.sh all with TEST_IMAGE=1) and the network
+#   test/rebuild.sh [repeat]  needs out/<PRODUCT_ID>.efi (./build.sh all with TEST_IMAGE=1) and the network
 #
 # test/rebuild.py starts the live medium once with two blank disks; what is done there, and every
 # check, is test/guest-check (src/rebuild.rs), built here: it installs the first machine, changes it,
@@ -9,13 +9,17 @@
 # repository. Both new machines are started. The clauses of the Done-check start
 # "Done-check".
 #
+# `repeat` (T10.15, X22): machine A, changed three times by ao, and machine B made from its
+# repository are compared file by file; then A, rolled back to its first generation without a
+# network, and machine C made from that generation (src/repeat.rs). Six starts.
+#
 # Secrets (F30) are in mode-600 files under out/test, removed at the end; the login of the git
 # server is made in the container.
 set -u
 TESTDIR=$(cd "$(dirname "$0")" && pwd)
 ROOT=$(dirname "$TESTDIR")
 . "$ROOT/recipe.conf"
-[ $# -eq 0 ] || { echo "usage: $0" >&2; exit 2; }
+case "$*" in '' | repeat) ;; *) echo "usage: $0 [repeat]" >&2; exit 2 ;; esac
 . "$TESTDIR/common.sh"
 
 mkdir -p "$ROOT/out/test"
@@ -24,7 +28,8 @@ new="$ROOT/out/test/rebuild-new.img"
 passf="$ROOT/out/test/rebuild.pass"
 userpassf="$ROOT/out/test/rebuild.userpass"
 log="$ROOT/out/test/rebuild.log"
-cleanup() { rm -f "$old" "$new" "$passf" "$userpassf" "$log"; }
+notes="$ROOT/out/test/rebuild-notes.img"
+cleanup() { rm -f "$old" "$new" "$passf" "$userpassf" "$log" "$notes"; }
 cleanup
 trap cleanup EXIT INT TERM
 if guest_check; then echo "ok   - test/guest-check is built, and its unit tests pass"; else echo "FAIL - test/guest-check is built, and its unit tests pass"; exit 1; fi
@@ -32,6 +37,8 @@ truncate -s 1536M "$old" "$new"
 for f in "$passf" "$userpassf"; do
 	(umask 077 && head -c 32 /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c 24 > "$f")
 done
+# What goes from one machine to the next: /etc with its hashes of passwords is in it.
+[ "$*" != repeat ] || (umask 077 && truncate -s 256M "$notes")
 
 # In a subshell: qemu_py sets an EXIT trap of its own.
 (
@@ -43,7 +50,9 @@ rc=$?
 cat "$log"
 if [ "$rc" -eq 0 ] && grep -qx 'rebuild.py: the end' "$log"; then
 	echo "ok   - test/rebuild.py ran to its end with every check passing"
-	exit 0
+	[ "$*" = repeat ] || exit 0
+	"$ROOT/out/test/guest-check" repeat-report - 1 "$ROOT/out/ci/showcase" "$log" "$PRODUCT_NAME"
+	exit
 fi
 echo "FAIL - test/rebuild.py ran to its end with every check passing (exit status $rc)"
 exit 1

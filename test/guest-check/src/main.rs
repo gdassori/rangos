@@ -11,7 +11,9 @@
 //! - `desktop` (F161, test/desktop-installed.sh): the same, with a window of sway in front;
 //! - `rebuild-...` (T11.19, test/rebuild.sh): a machine installed from the `/etc` repository of another
 //!   one; see `rebuild`.
-//! - `loader-...` (F147, test/loader-upgrade.sh): the boot loader on the ESP and its package; see `loader`.
+//! - `loader-...` (F147, test/loader-upgrade.sh): the boot loader on the ESP and its package; see `loader`;
+//! - `repeat-...` (T10.15, test/rebuild.sh repeat): a machine made again from its repository, compared
+//!   file by file; see `repeat`;
 //! - `views-...` (F65, F162; test/vw-gui.sh, test/view-root.sh): the views of the product; see `views`.
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
@@ -20,6 +22,7 @@ mod loader;
 mod machine;
 mod question;
 mod rebuild;
+mod repeat;
 mod terminal;
 mod views;
 
@@ -82,6 +85,12 @@ fn main() -> ExitCode {
         "loader-goes-on" => loader::goes_on(&m, &mut report),
         "loader-ends" => loader::ends_it(&mut report),
         "loader-follows" => loader::follows(&mut report),
+        "repeat-first" => repeat::first(account, &mut report),
+        "repeat-change" => repeat::change(&mut report),
+        "repeat-back" => repeat::back(&mut report),
+        "repeat-again" => repeat::again(&mut report),
+        "repeat-compare" => repeat::compare(&mut report, more),
+        "repeat-report" => repeat::report(&mut report, more),
         "views-image" => views::image(&m, &mut report),
         "views-session" => views::session(&m, &mut report),
         "views-disk" => views::disk(&mut m, &mut report),
