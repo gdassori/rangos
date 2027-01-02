@@ -98,6 +98,9 @@ def check_sources(directory: Path) -> list[str]:
         return [f"cannot read SUMMARY.md: {exc}"]
     errors = []
     chapters = set()
+    # Commented-out links do not participate in mdBook navigation. Keep a
+    # separator so text on either side cannot form a new chapter link.
+    summary = re.sub(r"<!--.*?(?:-->|$)", "\n", summary, flags=re.DOTALL)
     # SUMMARY uses mdBook's Markdown list/link syntax. Ignore external links.
     for reference in re.findall(r"\]\(([^)]+)\)", summary):
         try:

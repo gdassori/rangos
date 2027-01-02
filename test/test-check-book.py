@@ -85,5 +85,27 @@ class CheckBookTests(unittest.TestCase):
         self.assertIn("folder/chapter.md: Markdown chapter missing from SUMMARY.md", errors)
 
 
+    def test_commented_chapter_does_not_count_as_navigation(self) -> None:
+        self.write("index.md", "# Intro")
+        self.write("hidden.md", "# Hidden chapter")
+        for comment in (
+            "<!-- - [Hidden](hidden.md) -->",
+            "<!--\n- [Hidden](hidden.md)\n-->",
+        ):
+            with self.subTest(comment=comment):
+                self.write("SUMMARY.md", "# Summary\n- [Intro](index.md)\n" + comment)
+                self.assertEqual(MODULE.check_sources(self.root),
+                                 ["hidden.md: Markdown chapter missing from SUMMARY.md"])
+
+    def test_comments_do_not_interrupt_real_navigation(self) -> None:
+        self.write("index.md", "# Intro")
+        self.write("chapter.md", "# Chapter")
+        self.write("SUMMARY.md", "# Summary\n- [Intro](index.md)\n"
+                   "<!-- [Future](not-yet-written.md)\n"
+                   "- [Another future chapter](later.md) -->\n"
+                   "- [Chapter](chapter.md)\n")
+        self.assertEqual(MODULE.check_sources(self.root), [])
+
+
 if __name__ == "__main__":
     unittest.main()
