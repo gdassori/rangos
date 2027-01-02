@@ -1,0 +1,2 @@
+# T07.8: `vw install` stores `#! from`, `vw trust` removes it, and `vw lint --policy` fails on a sample with `sh -c` (D07.11, D07.10).
+test/vw-install.sh
