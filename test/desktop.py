@@ -206,6 +206,12 @@ def main(q, image):
         at = foot["rect"] if foot else {"x": 0, "y": 0}
         out = d.in_session(f"grim -s 1 -t ppm -g '{at['x'] + 5},{at['y'] + 5} 1x1' - | tail -c 3 | od -An -tx1")
         check("foot has the colours from there: the light ground", foot and out.split("\n")[-1].split() == ["f6", "f7", "f9"], f"{foot}\n{out}\n{d.why()}")
+        # The scale is the output's alone (F133): a column of the terminal stays 9.6 wide in the measure of
+        # the windows, 12 points of this font. With a font that grows with the scale as well it is more than 11.
+        size = d.root(f"stty size < /proc/$(pgrep -P {foot['pid']} | head -n 1)/fd/0") if foot else ""
+        columns = int(size.split()[1]) if re.fullmatch(r"\d+ \d+", size) else 0
+        wide = (foot["rect"]["width"] - 20) / columns if columns else 0
+        check("its text grows with the scale once, and not twice", 9 < wide < 10.5, f"a column is {wide:.2f} wide, of {size}, in {foot}")
         d.key("meta_l", "shift", "e")
         d.until("pgrep -x swaynag >/dev/null")
         out = d.root("tr '\\0' '\\n' < /proc/$(pgrep -x swaynag)/cmdline")

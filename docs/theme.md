@@ -9,7 +9,8 @@ it is absent (for example, in a development checkout). The theme names are
 - `rang theme --json` inspects the current theme without writing anything.
 - `rang theme os-dark` or `rang theme os-light` selects a normal theme.
 - `rang theme contrast` selects high contrast.
-- `rang ui scale 1.5` sets the scale between 1.0 and 2.5.
+- `rang ui scale 1.5` sets the scale between 1.0 and 2.5. It is the scale of sway's outputs: windows and
+  their text grow together, and the font size in the generated files stays the same.
 - `rang ui motion off` disables animations; `rang ui motion on` restores them.
 
 Every command accepts `--json`. The object has `theme`, numeric `scale`, boolean
