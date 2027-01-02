@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vw-gui: live views that re-tile (motion prototype)</title>
+<style>
+:root{--sans:"DejaVu Sans",Verdana,sans-serif;--mono:"DejaVu Sans Mono",Menlo,Consolas,monospace}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--background);color:var(--foreground);font:14px/1.3 var(--sans)}
+#fit{width:1280px;transform-origin:0 0}
+#stage{position:relative;width:1280px;height:800px;overflow:hidden;background:var(--background)}
+#ground{position:absolute;left:0;top:0;width:1280px;height:800px}
+.ground{display:none}.t-dark .g-dark,.t-light .g-light,.t-hc .g-hc{display:block}
+#term{position:absolute;left:468px;top:14px;width:798px;height:772px;background:var(--background);border:2px solid var(--hairline);padding:10px;font:13px/19px var(--mono);color:var(--foreground);display:none;white-space:pre}
+#term .p{color:var(--muted)}
+.tile{position:absolute;overflow:hidden;background:var(--card);border-radius:20px;box-shadow:inset 0 0 0 1.5px var(--box_line)}
+.tile.focus{box-shadow:inset 0 0 0 3px var(--accent)}
+.inner{position:absolute;left:0;top:0;padding:10px 14px 0}
+.head{height:30px;display:flex;align-items:center;gap:8px;white-space:nowrap}
+.head .dot{width:10px;height:10px;border-radius:5px;box-shadow:inset 0 0 0 2px var(--box_line);flex:none}
+.focus .head .dot{background:var(--accent);box-shadow:none}
+.head b{font-size:15px;font-weight:400}.focus .head b{font-weight:700}
+.head .note{color:var(--foreground);font-size:12px;font-weight:700}
+.head .age{margin-left:auto;color:var(--muted);font-size:12px}
+.body{overflow:hidden;position:relative;margin:0 -8px;padding:0 8px}
+.th{height:22px;color:var(--muted);font-size:12px;position:relative}
+.rows{position:relative}
+.row{position:absolute;left:-6px;right:-6px;height:26px;overflow:hidden;border-radius:13px;background:var(--card)}
+.row.sel{background:var(--selected)}.row.sel .c{font-weight:700;color:var(--foreground)}
+.row.lift{z-index:2}
+.c{position:absolute;top:0;height:26px;line-height:26px;white-space:nowrap;overflow:hidden}
+.th .c{height:22px;line-height:22px}
+.num{text-align:right}.mono{font-family:var(--mono);font-size:13px}
+.mark{position:absolute;left:0;top:0;width:18px;height:26px;line-height:26px;text-align:center;font-size:11px;font-weight:700;color:var(--foreground)}
+.state{left:150px;width:120px}
+.badge{display:inline-block;width:16px;height:16px;line-height:16px;border-radius:8px;text-align:center;font-size:12px;font-weight:700;margin-right:6px;vertical-align:1px}
+.ok .badge{box-shadow:inset 0 0 0 1.5px var(--box_line);color:var(--muted)}
+.bad{color:var(--error);font-weight:700}.bad .badge{background:var(--error);color:var(--background)}
+.row.crashed{box-shadow:inset 0 0 0 2px var(--error)}
+.bar{position:absolute;left:14px;right:14px;bottom:10px;height:30px;display:flex;align-items:center;gap:8px;white-space:nowrap;overflow:hidden}
+.btn{height:26px;padding:0 13px;border-radius:13px;border:0;background:none;box-shadow:inset 0 0 0 1.5px var(--box_line);color:var(--foreground);font:13px var(--sans);cursor:pointer}
+.btn[disabled]{color:var(--muted);cursor:default}
+.keys{margin-left:auto;color:var(--muted);font-size:12px}
+.kv{height:24px;line-height:24px;white-space:nowrap;position:relative}.kv .k{color:var(--muted);display:inline-block;width:86px}
+.chart{position:relative;height:84px;margin-top:6px;overflow:hidden;border-radius:10px;background:var(--background);box-shadow:inset 0 0 0 1.5px var(--box_line)}
+.cb{position:absolute;bottom:0;width:14px;background:var(--accent);border-radius:3px 3px 0 0}
+.cb.last{background:var(--foreground)}
+.tog{display:inline-block;width:38px;height:20px;border-radius:10px;background:var(--accent);position:relative;vertical-align:-5px;margin-right:8px}
+.tog i{position:absolute;right:3px;top:3px;width:14px;height:14px;border-radius:7px;background:var(--card)}
+.sl{display:inline-block;width:150px;height:6px;border-radius:3px;background:var(--hairline);position:relative;vertical-align:2px;margin-right:8px}
+.sl i{position:absolute;left:0;top:0;height:6px;width:60px;border-radius:3px;background:var(--accent)}
+.sl u{position:absolute;left:52px;top:-5px;width:16px;height:16px;border-radius:8px;background:var(--foreground)}
+.log{position:relative;font:12px/20px var(--mono);overflow:hidden}
+.ll{position:absolute;left:0;height:20px;white-space:nowrap}
+.ll .t{color:var(--muted)}
+#scrim{position:absolute;inset:0;z-index:10;background:var(--background);opacity:.72;display:none}
+#ask{z-index:11;position:absolute;left:380px;top:290px;width:520px;padding:22px;border-radius:26px;background:var(--card);box-shadow:inset 0 0 0 3px var(--accent);display:none}
+#ask h3{margin:0 0 6px;font-size:17px}#ask .cmd{margin:12px 0 16px;height:38px;line-height:38px;padding:0 16px;border-radius:19px;background:var(--background);box-shadow:inset 0 0 0 1.5px var(--box_line);font:14px/38px var(--mono)}
+#ask .bs{display:flex;gap:10px;align-items:center}#ask .bs span{color:var(--muted);font-size:12px;margin-right:auto}
+#ask button{height:38px;min-width:100px;border-radius:19px;border:0;font:15px var(--sans);cursor:pointer;background:none;color:var(--foreground);box-shadow:inset 0 0 0 1.5px var(--box_line)}
+#ask button.no{background:var(--foreground);color:var(--background);font-weight:700;box-shadow:none;outline:2px solid var(--accent);outline-offset:3px}
+#ctl{width:1280px;padding:10px 14px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px}
+#ctl button,#ctl select{font:13px var(--sans);height:30px;padding:0 12px;border-radius:15px;border:1.5px solid var(--box_line);background:var(--card);color:var(--foreground);cursor:pointer}
+#ctl button.on{background:var(--foreground);color:var(--background);font-weight:700}
+#ctl .sep{width:1px;height:22px;background:var(--hairline)}
+#say{flex-basis:100%;color:var(--muted);min-height:18px}
+</style></head>
+<body class="t-dark">
+<div id="fit">
+<div id="stage">
+ <svg id="ground" viewBox="0 0 2560 1600" aria-hidden="true"><g class="ground g-dark"><circle cx="160" cy="140" r="200" fill="#2c3e56"/><path d="M16.6 103.2A148 148 0 0 1 114.3 -0.8" fill="none" stroke="#6d7b8e" stroke-width="5" stroke-linecap="round"/><circle cx="463.7" cy="-21.5" r="136" fill="#49557b"/><path d="M366.3 -46.5A100.6 100.6 0 0 1 432.6 -117.2" fill="none" stroke="#7f89a5" stroke-width="5" stroke-linecap="round"/><circle cx="9.2" cy="449.2" r="136" fill="#3a577b"/><path d="M-88.3 424.2A100.6 100.6 0 0 1 -21.9 353.5" fill="none" stroke="#768aa5" stroke-width="5" stroke-linecap="round"/><circle cx="240.6" cy="433" r="88" fill="#2c3e56"/><circle cx="419.5" cy="176.5" r="54" fill="#49557b"/><circle cx="743.7" cy="-21.5" r="136" fill="#4a4669"/><path d="M646.3 -46.5A100.6 100.6 0 0 1 712.6 -117.2" fill="none" stroke="#80809a" stroke-width="5" stroke-linecap="round"/><circle cx="393.4" cy="324.2" r="88" fill="#3f4969"/><circle cx="408.7" cy="507.8" r="88" fill="#49557b"/><circle cx="176.1" cy="610.3" r="88" fill="#353d56"/><circle cx="596.2" cy="125.6" r="54" fill="#3f4969"/><circle cx="8" cy="685.2" r="88" fill="#334b69"/><circle cx="363.8" cy="746.7" r="136" fill="#353d56"/><path d="M266.3 721.7A100.6 100.6 0 0 1 332.7 651" fill="none" stroke="#737a8e" stroke-width="5" stroke-linecap="round"/><circle cx="940.5" cy="101.4" r="88" fill="#57527b"/><circle cx="166.3" cy="760.5" r="54" fill="#334b69"/><circle cx="281.1" cy="922.5" r="9" fill="#6fb1ff"/><circle cx="299.3" cy="913.7" r="9" fill="#6fb1ff"/><circle cx="317.5" cy="904.9" r="9" fill="#6fb1ff"/><circle cx="297.8" cy="933.9" r="9" fill="#6fb1ff"/><circle cx="316" cy="925.1" r="9" fill="#6fb1ff"/><circle cx="334.3" cy="916.3" r="9" fill="#6fb1ff"/><circle cx="210" cy="1290" r="30" fill="none" stroke="#5f6fa4" stroke-width="3"/><circle cx="262" cy="1190" r="20" fill="none" stroke="#5f6fa4" stroke-width="3"/></g><g class="ground g-light"><circle cx="160" cy="140" r="200" fill="#c7d4e5"/><path d="M16.6 103.2A148 148 0 0 1 114.3 -0.8" fill="none" stroke="#f1f4f9" stroke-width="5" stroke-linecap="round"/><circle cx="463.7" cy="-21.5" r="136" fill="#b1b9dc"/><path d="M366.3 -46.5A100.6 100.6 0 0 1 432.6 -117.2" fill="none" stroke="#eceef6" stroke-width="5" stroke-linecap="round"/><circle cx="9.2" cy="449.2" r="136" fill="#a6bcd7"/><path d="M-88.3 424.2A100.6 100.6 0 0 1 -21.9 353.5" fill="none" stroke="#e9eef5" stroke-width="5" stroke-linecap="round"/><circle cx="240.6" cy="433" r="88" fill="#c7d4e5"/><circle cx="419.5" cy="176.5" r="54" fill="#b1b9dc"/><circle cx="743.7" cy="-21.5" r="136" fill="#c8c3e7"/><path d="M646.3 -46.5A100.6 100.6 0 0 1 712.6 -117.2" fill="none" stroke="#f1f0f9" stroke-width="5" stroke-linecap="round"/><circle cx="393.4" cy="324.2" r="88" fill="#bfc6e2"/><circle cx="408.7" cy="507.8" r="88" fill="#b1b9dc"/><circle cx="176.1" cy="610.3" r="88" fill="#cdd2e8"/><circle cx="596.2" cy="125.6" r="54" fill="#bfc6e2"/><circle cx="8" cy="685.2" r="88" fill="#b7c8de"/><circle cx="363.8" cy="746.7" r="136" fill="#cdd2e8"/><path d="M266.3 721.7A100.6 100.6 0 0 1 332.7 651" fill="none" stroke="#f3f4f9" stroke-width="5" stroke-linecap="round"/><circle cx="940.5" cy="101.4" r="88" fill="#bcb5e2"/><circle cx="166.3" cy="760.5" r="54" fill="#b7c8de"/><circle cx="281.1" cy="922.5" r="9" fill="#0b4a94"/><circle cx="299.3" cy="913.7" r="9" fill="#0b4a94"/><circle cx="317.5" cy="904.9" r="9" fill="#0b4a94"/><circle cx="297.8" cy="933.9" r="9" fill="#0b4a94"/><circle cx="316" cy="925.1" r="9" fill="#0b4a94"/><circle cx="334.3" cy="916.3" r="9" fill="#0b4a94"/><circle cx="210" cy="1290" r="30" fill="none" stroke="#919ccf" stroke-width="3"/><circle cx="262" cy="1190" r="20" fill="none" stroke="#919ccf" stroke-width="3"/></g><g class="ground g-hc"><circle cx="160" cy="140" r="200" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="463.7" cy="-21.5" r="136" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="9.2" cy="449.2" r="136" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="240.6" cy="433" r="88" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="419.5" cy="176.5" r="54" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="743.7" cy="-21.5" r="136" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="393.4" cy="324.2" r="88" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="408.7" cy="507.8" r="88" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="176.1" cy="610.3" r="88" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="596.2" cy="125.6" r="54" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="8" cy="685.2" r="88" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="363.8" cy="746.7" r="136" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="940.5" cy="101.4" r="88" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="166.3" cy="760.5" r="54" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="281.1" cy="922.5" r="9" fill="#99ccff"/><circle cx="299.3" cy="913.7" r="9" fill="#99ccff"/><circle cx="317.5" cy="904.9" r="9" fill="#99ccff"/><circle cx="297.8" cy="933.9" r="9" fill="#99ccff"/><circle cx="316" cy="925.1" r="9" fill="#99ccff"/><circle cx="334.3" cy="916.3" r="9" fill="#99ccff"/><circle cx="210" cy="1290" r="30" fill="none" stroke="#ffffff" stroke-width="4"/><circle cx="262" cy="1190" r="20" fill="none" stroke="#ffffff" stroke-width="4"/></g></svg>
+ <div id="term"><span class="p">~ $ </span>uname -r
+7.3.11-0-lts
+<span class="p">~ $ </span>vw live &amp;
+<span class="p">~ $ </span>█</div>
+ <div id="tiles"></div>
+ <div id="scrim"></div>
+ <div id="ask" role="dialog" aria-label="Confirm"><h3>Confirm: Stop</h3><div>Run this command?</div><div class="cmd">rc-service chronyd stop</div><div class="bs"><span>y run · n/Esc cancel</span><button class="no" id="askNo">No</button><button id="askYes">Yes</button></div></div>
+</div>
+<div id="ctl">
+ <button id="play" class="on">Plays by itself</button><span class="sep"></span>
+ <button data-e="resize">Resize: narrow / wide</button><button data-e="add">Tile added / removed</button><button data-e="zoom">Enlarge (z) / back</button><span class="sep"></span>
+ <button data-e="row">Row comes / goes</button><button data-e="place">Row changes place</button><button data-e="crash">State: crashed / started</button><button data-e="chart">Chart value</button><button data-e="ask">Question</button><span class="sep"></span>
+ <select id="theme" aria-label="Theme"><option value="dark">dark</option><option value="light">light</option><option value="hc">high contrast</option></select>
+ <button id="motion" class="on">Motion on</button>
+ <div id="say"></div>
+</div>
+</div>
+<script>
+"use strict";
+const PAL={
+ dark:{background:'#14161b',foreground:'#d8dee9',accent:'#6fb1ff',error:'#ff8585',card:'#1b1e25',selected:'#252a35',hairline:'#39404e',box_line:'#677286',muted:'#a9b4c6'},
+ light:{background:'#f6f7f9',foreground:'#14161b',accent:'#0b4a94',error:'#981b32',card:'#ffffff',selected:'#e6ecf7',hairline:'#8a94a6',box_line:'#6b7586',muted:'#3d4656'},
+ hc:{background:'#000000',foreground:'#ffffff',accent:'#99ccff',error:'#ffaaaa',card:'#000000',selected:'#242424',hairline:'#ffffff',box_line:'#ffffff',muted:'#ffffff'}};
+const $=s=>document.querySelector(s);
+// ---- time: everything (tweens and waits) runs on one clock, which a test can drive by hand
+let manual=false,manualT=0;const now=()=>manual?manualT:performance.now();
+let M=120;                      // motion_ms of `rang theme --json`: 120, or 0 with motion off
+const ease=t=>1-Math.pow(1-t,3); // ease-out cubic, about cubic-bezier(0.22, 1, 0.36, 1)
+const waits=[];const after=(ms,fn)=>waits.push({at:now()+ms,fn});
+class Anim{ // one or more numbers that go to a target; a new target starts from where they are
+ constructor(v){this.cur={...v};this.from={...v};this.to={...v};this.t0=0;this.dur=0;this.done=true}
+ go(to,dur,delay=0){this.from={...this.cur};this.to={...this.to,...to};this.t0=now()+delay;this.dur=dur;this.done=false;if(dur===0&&delay===0)this.step()}
+ set(v){Object.assign(this.cur,v);Object.assign(this.to,v);this.from={...this.cur};this.done=true}
+ step(){if(this.done)return false;const t=now();let k=this.dur<=0?(t>=this.t0?1:0):Math.max(0,Math.min(1,(t-this.t0)/this.dur));const e=ease(k);
+  for(const p in this.to)this.cur[p]=this.from[p]+(this.to[p]-this.from[p])*e;if(k>=1){this.done=true}return true}
+ get end(){return this.t0+this.dur}}
+// ---- the view: its tiles, in the order of the view's file
+const WIDE={x:14,y:14,w:1252,h:772},NARROW={x:14,y:14,w:440,h:772},GAP=8;
+let win={...WIDE},enlarged=null,question=false,held=[];
+const T={}; // tiles by id
+const ORDER=['processes','services','memory','wifi','syslog'];
+const DEF={processes:{title:'Processes',weight:3,age:'ps: 2s'},services:{title:'Services',weight:3,age:'rc-status: 2s'},disk:{title:'Disk',weight:2,age:'df: 2s'},
+ memory:{title:'Memory',weight:2,age:'free: 2s'},wifi:{title:'Wi-Fi',weight:2,age:'iwctl: 5s'},syslog:{title:'Syslog',weight:3,age:'logread: live'}};
+function layout(order){const c=win.w>=1000?3:win.w>=640?2:1;const cw=Math.round((win.w-GAP*(c-1))/c);// the tiles keep their reading order: the list is cut into c runs, as even in weight as can be
+ const wt=order.map(id=>DEF[id].weight);let best=null;const cut=(from,left,acc)=>{if(left===1){const runs=acc.concat([[from,order.length]]);const m=Math.max(...runs.map(([a,b])=>wt.slice(a,b).reduce((p,q)=>p+q,0)));if(!best||m<best.m)best={m,runs};return}
+  for(let to=from+1;to<=order.length-(left-1);to++)cut(to,left-1,acc.concat([[from,to]]))};cut(0,Math.min(c,order.length),[]);
+ const cols=Array.from({length:c},(_,k)=>best.runs[k]?order.slice(best.runs[k][0],best.runs[k][1]):[]);const sum=cols.map(ids=>ids.reduce((p,id)=>p+DEF[id].weight,0));
+ const out={};cols.forEach((ids,k)=>{let y=win.y;const free=win.h-GAP*(ids.length-1);ids.forEach((id,i)=>{const h=i===ids.length-1?win.y+win.h-y:Math.round(free*DEF[id].weight/sum[k]);
+  out[id]={x:win.x+k*(cw+GAP),y,w:k===c-1?win.x+win.w-(win.x+k*(cw+GAP)):cw,h};y+=h+GAP})});
+ if(enlarged&&out[enlarged])out[enlarged]={x:win.x,y:win.y,w:win.w,h:win.h};return out}
+function size(t,r){t.inner.style.width=r.w+'px';t.inner.style.height=r.h+'px';let room=Math.max(0,r.h-40-(t.inner.querySelector('.bar')?46:8));if(t.R)room=room<22?0:22+Math.floor((room-22)/26)*26; // whole rows only: no line of text is cut through
+ if(t.id==='wifi')room=Math.floor(room/24)*24;t.body.style.height=room+'px';t.room=room;FIT[t.id]&&FIT[t.id](t,r)}
+function makeTile(id){const el=document.createElement('div');el.className='tile'+(id==='processes'?' focus':'');el.dataset.id=id;
+ el.innerHTML=`<div class="inner"><div class="head"><span class="dot"></span><b>${DEF[id].title}</b><span class="note"></span><span class="age">${DEF[id].age}</span></div><div class="body"></div></div>`;
+ $('#tiles').appendChild(el);const t={id,el,inner:el.firstChild,body:el.querySelector('.body'),note:el.querySelector('.note'),rect:new Anim({x:0,y:0,w:0,h:0}),alpha:new Anim({a:1}),hover:false,queue:[],z:1,gone:false};
+ el.addEventListener('mouseenter',()=>{t.hover=true});el.addEventListener('mouseleave',()=>{t.hover=false;const q=t.queue;t.queue=[];t.note.textContent='';q.forEach(f=>f())});
+ T[id]=t;BUILD[id](t);return t}
+// Re-tile: every tile that has another place goes there. The content is laid out once, for
+// the place it goes to, and the moving rectangle only clips it: no text is scaled or reflowed.
+function retile(why){const lay=layout(ORDER);const ids=ORDER.filter(id=>T[id]&&!T[id].gone);
+ const movers=ids.filter(id=>{const a=T[id].rect.to,b=lay[id];return a.x!==b.x||a.y!==b.y||a.w!==b.w||a.h!==b.h}).sort((p,q)=>lay[p].y-lay[q].y||lay[p].x-lay[q].x);
+ let endMoves=0;movers.forEach((id,i)=>{const t=T[id],d=Math.min(i*M/4,M);size(t,lay[id]);t.rect.go(lay[id],2*M,d+(why&&why.wait||0));endMoves=Math.max(endMoves,d+2*M+(why&&why.wait||0));
+  t.z=id===enlarged?3:(t.z===3?2:1)});
+ return endMoves}
+function addTile(id,at){ORDER.splice(at,0,id);const end=retile();const t=makeTile(id);const r=layout(ORDER)[id];t.rect.set(r);size(t,r);
+ t.alpha.set({a:0});t.alpha.go({a:1},M,end);say(`The view's file changed: the tile “${DEF[id].title}” is new. The others make room (${end} ms), then it appears (${M} ms).`)}
+function removeTile(id){const t=T[id];t.gone=true;t.alpha.go({a:0},M);ORDER.splice(ORDER.indexOf(id),1);const end=retile({wait:M});after(Math.max(M,1),()=>{if(T[id]===t&&t.gone){t.el.remove();delete T[id]}});
+ say(`The view's file changed: the tile “${DEF[id].title}” is gone (${M} ms), then the others close the gap (${end-M} ms).`)}
+function resize(to){const old=win;win={...to};for(const id in T){const c=T[id].rect.cur,k=win.w/old.w;T[id].rect.set({x:Math.round(win.x+(c.x-old.x)*k),w:Math.round(c.w*k),y:c.y,h:c.h});T[id].rect.to={x:-1,y:-1,w:-1,h:-1}}
+ $('#term').style.display=win.w<1000?'block':'none';const end=retile();say(`sway gave the window ${win.w} px: the tiles are squeezed into it at once, then go to their ${win.w>=1000?'three columns':'one column'} (${end} ms).`)}
+// ---- what is in the tiles
+const BUILD={},FIT={};
+function table(t,cols,head){t.body.innerHTML=`<div class="th">${cols.map((c,i)=>`<span class="c ${c.cls||''}" style="left:${c.x}px;width:${c.w}px">${head[i]}</span>`).join('')}</div><div class="rows"></div>`;t.rows=t.body.querySelector('.rows');t.cols=cols;t.R=[]}
+function rowEl(t,cells,key){const el=document.createElement('div');el.className='row';el.innerHTML=`<span class="mark"></span>`+t.cols.map((c,i)=>`<span class="c ${c.cls||''}" style="left:${c.x+6}px;width:${c.w}px">${cells[i]}</span>`).join('');t.rows.appendChild(el);
+ return {key,el,mark:el.firstChild,y:new Anim({y:0}),h:new Anim({h:26}),ma:new Anim({a:0}),markAt:-1e9}}
+function place(t,dur){t.R.forEach((r,i)=>{if(r.y.to.y!==i*26)r.y.go({y:i*26},dur)})}
+function mark(r,sign){const n=now();r.mark.textContent=sign;r.ma.set({a:1});r.markAt=n;after(2000,()=>{if(r.markAt===n)r.ma.go({a:0},2*M)})} // one sign, held 2 s, then gone: never a flash
+const data=(t,f)=>{ // nothing moves under the pointer because data came, and nothing behind a question
+ if(question){held.push(()=>data(t,f));return}
+ if(t.hover){t.queue.push(f);t.note.textContent=`· ${t.queue.length} change${t.queue.length>1?'s':''} waiting`;return}f()};
+const PCOLS=[{x:18,w:44,cls:'num mono'},{x:74,w:50},{x:128,w:62,cls:'num mono'},{x:204,w:400,cls:'mono'}];
+let procs=[[1467,'you','42.0M','claude'],[1406,'you','18.2M','sway'],[1431,'you','9.6M','foot'],[812,'root','3.1M','greetd'],[1502,'you','2.2M','vw live'],[1,'root','1644K','init']];
+BUILD.processes=t=>{table(t,PCOLS,['pid','user','vsz','command']);procs.forEach(p=>t.R.push(rowEl(t,p,p[0])));t.R[1].el.classList.add('sel');t.R.forEach((r,i)=>r.y.set({y:i*26}));
+ const b=document.createElement('div');b.className='bar';b.innerHTML='<button class="btn">Terminate</button><button class="btn">Kill</button><span class="keys">j/k move · z enlarge · q quit</span>';t.inner.appendChild(b)};
+const SCOLS=[{x:18,w:120,cls:'mono'},{x:150,w:130},{x:290,w:200}];
+const svc=[['sshd',1,'pid 790'],['chronyd',1,'pid 1290'],['iwd',1,'pid 801'],['greetd',1,'pid 812'],['syslogd',1,'pid 744']];
+const stateHtml=ok=>ok?'<span class="ok"><span class="badge">✓</span>started</span>':'<span class="bad"><span class="badge">!</span>crashed</span>';
+BUILD.services=t=>{table(t,SCOLS,['service','state','']);svc.forEach(s=>t.R.push(rowEl(t,[s[0],stateHtml(s[1]),s[2]],s[0])));t.R.forEach((r,i)=>r.y.set({y:i*26}));
+ const b=document.createElement('div');b.className='bar';b.innerHTML='<button class="btn" data-ask>Stop</button><button class="btn">Restart</button><span class="keys">Tab next · ? help</span>';t.inner.appendChild(b);
+ b.querySelector('[data-ask]').onclick=()=>EV.ask()};
+BUILD.disk=t=>{table(t,[{x:18,w:150,cls:'mono'},{x:170,w:56,cls:'num mono'},{x:232,w:56,cls:'num mono'},{x:294,w:46,cls:'num mono'}],['dev','size','used','pct']);
+ [['/dev/mapper/home','58G','42G','72%'],['tmpfs','1.4G','392K','0%'],['efivarfs','256K','6.7K','3%']].forEach((d,i)=>{const r=rowEl(t,d,d[0]);r.y.set({y:i*26});t.R.push(r)})};
+let mem=[22,23,23,24,22,25,27,26,24,25,25,26,28,27,25,24,25,26,25,25];
+BUILD.memory=t=>{t.body.innerHTML=`<div class="kv"><span class="k">Used</span><span class="v mono"></span></div><div class="chart"></div>`;t.chart=t.body.querySelector('.chart');t.val=t.body.querySelector('.v');t.B=[];mem.forEach(v=>bar(t,v));t.val.textContent=memText();t.fit=()=>{}};
+const memText=()=>`${(7.6*mem[mem.length-1]/100).toFixed(1)}G of 7.6G · ${mem[mem.length-1]}%`;
+function bar(t,v){const el=document.createElement('div');el.className='cb';t.chart.appendChild(el);const b={el,v,x:new Anim({x:0}),h:new Anim({h:Math.round(v*2.4)})};t.B.push(b);return b}
+FIT.memory=(t,r)=>{t.cw=r.w-28;const ch=Math.min(84,t.room-32);t.chart.style.display=ch<40?'none':'block';t.chart.style.height=ch+'px';if(t.room<24)t.body.style.height='0px';t.B.forEach((b,i)=>b.x.set({x:t.cw-6-(t.B.length-i)*18}));t.B.forEach((b,i)=>b.el.classList.toggle('last',i===t.B.length-1))};
+BUILD.wifi=t=>{t.body.innerHTML=`<div class="kv"><span class="k">Network</span>home</div><div class="kv"><span class="k">Signal</span><span class="mono">72%</span></div><div class="kv"><span class="k">Security</span>WPA3</div>
+ <div class="kv" style="margin-top:6px"><span class="tog"><i></i></span>Wi-Fi is on</div><div class="kv"><span class="k">Scan every</span><span class="sl"><i></i><u></u></span><span class="mono">30 s</span></div>`};
+let logs=[['10:41:12','daemon.info iwd: connected to home'],['10:41:13','daemon.info dhcpcd: wlan0: leased an address'],['10:41:40','auth.info greetd: session opened for you'],['10:41:58','user.notice rang: theme os-dark, motion 120 ms'],['10:42:01','daemon.info chronyd: selected source']];
+BUILD.syslog=t=>{t.body.innerHTML='<div class="log"></div>';t.log=t.body.firstChild;t.L=[];logs.forEach(l=>line(t,l))};
+function line(t,l){const el=document.createElement('div');el.className='ll';el.innerHTML=`<span class="t">${l[0]}</span> ${l[1]}`;t.log.appendChild(el);const o={el,y:new Anim({y:0})};t.L.push(o);return o}
+FIT.syslog=(t,r)=>{t.lh=Math.max(0,r.h-48);t.log.style.height=t.lh+'px';t.L.forEach((o,i)=>o.y.go({y:t.lh-(t.L.length-i)*20},0))};
+// ---- the events
+const say=s=>{$('#say').textContent=s};
+const EV={
+ resize(){resize(win.w>=1000?NARROW:WIDE)},
+ add(){T.disk&&!T.disk.gone?removeTile('disk'):(T.disk?0:addTile('disk',2))},
+ zoom(){if(enlarged){enlarged=null;const e=retile();say(`Back (z): the tile goes to its place (${e} ms); nothing else moves.`)}else{enlarged=win.w>=1000?'services':'processes';const e=retile();say(`Enlarged (z): “${DEF[enlarged].title}” grows over the others to the whole window (${e} ms); its content is laid out for the large size at once and the edge uncovers it.`)}},
+ row(){const t=T.processes;data(t,()=>{const i=t.R.findIndex(r=>r.key===1533);if(i<0){const r=rowEl(t,[1533,'you','1.8M','diff a.txt b.txt'],1533);t.R.splice(t.R.length-1,0,r);r.y.set({y:(t.R.length-2)*26});r.h.set({h:0});r.h.go({h:26},M);place(t,M);mark(r,'+');say(`A row came: the rows under it make room and it is uncovered (${M} ms). The sign “+” stays for 2 s.`)}
+  else{const r=t.R[i];r.h.go({h:0},M);t.R.splice(i,1);place(t,M);after(Math.max(M,1),()=>r.el.remove());say(`A row went: it closes (${M} ms) and the rows under it move up.`)}})},
+ place(){const t=T.processes;data(t,()=>{const a=t.R.findIndex(r=>r.key===1431),up=a>1;const r=t.R[a];t.R.splice(a,1);t.R.splice(up?1:2,0,r);r.el.children[3].textContent=up?'24.8M':'9.6M';r.el.classList.add('lift');place(t,1.5*M);after(1.5*M+1,()=>r.el.classList.remove('lift'));mark(r,up?'▲':'▼');
+  say(`A value changed and its row changed place: the row goes over the others (${1.5*M} ms), the selection stays on its row. The sign ${up?'▲':'▼'} stays for 2 s.`)})},
+ crash(){const t=T.services;data(t,()=>{const r=t.R.find(r=>r.key==='chronyd');svc[1][1]=svc[1][1]?0:1;const ok=svc[1][1];r.el.children[2].innerHTML=stateHtml(ok);r.el.children[3].textContent=ok?'pid 1312':'exit 1';r.el.classList.toggle('crashed',!ok);mark(r,'●');
+  t.note.textContent='';t.el.querySelector('.age').textContent=ok?'rc-status: 2s':'1 crashed · rc-status: 2s';
+  const s=T.syslog;if(s)data(s,()=>{const o=line(s,['10:42:07',ok?'daemon.info chronyd: started':'daemon.err chronyd[1290]: exiting on signal 11']);o.y.set({y:s.lh});s.L.forEach((o,i)=>o.y.go({y:s.lh-(s.L.length-i)*20},M))});
+  say(ok?'The state is “started” again: word and sign change at once, nothing moves.':'The state turned to “crashed”: the word, the sign “!” and a ring round the row, at once and to stay. Nothing moves; the log gets its line.')})},
+ chart(){const t=T.memory;data(t,()=>{const v=Math.max(12,Math.min(34,mem[mem.length-1]+[3,-2,4,-5,2][mem.length%5]));mem.push(v);const b=bar(t,v);b.h.set({h:0});b.h.go({h:Math.round(v*2.4)},M);b.x.set({x:t.cw-6});t.B.forEach((b,i)=>{b.x.go({x:t.cw-6-(t.B.length-i)*18},M);b.el.classList.toggle('last',i===t.B.length-1)});
+  if(t.B.length>70){const o=t.B.shift();mem.shift();o.el.remove()}t.val.textContent=memText();say(`A new value: the bars move one place to the left and the new one grows (${M} ms). The number changes at once.`)})},
+ ask(){if(question)return;const open=()=>{question=true;$('#scrim').style.display=$('#ask').style.display='block';say('A question: it is shown when nothing moves, and while it is open nothing behind it moves. Events that come are held.')};
+  const busy=Object.values(T).some(t=>!t.rect.done||!t.alpha.done);busy?after(4*M,open):open()}};
+function answer(){question=false;$('#scrim').style.display=$('#ask').style.display='none';const h=held;held=[];h.forEach(f=>f());say(h.length?`Answered: ${h.length} held event${h.length>1?'s':''} applied now.`:'Answered.')}
+function fire(name){if(question&&name!=='ask'){if(['resize','add','zoom'].includes(name)){held.push(()=>EV[name]());say(`Held behind the question: ${held.length} event${held.length>1?'s':''}.`);return}}EV[name]()}
+// ---- drawing: whole pixels, rectangles, flat alpha
+function frame(){const n=now();for(let i=waits.length-1;i>=0;i--)if(waits[i].at<=n){const w=waits.splice(i,1)[0];w.fn()}
+ for(const id in T){const t=T[id];t.rect.step();t.alpha.step();const c=t.rect.cur,s=t.el.style;s.left=Math.round(c.x)+'px';s.top=Math.round(c.y)+'px';s.width=Math.round(c.w)+'px';s.height=Math.round(c.h)+'px';s.opacity=t.alpha.cur.a;s.zIndex=t.rect.done&&t.z===2?(t.z=1):t.z;
+  const moving=!t.rect.done||!t.alpha.done;if(moving!==t.moving){t.moving=moving;t.el.querySelectorAll('.btn').forEach(b=>b.disabled=moving)} // a button that moves cannot be pressed
+  if(t.R)for(const r of t.R.concat(t.leaving||[])){r.y.step();r.h.step();r.ma.step();r.el.style.top=Math.round(r.y.cur.y)+'px';r.el.style.height=Math.round(r.h.cur.h)+'px';r.mark.style.opacity=r.ma.cur.a}
+  if(t.R)t.rows.style.height=t.R.length*26+'px';
+  if(t.B)for(const b of t.B){b.x.step();b.h.step();b.el.style.left=Math.round(b.x.cur.x)+'px';b.el.style.height=Math.round(b.h.cur.h)+'px'}
+  if(t.L)for(const o of t.L){o.y.step();o.el.style.top=Math.round(o.y.cur.y)+'px'}}}
+function setTheme(k){document.body.className='t-'+k;for(const p in PAL[k])document.documentElement.style.setProperty('--'+p,PAL[k][p]);$('#theme').value=k}
+function setMotion(on){M=on?120:0;$('#motion').textContent=on?'Motion on':'Motion off';$('#motion').classList.toggle('on',on)}
+// ---- start
+setTheme('dark');ORDER.forEach(makeTile);{const lay=layout(ORDER);for(const id of ORDER){const t=T[id];t.rect.set(lay[id]);size(t,lay[id])}}
+say('A view with five tiles. It plays by itself; press a button for one event.');
+document.querySelectorAll('[data-e]').forEach(b=>b.onclick=()=>{stop();fire(b.dataset.e)});
+$('#askNo').onclick=$('#askYes').onclick=answer;$('#theme').onchange=e=>setTheme(e.target.value);$('#motion').onclick=()=>setMotion(M===0);
+const SHOW=['chart','row','place','chart','crash','add','zoom','zoom','resize','chart','resize','add','crash','row','place'];let si=0,playing=true,nextAt=1200;
+function stop(){playing=false;$('#play').classList.remove('on');$('#play').textContent='Play by itself'}
+$('#play').onclick=()=>{playing=!playing;$('#play').classList.toggle('on',playing);$('#play').textContent=playing?'Plays by itself':'Play by itself';nextAt=now()+300};
+function loop(){if(!manual){if(playing&&!question&&now()>=nextAt){fire(SHOW[si++%SHOW.length]);nextAt=now()+1900}frame();requestAnimationFrame(loop)}}
+function fit(){const k=Math.min(1,document.documentElement.clientWidth/1280);$('#fit').style.transform=k<1?`scale(${k})`:'';}addEventListener('resize',fit);fit();
+if(matchMedia('(prefers-reduced-motion: reduce)').matches)setMotion(false);
+// for tests and stills: drive the clock by hand
+window.demo={manual(){manual=true;manualT=performance.now();stop();frame()},advance(ms){manualT+=ms;frame();frame()},fire,setTheme,setMotion,answer,T,get M(){return M},get order(){return ORDER.slice()},get held(){return held.length}};
+frame();requestAnimationFrame(loop);
+</script></body></html>

@@ -17,6 +17,7 @@ use std::process::{Command, ExitCode, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use view_core::live::Live;
 use view_core::model::{Key, Modal, Model, Quit};
 use window::{In, Window};
 
@@ -90,7 +91,7 @@ fn app_id(target: &str) -> String {
 
 /// `Err`: there was no view to show or no window to show it in, and the reason has been printed.
 fn run(target: &str) -> Result<u8, u8> {
-    let mut model = view_core::open::open("vw-gui", target)?;
+    let (mut model, mut live) = view_core::open::open_live("vw-gui", target)?;
     let no = |why: String| {
         eprintln!("vw-gui: {why}");
         3
@@ -104,7 +105,7 @@ fn run(target: &str) -> Result<u8, u8> {
     let mut window = Window::open(&app_id(target), &title, SIZE).map_err(no)?;
     let mut ui = draw::Ui::new(fonts, colours());
     model.start(Instant::now());
-    let code = show(&mut model, &mut window, &mut ui, &got).map_err(no);
+    let code = show(&mut model, &mut live, &mut window, &mut ui, &got).map_err(no);
     // The commands still running get SIGTERM, then SIGKILL after 2 s.
     model.stop();
     code
@@ -121,7 +122,7 @@ fn repeats(model: &Model, key: Key, ctrl: bool) -> bool {
     }
 }
 
-fn show(model: &mut Model, window: &mut Window, ui: &mut draw::Ui, got: &AtomicUsize) -> Result<u8, String> {
+fn show(model: &mut Model, live: &mut Live, window: &mut Window, ui: &mut draw::Ui, got: &AtomicUsize) -> Result<u8, String> {
     let mut raster = raster::Raster::default();
     let mut last = vec![];
     // The compositor wants a picture whether it differs or not.
@@ -133,6 +134,7 @@ fn show(model: &mut Model, window: &mut Window, ui: &mut draw::Ui, got: &AtomicU
         if window.ready() {
             let now = Instant::now();
             model.tick(now);
+            live.look(model, now);
             let (size, scale) = (window.size(), window.scale());
             let out = ui.frame(model, size, scale, now);
             raster.update(out.textures_delta);

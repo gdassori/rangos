@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use view_core::live::Live;
 use view_core::model::{Model, Quit};
 
 pub const USAGE: &str = "usage: vw run [--once] [--until <path>] <file.view | name>";
@@ -52,8 +53,8 @@ fn init_terminal() -> io::Result<()> {
 }
 
 pub fn run(o: &Opts) -> u8 {
-    let mut model = match view_core::open::open("vw run", &o.target) {
-        Ok(model) => model,
+    let (mut model, mut live) = match view_core::open::open_live("vw run", &o.target) {
+        Ok(opened) => opened,
         Err(code) => return code,
     };
     if o.once {
@@ -70,10 +71,10 @@ pub fn run(o: &Opts) -> u8 {
         eprintln!("vw run: the terminal type is unknown (TERM is not set or is 'dumb')");
         return 3;
     }
-    tui_loop(&mut model, o.until.as_deref())
+    tui_loop(&mut model, &mut live, o.until.as_deref())
 }
 
-fn tui_loop(model: &mut Model, until: Option<&Path>) -> u8 {
+fn tui_loop(model: &mut Model, live: &mut Live, until: Option<&Path>) -> u8 {
     // A panic restores the terminal before its message is printed.
     tui_kit::leave_on_panic(true);
     // SIGTERM, SIGHUP and a SIGINT sent from outside end the view cleanly; SIGTSTP stops
@@ -105,6 +106,7 @@ fn tui_loop(model: &mut Model, until: Option<&Path>) -> u8 {
     let code = loop {
         let now = Instant::now();
         model.tick(now);
+        live.look(model, now);
         let drawn = match terminal.draw(|f| tui::draw(f, model, &mut ui, now)) {
             Ok(frame) => frame.area.as_size(),
             // The terminal is gone: its signal comes with it, if anything of it comes here at all.
