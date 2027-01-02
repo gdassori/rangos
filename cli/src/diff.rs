@@ -632,6 +632,52 @@ mod tests {
         assert_eq!(r.drift().unwrap(), "cannot tell whether the system is what its last commit says (files: no apk)");
     }
 
+    /// The entries of the `/etc/.gitignore` that the installer writes.
+    fn ignored_by(installer: &str) -> Vec<String> {
+        let (_, text) = installer.split_once("<<GITIGNORE\n").unwrap();
+        let (text, _) = text.split_once("\nGITIGNORE\n").unwrap();
+        text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(|l| l.replace("$PRODUCT_ID", "prod")).collect()
+    }
+
+    /// The forms in use there: a whole path from the top, a directory, and one `*` in the last part.
+    fn ignores(entry: &str, path: &str) -> bool {
+        let entry = entry.strip_prefix('/').unwrap();
+        match entry.split_once('*') {
+            _ if entry.ends_with('/') => path.starts_with(entry),
+            Some((before, after)) => path.strip_prefix(before).and_then(|rest| rest.strip_suffix(after)).is_some_and(|part| !part.contains('/')),
+            None => path == entry,
+        }
+    }
+
+    /// X22 is written twice, here and by the installer (F86): a secret in one list alone is in the
+    /// history of a new system, or is never reported.
+    #[test]
+    fn the_installer_ignores_what_is_a_secret_here_and_nothing_else_without_a_word() {
+        let entries = ignored_by(include_str!("../../overlay/usr/sbin/installer"));
+        // No secrets: what the machine writes by itself, and the public half beside a key.
+        let others = ["/resolv.conf", "/adjtime", "/ssh/ssh_host_*_key.pub"];
+        for o in others {
+            assert!(entries.iter().any(|e| e == o), "{o}");
+        }
+        for e in entries.iter().filter(|e| !others.contains(&e.as_str())) {
+            let path = e[1..].replace('*', "some") + if e.ends_with('/') { "some" } else { "" };
+            assert!(ignores(e, &path) && kind(path.as_bytes()).is_some(), "{e} is no secret here");
+        }
+        // One of each rule of `secret_kind`.
+        let secrets = [
+            "shadow", "shadow-", "shadow+", "gshadow", "gshadow-", "gshadow+", "machine-id", "ssh/ssh_host_rsa_key",
+            "dropbear/dropbear_rsa_host_key", "iwd/home.psk", "iwd/work.8021x", "NetworkManager/system-connections/home.nmconnection",
+            "cryptsetup-keys.d/home.key", "prod/secrets/db.key",
+        ];
+        for path in secrets {
+            assert!(kind(path.as_bytes()).is_some() && entries.iter().any(|e| ignores(e, path)), "{path} is not in the installer's list");
+        }
+        // And none is left out of them: every place has one.
+        for place in places("prod", &[]) {
+            assert!(secrets.iter().any(|s| *s == place || s.starts_with(&format!("{place}/"))), "{place}");
+        }
+    }
+
     #[test]
     fn what_is_a_secret() {
         let keys = crypttab_keys("# home /dev/x /etc/commented\nhome /dev/sda3 /etc/keys/home.bin luks\nswap /dev/sda4 /dev/urandom swap\nroot /dev/sda2 none\nshort\n");
