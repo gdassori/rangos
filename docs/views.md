@@ -54,17 +54,22 @@ theme. Enter on a view in the launcher opens it that way; so does
 vw-gui filesystems.view
 ```
 
-It has the keys and the questions of `vw run`, and takes the mouse as well:
-a click selects a row or presses a button, the wheel moves through a table or
-a log. A desktop that was installed from a medium without `vw-gui` shows
-views in a terminal window.
+It has the keys and the questions of `vw run`, and takes the mouse as
+well: a click selects a row or presses a button, the wheel moves through
+a table or a log. The parts of a view stand as tiles side by side if the
+window is wide enough, and find new places when it gets another size.
+`z` gives the tile with the keyboard the whole window, `z` or Esc puts
+it back. A desktop that was installed from a medium without `vw-gui`
+shows views in a terminal window.
 
-An open view follows its file. Save it with another order, another title or a
-widget less, and the window shows that about a second later, with the rows
-and the selection you had. A command that was not in the file when you opened
-it is listed first, and runs only after your yes. So is a known command
-behind a button with another name. If the file has an error, the view stays as it
-was and the line at the bottom says why.
+An open view follows its file. Save it with another order, another title
+or a widget less, and the window shows that about a second later, with
+the rows and the selection you had; the tiles glide to their new places.
+`rang ui motion off` turns the gliding off. A command that was not in
+the file when you opened it is listed first, and runs only after your
+yes. So is a known command behind a button with another name. If the
+file has an error, the view stays as it was and the line at the bottom
+says why.
 
 A view in `~/.local/share/<product id>/views` has a name, and so have the ones
 that come with the system: `vw run disk`, `vw-gui disk`. Yours is opened if

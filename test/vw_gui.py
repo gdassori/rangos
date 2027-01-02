@@ -21,9 +21,9 @@ check_png = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(check_png)
 
 VIEWS = ("disk", "processes", "services", "syslog", "wifi")
-TEXTS_FIRST = ("processes", "wifi")  # their table is not the first card
-# Of views/vw-gui/src/draw.rs, in points; the output has a scale of 1.
-TITLE, GAP, HEAD, ROW, COLS, LINE, FOOT, WIDEST = 48, 12, 40, 27, 26, 19, 40, 1100
+# Of views/vw-gui/src/place.rs, in points; the output has a scale of 1. HEAD: all that is over the
+# names of the columns; BAR: the buttons of a tile and what is under them.
+GAP, HEAD, ROW, COLS, LINE, FOOT, BAR = 8, 50, 28, 24, 20, 34, 46
 
 # What the views show on a machine that has none of it, and a process to end.
 # This machine has no radio. The networks are of this list; what is done is written down.
@@ -66,8 +66,6 @@ class Picture:
         self.name = name
         self.w, self.h, self.bpp, self.px = check_png.read_png(f"{desktop.OUT}/{name}.png")
         self.c = colours
-        self.card_w = min(self.w - 32, WIDEST)
-        self.x0 = (self.w - self.card_w + 1) // 2
 
     def at(self, x, y):
         i = (y * self.w + x) * self.bpp
@@ -76,37 +74,43 @@ class Picture:
     def is_a(self, colour, x, y):
         return self.at(x, y) == self.c[colour]
 
-    def lines(self, top, high, most=99):
-        """How many lines have letters, from <top> on, each <high>; up to the first without."""
-        ink = self.c["foreground"]
+    def focused(self):
+        """Where the tile with the keyboard is: x, y, width. Its edge has the colour of the accent."""
+        for y in range(self.h - FOOT - HEAD):
+            on = [x for x in range(0, self.w, 4) if self.is_a("accent", x, y + 1)]
+            if len(on) > 40:
+                left = next((x for x in range(max(on[0] - 30, 0), self.w) if self.is_a("accent", x, y + HEAD)), on[0])
+                right = next((x for x in range(min(on[-1] + 30, self.w - 1), 0, -1) if self.is_a("accent", x, y + HEAD)), on[-1])
+                return left, y, right + 1 - left
+        return 0, 0, self.w
+
+    def lines(self, tile, top, high, most=99):
+        """How many lines of a tile have letters, from <top> on, each <high>; up to the first without."""
+        ink, (x, _, w) = self.c["foreground"], tile
         for n in range(most):
             y0 = top + n * high
             if y0 + high > self.h - FOOT or not any(
-                    self.at(x, y) == ink for y in range(y0 + 4, y0 + high - 3) for x in range(self.x0 + 14, self.x0 + self.card_w - 30)):
+                    self.at(i, y) == ink for y in range(y0 + 4, y0 + high - 3) for i in range(x + 40, x + w - 20)):
                 return n
         return most
 
-    def selected(self, top):
+    def room(self, tile, top):
+        """How many rows there is room for from <top> on, over the buttons at the end of the tile."""
+        return max((self.h - FOOT - GAP - BAR - top + 1) // ROW, 0)
+
+    def selected(self, tile, top):
         """Which row has the ground of the selected one."""
-        x = self.x0 + self.card_w - 40
-        rows = [n for n in range((self.h - FOOT - top) // ROW) if self.is_a("selected", x, top + n * ROW + ROW // 2)]
+        x = tile[0] + tile[2] - 16
+        rows = [n for n in range(self.room(tile, top)) if self.is_a("selected", x, top + n * ROW + ROW // 2)]
         return rows[0] if len(rows) == 1 else None
 
-    def focused(self):
-        """The top of the card with the keyboard: its edge goes from one side to the other."""
-        right = self.x0 + self.card_w
-        for y in range(TITLE, self.h - FOOT):
-            if all(self.is_a("accent", x, y) for x in range(self.x0 + 20, right - 20, 20)):
-                return y
-        return TITLE
-
-    def frame(self, top):
+    def frame(self, tile):
         """The places every view has. The names of those that are not as they should be."""
-        middle = self.x0 + self.card_w // 2
-        places = {"ground": ("background", 6, 6), "edge of the focused card": ("accent", middle, top),
-                  "card": ("card", middle, top + HEAD // 2), "line over the keys": ("hairline", middle, self.h - FOOT)}
-        return [f"{what} at {x},{y}: {self.at(x, y)}, not {self.c[colour]}"
-                for what, (colour, x, y) in places.items() if not self.is_a(colour, x, y)]
+        x, y, w = tile
+        places = {"edge of the tile with the keyboard": ("accent", x + w // 2, y + 1),
+                  "its surface": ("card", x + w // 2, y + 7), "line of the keys": ("card", 30, self.h - FOOT + 4)}
+        return [f"{what} at {px},{py}: {self.at(px, py)}, not {self.c[colour]}"
+                for what, (colour, px, py) in places.items() if not self.is_a(colour, px, py)]
 
 
 kept = 0
@@ -122,12 +126,12 @@ def shown(desc, good, picture, looked):
         name = f"view-failed-{kept}"
         shutil.copyfile(f"{desktop.OUT}/{picture.name}.png", f"{desktop.OUT}/{name}.png")
         os.chown(f"{desktop.OUT}/{name}.png", int(os.environ.get("HOST_UID", 0)), int(os.environ.get("HOST_GID", 0)))
-        why = f"{looked}\nin {name}.png ({picture.w}x{picture.h}), where the card with the keyboard begins at y={picture.focused()}"
+        why = f"{looked}\nin {name}.png ({picture.w}x{picture.h}), where the tile with the keyboard (x, y, width) is {picture.focused()}"
     return check(desc, picture and good, why)
 
 
 def main(q, image):
-    d = desktop.Desktop(q, image, extra=["-device", "virtio-tablet-pci", *q.GUEST_CHECK])  # the mouse
+    d = desktop.Desktop(q, image, extra=["-device", "virtio-tablet-pci", *q.GUEST_CHECK, *q.KEYS_BY_SERIAL])  # the mouse
     product = desktop.recipe("PRODUCT_ID")
     colours = palette("os-dark")
 
@@ -148,7 +152,8 @@ def main(q, image):
             time.sleep(0.5 * SLOW)
 
     def start(view):
-        d.in_session(f"setsid vw-gui {view} </dev/null >>/tmp/vw-gui.log 2>&1 &")
+        # It writes down what sway tells it: what came of a click, if one is lost (F180).
+        d.in_session(f"WAYLAND_DEBUG=1 setsid vw-gui {view} </dev/null >/tmp/vw-gui.log 2>&1 &")
         return d.window(rf"^{product}\.view\.{view}$")
 
     def click(window, x, y):
@@ -183,37 +188,40 @@ def main(q, image):
 
     def shows(view, picture):
         """What is wrong with the picture of a view that was just opened, or nothing."""
-        at = picture.focused() if view in TEXTS_FIRST else TITLE
-        wrong = picture.frame(at)
+        tile = picture.focused()
+        wrong = picture.frame(tile)
         if view == "syslog":
-            n = picture.lines(at + HEAD, LINE)
+            n = picture.lines(tile, tile[1] + HEAD, LINE)
             return wrong + ([] if n >= 7 else [f"{n} lines of the log"])
-        first = at + HEAD + COLS
-        want, n = count(lists[view]), picture.lines(first, ROW)
-        # The buttons are under the card; it ends 10 points after its last row.
-        room = (picture.h - FOOT - GAP - 34 - GAP - 10 - first + 1) // ROW
+        first = tile[1] + HEAD + COLS
+        room = picture.room(tile, first)
+        want, n = count(lists[view]), picture.lines(tile, first, ROW, room)
         if view == "processes":
             wrong += [] if n >= min(room, 5) > 0 else [f"{n} rows"]  # processes come and go
         elif n != min(want, room):
             wrong.append(f"{n} rows, not {min(want, room)}")
-        return wrong + ([] if picture.selected(first) == 0 else ["the first row is not the selected one"])
+        return wrong + ([] if picture.selected(tile, first) == 0 else ["the first row is not the selected one"])
 
-    def rows(desc, picture, first, want, more=True):
+    def written(picture):
+        """How many rows have letters, where they were when the view opened."""
+        return picture.lines(tile, first, ROW, picture.room(tile, first))
+
+    def rows(desc, picture, want, more=True):
         """A check that <want> rows have letters, the first of them where it was when the view opened."""
-        n = picture.lines(first, ROW) if picture else 0
+        n = written(picture) if picture else 0
         return shown(desc, n == want and more, picture, f"{n} rows with letters from y={first} on, {ROW} each, not {want}; the rest of the check: {bool(more)}")
 
-    def selected(desc, picture, first, want):
-        got = picture.selected(first) if picture else None
+    def selected(desc, picture, want):
+        got = picture.selected(tile, first) if picture else None
         return shown(desc, got == want, picture, f"the selected row is {got} of those from y={first} on, {ROW} each, not {want}")
 
     def dimmed(desc, picture, want, more=True):
         got = asked(picture) if picture else None
-        return shown(desc, got == want and more, picture, f"the corner at 6,6 is {picture and picture.at(6, 6)}: dimmed {got}, not {want}; the rest of the check: {bool(more)}")
+        return shown(desc, got == want and more, picture, f"the line of the keys is {picture and picture.at(30, picture.h - FOOT + 4)}: dimmed {got}, not {want}; the rest of the check: {bool(more)}")
 
     def asked(picture):
         """A question is there: what is behind it is dimmed."""
-        return not picture.is_a("background", 6, 6)
+        return not picture.is_a("card", 30, picture.h - FOOT + 4)
 
     def victim():
         return d.root("pgrep -f '^/bin/sh /usr/local/bin/victim' | wc -l") == "1"
@@ -246,18 +254,19 @@ def main(q, image):
         for view in VIEWS:
             if view != "disk":
                 window = start(view)
-            if not check(f"Done-check: the view {view} opens in sway, found by its app_id", window, d.why() + d.root("cat /tmp/vw-gui.log")):
+            if not check(f"Done-check: the view {view} opens in sway, found by its app_id", window, d.why() + d.root("tail -n 40 /tmp/vw-gui.log")):
                 continue
             picture = settled(f"view-{view}-dark", window, lambda p, v=view: not shows(v, p))
             wrong = shows(view, picture) if picture else ["no picture"]
             shown("Done-check: grim shows it: the colours of the theme at their places, and what its command prints", not wrong, picture, "\n".join(wrong))
             if not picture:
                 continue
-            first = (picture.focused() if view in TEXTS_FIRST else TITLE) + HEAD + COLS
+            tile = picture.focused()
+            first = tile[1] + HEAD + COLS
             if view == "disk":
                 d.key("down")
-                p = settled("view", window, lambda p: p.selected(first) == 1)
-                selected("a key: Down selects the second row", p, first, 1)
+                p = settled("view", window, lambda p: p.selected(tile, first) == 1)
+                selected("a key: Down selects the second row", p, 1)
                 # The one that does more than look: asked as root, with the command, and refused.
                 keys("tab", "ret")
                 p = settled("view", window, asked)
@@ -269,8 +278,8 @@ def main(q, image):
             elif view == "services":
                 d.type("/dbus")
                 want = count("rc-status -s | grep dbus")
-                p = settled("view", window, lambda p: p.lines(first, ROW) == want)
-                rows(f"a key: / and a word leave the rows with it ({want})", p, first, want, want > 0)
+                p = settled("view", window, lambda p: written(p) == want)
+                rows(f"a key: / and a word leave the rows with it ({want})", p, want, want > 0)
                 d.key("esc")
             elif view == "syslog":
                 d.key("tab")
@@ -281,8 +290,8 @@ def main(q, image):
                 d.key("tab")
             elif view == "wifi":
                 click(window, 400, first + 3 * ROW + ROW // 2)
-                p = settled("view", window, lambda p: p.selected(first) == 3)
-                selected("a click selects the row under it", p, first, 3)
+                p = settled("view", window, lambda p: p.selected(tile, first) == 3)
+                selected("a click selects the row under it", p, 3)
                 keys("tab", "ret")
                 d.until("[ -s /tmp/nmcli-asked ]")
                 got = d.root("cat -v /tmp/nmcli-asked")
@@ -300,8 +309,8 @@ def main(q, image):
                 d.until("pgrep -f '^/bin/sh /usr/local/bin/victim'")
                 d.key("r")
                 d.type("/victim")
-                p = settled("view", window, lambda p: p.lines(first, ROW) == 1)
-                rows("the filter leaves one row, the process this is about", p, first, 1, victim())
+                p = settled("view", window, lambda p: written(p) == 1)
+                rows("the filter leaves one row, the process this is about", p, 1, victim())
                 keys("ret", "tab", "ret")
                 p = settled("view-confirm-dark", window, asked)
                 dimmed("Terminate asks before it does anything", p, True, victim())
@@ -317,16 +326,17 @@ def main(q, image):
                 check("Done-check: Enter by itself is a no too", victim())
                 d.key("ret")
                 p = settled("view", window, asked)
-                # The button No: left of Yes, in the lower right corner of the box.
-                right = (p.w + 664) // 2 - 20 - 92 - 8
-                no = [y for y in range(p.h) if p.is_a("selected", right - 85, y) and p.is_a("accent", right - 92, y)]
-                r, i = window["rect"], window["window_rect"]
-                shown("the button No is where a click goes", no, p, f"no line of the button at x={right - 92} and x={right - 85}")
+                # The button No: left of Yes, in the lower right corner of the box, which is 560 wide.
+                # It has the keyboard, and so the ground of all text; its letters are in its middle.
+                left = p.w // 2 + 280 - 24 - 104 - 16 - 104
+                no = [y for y in range(p.h) if all(p.is_a("foreground", left + i, y) for i in (22, 28, 76, 82))]
+                shown("the button No is where a click goes", len(no) >= 30, p, f"{len(no)} lines of the button from x={left} on")
                 if no:
-                    click(window, right - 40, no[len(no) // 2])
+                    click(window, left + 52, no[len(no) // 2])
                 p = settled("view", window, lambda p: not asked(p))
                 time.sleep(2 * SLOW)
-                dimmed("Done-check: a click on No refuses as well", p, False, no and victim())
+                if not dimmed("Done-check: a click on No refuses as well", p, False, no and victim()):
+                    print(d.root("grep 'wl_pointer.*\\(enter\\|leave\\|motion\\|button\\)\\|configure' /tmp/vw-gui.log | tail -n 20"))
                 d.key("ret")
                 settled("view", window, asked)
                 d.key("y")
@@ -364,6 +374,8 @@ done""", timeout=120)
         d.root("mv /tmp/DejaVuSans-Bold.ttf /usr/share/fonts/dejavu/")
         d.in_session("swaymsg '[app_id=\"^foot$\"] kill'")
         check("test/guest-check views-session ran to its end with every check passing (F65, F162)", q.guest_check(d.vm, "views-session", d.user, 180))
+        check("test/guest-check views-look ran to its end with every check passing (T08.24)", q.guest_check(d.vm, "views-look", d.user, 300))
+        check("test/guest-check views-tiles ran to its end with every check passing (T07.10)", q.guest_check(d.vm, "views-tiles", d.user, 420))
 
         # The light theme: what is opened after the change has it.
         said = d.in_session("rang theme os-light && swaymsg reload")

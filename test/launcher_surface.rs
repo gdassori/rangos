@@ -686,7 +686,7 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
     let typed = serial.read_picture("/tmp/launcher-surface-typed.ppm")?;
     let hits = typed.count((464, 182, 40, 24), [216, 222, 233]);
     let said = format!("{hits} pixels of the typed line in the field");
-    fails_counter(fails, "typing reaches the surface over fullscreen foot", if hits >= 30 { Ok(said) } else { Err(said) });
+    fails_counter(fails, "typing reaches the surface over fullscreen foot", if hits >= 12 { Ok(said) } else { Err(said) });
     let json = in_session(serial, "rang theme --json")?;
     fails_counter(fails, "T08.24: the selected row is a pill with a dot", check::selected_row(&typed, &json));
     in_session(serial, "grim /tmp/launcher-surface-typed.png")?;

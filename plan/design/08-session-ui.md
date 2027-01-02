@@ -783,6 +783,13 @@ adds tokens to it rather than colours of its own.
   `accent` and `fin_middle`, with no gradient. On the console
   (16 colours, set to the palette with the console's palette escape by `rang theme`) the fin is the plain
   accent.
+- Raft (ruling 1.51, T08.23, T08.24): what we draw has the shapes of the wallpaper's raft. Bodies with round corners
+  (28 for the launcher's list and for a question, 24 for a tile of a view), pills for the text field, rows, buttons and
+  keys, an edge of 1.5 in `box_line`, no line between rows, no shadow, no blur and no gradient behind text. The focus
+  is a ring of 3 in the accent, a full dot and bold text, never colour alone. Two pull requests: a view in a window and
+  its question (D07.4, as built), then the launcher and the notifications; until the second one the launcher is as
+  described above. foot and the borders of sway stay square, the text console stays as it is. sway leaves 14 between
+  windows, and a view has no border of sway: its tiles are the edge.
 - Contrast (computed in the design session with the WCAG luminance formula; T08.20 makes it a test):
   foreground 13.4:1 on the background, 12.4 on the card, 10.6 on the selected row; muted text 8.6 / 8.0 on
   background / card; accent 8.1 / 7.5. Muted and accent fall under 7:1 on the selected row (6.9, 6.4), so the
