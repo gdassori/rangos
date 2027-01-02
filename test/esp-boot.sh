@@ -11,9 +11,13 @@
 #      partition is damaged from outside so that a repair by itself cuts the image that is
 #      started to 0 bytes (test/fat-damage.py);
 #   3. boot 3: it is said, nothing is repaired, the boot comes to the login, which says it too,
-#      and boot-image refuses to write;
+#      and boot-image refuses to write; `rang rollback` over a change of what the image is made
+#      of is done and recorded all the same, with status 5, and says why there is no new image
+#      and what to do (T05.12);
 #   4. the live medium: the last part of docs/recovery.md, each command as it is written there;
-#   5. boot 4: the machine starts from what was put back, and nothing is said any more.
+#   5. boot 4: the machine starts from what was put back, and nothing is said any more. A
+#      rollback with the check's word taken away, as if the partition had not been checked, and
+#      then with the word there again: `rang apply` makes the image that was owed.
 # Each kind of damage, and what is said about it, is test/esp-check.sh's (no virtual machine).
 #
 # Secrets (F30) are only ever in mode-600 files under out/test; values inside the guest are
@@ -122,6 +126,13 @@ facts() {
 }
 # What is on the first console, after the automatic login there: the launcher and what stands above it.
 vt1() { tr -c ' -~' ' ' < /dev/vcs1 | fold -w "$(stty -F /dev/tty1 size | cut -d ' ' -f 2)" | sed -e 's/^ */VT1: /' -e 's/ *$//' | grep -v '^VT1:$'; }
+# image_of <TAG>: the image's own command line, whether an image is owed, and /etc.
+image_of() {
+	objcopy -O binary --only-section=.cmdline /boot/efi/Alpine/linux-lts.efi /tmp/section 2>/dev/null
+	echo "$1-IMAGE: $(tr -d '\000\n' < /tmp/section | grep -c 'esp\.test=1')"
+	echo "$1-ETC: $(grep -c 'esp\.test=1' /etc/kernel/cmdline) [$(g status --porcelain | tr '\n' ' ')] $(g log -1 --format=%s | cut -d ' ' -f 1,2)"
+	echo "$1-OWED: $(ls /var/lib/boot-image | grep -c owed)"
+}
 first_console() {
 	i=0; until { pidof os-launcher > /dev/null && vt1 | grep -q '^VT1: What to do: '; } || [ "$i" -ge 60 ]; do i=$((i + 1)); sleep 1; done
 	vt1
@@ -160,19 +171,24 @@ check "switched off by force while it was mounted, the partition has the mark of
 boot "$(root_block 'facts
 cd /boot/efi/Alpine && cp linux-lts.efi /root/image && rm -f linux-lts.efi && sync &&
 	cp /root/image linux-lts.efi.bak && cp /root/image linux-lts.efi && sync && echo "TWO-IMAGES: $(ls | tr "\n" " ")"
-rm -f /root/image')"
+rm -f /root/image
+sed -i "/^[^#]/s/\$/ esp.test=1/" /etc/kernel/cmdline; g commit -q -m "test: a generation with another command line" kernel/cmdline
+echo "TWO-GENERATIONS: $(g log --oneline -- kernel/cmdline | wc -l)"')"
 second=$out
 check "boot 2: repaired without a question, and one line says so" all "$second" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "LEFT: /run/esp.checked " "SAID-LINES: 1" \
 	"SAID: esp-check: the EFI system partition (/boot/efi) was still in use when the machine last stopped: checked and repaired, no file was touched"
 check "every file on it is as it was" [ "$(printf '%s\n' "$second" | grep '^FILE: ')" = "$files" ]
-check "two boot images are there for the next step" line "$second" "TWO-IMAGES: linux-lts.efi linux-lts.efi.bak "
+check "two boot images are there for the next step, and two generations" all "$second" "TWO-IMAGES: linux-lts.efi linux-lts.efi.bak " "TWO-GENERATIONS: 2"
 
 # --- 3. boot 3 ---
 check "the partition is damaged from outside: two names, one content" [ "$(python3 "$TESTDIR/fat-damage.py" "$img" shared)" = shared ]
 boot "bash -lic : 2>/dev/null | sed 's/^/LOGIN: /'
 $(root_block 'facts
 first_console
-/usr/libexec/os/boot-image > /tmp/refused 2>&1; echo "IMAGE-RC: $?"; sed "s/^/IMAGE: /" /tmp/refused')"
+/usr/libexec/os/boot-image > /tmp/refused 2>&1; echo "IMAGE-RC: $?"; sed "s/^/IMAGE: /" /tmp/refused
+rang rollback "$(g rev-parse --short HEAD~1)" > /tmp/back 2>&1; echo "BACK-RC: $?"; sed "s/^/BACK-LOG: /" /tmp/back; echo "BACK-LAST: $(tail -n 1 /tmp/back)"
+image_of BACK
+(cd /boot/efi && find . -name "linux-lts.efi*" -exec sha256sum {} + | LC_ALL=C sort -k 2) | sed "s/^/BACK-FILE: /"')"
 third=$out
 image=$(printf '%s\n' "$files" | sed -n 's/^FILE: \([0-9a-f]*\) .*linux-lts\.efi$/\1/p')
 check "boot 3: damage that a repair would make worse: the boot goes on to the login, without a question" \
@@ -192,6 +208,14 @@ check "a login shell says it too" line "$third" 'LOGIN: What to do: docs/recover
 check "nothing was repaired: both images are there" [ "$(printf '%s\n' "$third" | grep -c "^FILE: ${image:-none} .*linux-lts\.efi")" = 2 ]
 check "boot-image writes nothing there: status 3" all "$third" "IMAGE-RC: 3" \
 	"IMAGE: boot-image: ERROR: nothing is written to /boot/efi now: The partition this machine starts from (/boot/efi) is damaged. What to do is in /run/os/esp.notice"
+
+said="rang rollback: the last try to make the boot image failed: this machine starts with the one it had. Nothing is written to /boot/efi now:"
+later="rang apply makes the image"
+check "rang rollback there: done and recorded, status 5, nothing left over; an image is owed" \
+	all "$third" "BACK-RC: 5" "BACK-ETC: 0 [] rollback: to" "BACK-OWED: 1" "BACK-IMAGE: 0"
+check "its last line says why there is no new image, and the way out" line "$third" \
+	"BACK-LAST: $said The partition this machine starts from (/boot/efi) is damaged. What to do is in /run/os/esp.notice. When the partition is in order again, $later"
+check "and both images are what they were" [ "$(printf '%s\n' "$third" | grep -c "^BACK-FILE: ${image:-none} .*linux-lts\.efi")" = 2 ]
 
 # --- 4. the live medium, by the page ---
 steps=$(step_names | grep '^esp-' | tr '\n' ' ')
@@ -217,9 +241,21 @@ check "the second image and every other file are as they were" [ "$(rest "$live"
 
 # --- 5. boot 4 ---
 boot "$(root_block 'facts
-echo "COPY: $(ls /root/esp | tr "\n" " ")"')"
+echo "COPY: $(ls /root/esp | tr "\n" " ")"
+image_of PAGE
+rm /run/esp.checked
+rang rollback "$(g rev-parse --short HEAD~1)" > /tmp/back 2>&1; echo "AGAIN-RC: $?"; sed "s/^/AGAIN-LOG: /" /tmp/back; echo "AGAIN-LAST: $(tail -n 1 /tmp/back)"
+image_of AGAIN
+: > /run/esp.checked
+rang apply > /tmp/apply 2>&1; echo "APPLY-RC: $?"; sed "s/^/APPLY-LOG: /" /tmp/apply
+image_of APPLY')"
 check "boot 4: the machine starts from its disk again" all "$out" "ROOT-END" "SERVICE: started" "MOUNTED: vfat rw" "FAILED: []" "LEFT: /run/esp.checked "
 check "nothing is said about the partition any more" all "$out" "SAID-LINES: 0" "LEFT: /run/esp.checked "
+check "the image made by the page is owed no more" all "$out" "PAGE-IMAGE: 0" "PAGE-ETC: 0 [] rollback: to" "PAGE-OWED: 0"
+check "a rollback while the partition counts as not checked: status 5, recorded, the image as it was" \
+	all "$out" "AGAIN-RC: 5" "AGAIN-ETC: 1 [] rollback: to" "AGAIN-IMAGE: 0" "AGAIN-OWED: 1" \
+	"AGAIN-LAST: $said it was not checked at this boot. Start the machine again, which checks it; then $later"
+check "with the partition in order rang apply makes the image, of the files there are now" all "$out" "APPLY-RC: 0" "APPLY-IMAGE: 1" "APPLY-OWED: 0" "APPLY-ETC: 1 [] rollback: to"
 
 if [ $fail -eq 0 ]; then echo "esp-boot.sh: all checks passed"; else echo "esp-boot.sh: FAILURES above"; fi
 exit $fail

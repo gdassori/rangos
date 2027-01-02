@@ -6,7 +6,8 @@
 # test/fixtures/update/build.sh makes two repositories with keys of this run: one in the place of
 # Alpine's, one in that of the project's own. test/mkinstalled.sh builds a disk through `installer
 # run`; test/update.py starts it, serves the repositories and says what each part is for. The
-# clauses of the Done-check start "Done-check".
+# clauses of the Done-check start "Done-check". What `rang rollback` does after an update (T05.12)
+# is checked by a program of its own in the guest, test/rollback-check, built here.
 #
 # Secrets (F30) are only ever in mode-600 files under out/test, removed at the end; the private
 # keys of the repositories do not leave their container.
@@ -26,7 +27,7 @@ passf="$ROOT/out/test/update.pass"
 userpassf="$ROOT/out/test/update.userpass"
 repos="$ROOT/out/test/update-repos"  # update.py serves this one from this place
 log="$ROOT/out/test/update.log"
-cleanup() { rm -rf "$img" "$passf" "$userpassf" "$repos" "$log"; }
+cleanup() { rm -rf "$img" "$passf" "$userpassf" "$repos" "$log" "$ROOT/out/test/rollback-check"; }
 cleanup
 trap cleanup EXIT INT TERM
 
@@ -38,6 +39,14 @@ if [ "$(tail -n 1 "$log")" = "ok   - the repositories are made and signed" ]; th
 else
 	tail -n 40 "$log"
 	bad "the repositories are made and signed"
+	exit 1
+fi
+
+if "$ROOT/build.sh" rollback-check > "$log" 2>&1 && install -D -m 755 "$ROOT/out/test/rollback-check" "$repos/tools/rollback-check"; then
+	ok "test/rollback-check is built, and its unit tests pass"
+else
+	tail -n 40 "$log"
+	bad "test/rollback-check is built, and its unit tests pass"
 	exit 1
 fi
 

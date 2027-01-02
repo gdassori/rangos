@@ -52,7 +52,8 @@ pub const MAN: &str = "\
 .PP
 Brings the installed packages to the versions that the repositories in /etc/apk/repositories have
 now: \\fBapk upgrade\\fR, with a list first. The indexes and the packages have to be signed by a key
-in /etc/apk/keys, which apk verifies. There is no way back to the versions before.
+in /etc/apk/keys, which apk verifies. \\fBrang rollback\\fR goes back to the
+versions before, as long as their packages are kept (see ROLLBACK).
 .PP
 \\fBcheck\\fR downloads the index of every repository anew, into a directory of its own that is
 removed at the end, and prints what would be upgraded, installed, downgraded, repaired
@@ -78,7 +79,11 @@ If apk stops in the middle, the message says what was done and what was not; wha
 recorded, and \\fBapply\\fR again does the rest; the exit status is 1 as long as something is left.
 After a power cut or a kill, \\fBstatus\\fR says that an update was cut off; \\fBapply\\fR again
 finishes and records it, by a note made before the first change. If that note cannot be read, nothing is
-changed. If it is damaged, the changes in /etc that cannot be accounted for are named and not
+changed. Until then \\fBao\\fR, \\fBrang apply\\fR, \\fBrang rollback\\fR and a commit by
+\\fBrang priv\\fR refuse if anything the update may have changed is not recorded; like \\fBapply\\fR they wait for its
+apk if that is still at work. A change somebody made in /etc after the cut counts too: commit it or take it back. If
+the update had changed nothing they go on, without a network too, and it no longer counts as cut off.
+If the note is damaged, the changes in /etc that cannot be accounted for are named and not
 committed, and the exit status is 1; it is 1 as well if the end cannot be written down. When a new boot image was
 made, for a new kernel mostly, \\fBapply\\fR and \\fBstatus\\fR say that a restart is needed; if the
 new image could not be made, the exit status is 5.
@@ -339,11 +344,11 @@ fn no_index(err: &str) -> String {
 // --- what is kept between two runs -----------------------------------------------------------
 
 fn state(name: &str) -> PathBuf {
-    Path::new("/var/lib").join(product_id()).join(name)
+    on_disk(Path::new("/var/lib").join(product_id()).join(name))
 }
 
 /// There from before apk changes a package until the change is recorded (`Begun`).
-fn begun() -> PathBuf {
+pub(super) fn begun() -> PathBuf {
     state("update.begun")
 }
 
@@ -401,6 +406,24 @@ impl Begun {
         self.db = packages.join("\n");
     }
 
+    /// Whether `pkgs` are the packages there were.
+    fn had(&self, pkgs: &[Pkg]) -> bool {
+        pkgs_of(&self.db).is_ok_and(|was| worldlock::same_set(&was, pkgs))
+    }
+
+    /// Whether a difference at `path`, which has one now, was there before, or is none the update
+    /// makes: of `/etc`, the paths that had changes; elsewhere, what is no file of a package it
+    /// replaces or removes. Of the packages it is about, and only of these, the files are known.
+    fn older(&self, path: &str) -> bool {
+        match path.strip_prefix("/etc/") {
+            Some(path) => self.dirty.contains(path.as_bytes()),
+            None => {
+                let every: BTreeSet<&str> = self.db.lines().filter_map(|l| l.strip_prefix("P:")).collect();
+                !self.late && !worldlock::owned_paths(&self.db, &every).contains(path.trim_start_matches('/'))
+            }
+        }
+    }
+
     /// Each part after its name and its length; `end` says that all of it is there.
     fn encode(&self) -> Vec<u8> {
         let dirty = self.dirty.iter().flat_map(|p| [p, &b"\0"[..]].concat()).collect();
@@ -456,6 +479,50 @@ fn end(last: &str, finished: bool) -> Result<(), String> {
     if !Command::new("sync").status().is_ok_and(|s| s.success()) {
         return Err("sync failed".into());
     }
+    forget()
+}
+
+/// The way on, where another operation finds something of an update that was cut off.
+pub(super) const FINISH: &str = "An update was cut off: rang update apply finishes and records it";
+
+/// Before another operation, under the lock and when no apk is at work: `drift` says what stands
+/// in its way. If nothing does, an update that was cut off had changed nothing, or all of it is
+/// recorded, and its note goes: what it began with would be wrong about the system after this.
+pub(super) fn settle(drift: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    let cut = cut_off()?;
+    drift().map_err(|e| if cut { format!("{e}. {FINISH}") } else { e })?;
+    if cut { forget() } else { Ok(()) }
+}
+
+/// Refuses while something of an update that was cut off is not recorded: for every operation
+/// that changes packages or makes a commit, but for the update that finishes it. An update that
+/// was cut off before it changed anything is in nobody's way, without a network either.
+pub(super) fn unfinished(who: &str, io: &mut Io) -> Result<(), String> {
+    if !cut_off()? {
+        return Ok(());
+    }
+    rollback::apk_ended(who, io)?;
+    settle(&unrecorded)
+}
+
+/// `unfinished`, for who only asks and does not hold the lock: an update may be at work right now,
+/// so nothing is waited for or tidied here.
+pub(super) fn under_way() -> Result<(), String> {
+    if !cut_off()? {
+        return Ok(());
+    }
+    unrecorded().map_err(|e| format!("{e}. An update is at work, or was cut off: then rang update apply finishes and records it"))
+}
+
+/// What the update that was cut off may have done and no commit has, as an error.
+fn unrecorded() -> Result<(), String> {
+    let begin = std::fs::read(begun()).ok().and_then(|kept| Begun::decode(&kept));
+    let as_before = begin.as_ref().is_some_and(|b| installed_pkgs().is_ok_and(|now| b.had(&now)));
+    crate::diff::drift_since(as_before, &|path| path == WORLD || begin.as_ref().is_some_and(|b| b.older(path)))
+}
+
+/// The note of an update that was cut off goes.
+fn forget() -> Result<(), String> {
     let marker = begun();
     std::fs::remove_file(&marker).map_err(|e| format!("{} could not be removed ({e})", marker.display()))?;
     marker.parent().map_or(Ok(()), sync_dir)
@@ -603,24 +670,29 @@ fn run_root(args: &[String], io: &mut Io) -> u8 {
         io.fail("usage: ao-priv update [--json] <digest of the list that was shown>; use rang update apply");
         return 2;
     };
-    let status = match lock(io) {
+    let status = match lock_for("rang update apply", io) {
         Ok(_lock) => update(digest, io),
         Err(e) => Err((1, e)),
     };
     status.unwrap_or_else(|(status, e)| {
-        io.fail(&format!("rang update apply: {}", e.trim_start_matches("ao: ")));
+        io.fail(&format!("rang update apply: {}", e.trim_start_matches("rang update apply: ").trim_start_matches("ao: ")));
         status
     })
 }
 
 /// The update, under the lock. `digest`: that of the list somebody said yes to.
-fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
+pub(super) fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     const UNCHANGED: &str = "nothing was changed";
     let unchanged = |e: String| (1, format!("{e}; {UNCHANGED}"));
     if !has_repo() {
         return Err(unchanged(format!("{ETC} is not a git repository on this system, so an update could not be recorded")));
     }
-    let mut b = before_commit().map_err(|e| (1, e))?;
+    // Not `before_commit`: an update that was cut off is what this one finishes.
+    rollback::unfinished().map_err(unchanged)?;
+    // The apk of that one may be at work still: it installs from the directory that is made anew
+    // here, and neither its database nor /etc is what it will be.
+    rollback::apk_ended("rang update apply", io).map_err(unchanged)?;
+    let mut b = look_commit().map_err(|e| (1, e))?;
     let records = try_records().map_err(unchanged)?;
     if pending_now(&status_entries().map_err(unchanged)?, &records, &b.world, &b.head).iter().any(|p| p == WORLD_REL.as_bytes()) {
         return Err(unchanged(format!("{WORLD} has changes that are not committed, and apk would carry them out too: rang apply --commit does that, or take them back (git -C {ETC} restore {WORLD_REL})")));
@@ -631,7 +703,9 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(|e| unchanged(format!("cannot create {}: {e}", dir.display())))?;
     let dir = Scratch(dir);
     let look = look(&dir.0).map_err(|e| (EXIT_NO_VERDICT, format!("{e}; {UNCHANGED}")))?;
-    if look.digest() != digest {
+    // The apk that was waited for may have done all of the list: then there is only to record it.
+    let only_to_record = look.plan.steps.is_empty() && cut_off().map_err(unchanged)?;
+    if look.digest() != digest && !only_to_record {
         return Err(unchanged("what the repositories have is not what was shown any more: look again".into()));
     }
     let kept = match std::fs::read(begun()) {
@@ -652,8 +726,10 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
         if !all_here {
             return Err(unchanged("not every package could be downloaded and verified (apk's own messages are above)".into()));
         }
+        // Before the first change: an update that is cut off leaves them for `rang rollback` too.
+        hand_over(&dir.0.join("cache"), Path::new(cache::DIR), &|from, to| std::fs::hard_link(from, to), io);
     }
-    let (kernel, image) = (read(KERNEL), image());
+    let (kernel, image, boot) = (read(KERNEL), image(), boot::before());
     let db = installed_db().map_err(unchanged)?;
     let extras = tried_extras(&records_of(&records, None), &b.world, &b.head);
     let resumed = kept.is_some();
@@ -705,6 +781,7 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
             return Err((1, format!("the packages were changed, but that could not be recorded in {ETC}: {}. When the cause is gone, rang update apply records it", also.join("; "))));
         }
     };
+    cache::keep("rang update apply", &was, io);
     let (kernel_new, image_new) = (read(KERNEL) != kernel, self::image() != image);
     let said = recorded.message.trim_start_matches("update: ").to_string();
     // A restart that an update before this one asked for is still due.
@@ -720,8 +797,9 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
         io.say(&format!("rang update apply: restart needed: {why}"));
     }
     // What the one that was cut off did about the image is not known.
-    let no_image = !image_new && (kernel_new || resumed && other_kernel().is_some());
-    if no_image {
+    let none_of_it = !image_new && (kernel_new || resumed && other_kernel().is_some());
+    let no_image = none_of_it || boot::look("rang update apply", &boot, resumed && boot::owed().is_some(), io);
+    if none_of_it {
         io.fail(&format!("rang update apply: no boot image was made of the new kernel {}: the machine may still start the one before. As root, /usr/libexec/os/boot-image makes it, or says why it cannot", read(KERNEL).trim()));
     }
     let mut problems = Vec::new();
@@ -755,6 +833,38 @@ fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     Ok(if no_image { EXIT_BOOT_IMAGE } else { 0 })
 }
 
+/// The packages in `from`, which apk has verified, go to those that are kept for `rang rollback`
+/// (`cache`), in `to`. Each gets its name there whole and on the disk, over one that has it
+/// already: that may be what a copy left that was cut off. `link` is `hard_link`; where it
+/// cannot, on another file system, it is a copy. What could not be kept is said; it is no
+/// reason to stop.
+fn hand_over(from: &Path, to: &Path, link: &dyn Fn(&Path, &Path) -> std::io::Result<()>, io: &mut Io) {
+    let in_dir = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let ends = |p: &Path, end: &str| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(end));
+    for left in in_dir(to).iter().filter(|p| ends(p, HALF)) {
+        let _ = std::fs::remove_file(left);
+    }
+    let mut failed = Vec::new();
+    for package in in_dir(from).iter().filter(|p| ends(p, ".apk")) {
+        let Some(name) = package.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+        let half = to.join(format!(".{name}{HALF}"));
+        let kept = link(package, &half)
+            .or_else(|_| std::fs::copy(package, &half).map(|_| ()))
+            .and_then(|()| std::fs::File::open(&half)?.sync_all())
+            .and_then(|()| std::fs::rename(&half, to.join(&name)));
+        // Also when it went well: a name for the same file is not renamed over another one of it.
+        let _ = std::fs::remove_file(&half);
+        failed.extend(kept.err().map(|e| format!("{name}: {e}")));
+    }
+    failed.extend(sync_dir(to).err());
+    if !failed.is_empty() {
+        io.fail(&format!("rang update apply: note: not kept for a later rang rollback without a network: {}", failed.join("; ")));
+    }
+}
+
+/// The end of the name of a package that `hand_over` has not finished.
+const HALF: &str = ".ao-tmp";
+
 /// What tells one boot image from another: made anew, it has another time.
 fn image() -> Option<(std::time::SystemTime, u64)> {
     let m = std::fs::metadata(IMAGE).ok()?;
@@ -777,6 +887,35 @@ mod tests {
             let e = steps(bad).unwrap_err();
             assert!(e.contains("not understood") && !e.contains('\x1b'), "{e}");
         }
+    }
+
+    #[test]
+    fn packages_are_handed_over_whole_by_link_and_by_copy() {
+        let dir = std::env::temp_dir().join(format!("rang-hand-over-{}", std::process::id()));
+        let refused = |_: &Path, _: &Path| Err(std::io::Error::from(std::io::ErrorKind::CrossesDevices));
+        let linked = |from: &Path, to: &Path| std::fs::hard_link(from, to);
+        let ways: [&dyn Fn(&Path, &Path) -> std::io::Result<()>; 2] = [&linked, &refused];
+        for way in ways {
+            let _ = std::fs::remove_dir_all(&dir);
+            let (from, to) = (dir.join("from"), dir.join("to"));
+            for (file, text) in [("from/a-1.0a.apk", "all of a"), ("from/b-1.0b.apk", "all of b"), ("from/APKINDEX.gz", "index"), ("to/a-1.0a.apk", "all"), ("to/.b-1.0b.apk.ao-tmp", "al"), ("to/.d-1.0d.apk.ao-tmp", "of a package that is not handed over again"), ("to/c-1.0c.apk", "c")] {
+                std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+                std::fs::write(dir.join(file), text).unwrap();
+            }
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            // Twice: an update that goes on hands over what is there already.
+            for _ in 0..2 {
+                hand_over(&from, &to, way, &mut Io { out: &mut out, err: &mut err, json: false });
+                let mut there: Vec<(String, String)> = std::fs::read_dir(&to).unwrap().flatten().map(|e| (e.file_name().into_string().unwrap(), std::fs::read_to_string(e.path()).unwrap())).collect();
+                there.sort();
+                assert_eq!(there, [("a-1.0a.apk", "all of a"), ("b-1.0b.apk", "all of b"), ("c-1.0c.apk", "c")].map(|(n, t)| (n.to_string(), t.to_string())));
+            }
+            assert!(out.is_empty() && err.is_empty(), "{}", String::from_utf8_lossy(&err));
+            std::fs::remove_dir_all(&to).unwrap();
+            hand_over(&from, &to, way, &mut Io { out: &mut out, err: &mut err, json: false });
+            assert!(String::from_utf8_lossy(&err).contains("a-1.0a.apk: "), "{}", String::from_utf8_lossy(&err));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -824,6 +963,45 @@ mod tests {
         assert!(!b.late);
         b.add(now, &[], &BTreeSet::from(["b"]));
         assert!(b.late, "nobody knows what b had");
+    }
+
+    #[test]
+    fn what_another_operation_makes_of_an_update_that_was_cut_off() {
+        let dir = std::env::temp_dir().join(format!("rang-cut-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.clone()));
+        let differs = || Err("it differs".to_string());
+        // No update was cut off: `rang rollback` asks all the same, the others do not even look.
+        assert_eq!((settle(&|| Ok(())), settle(&differs)), (Ok(()), differs()));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!((unfinished("who", &mut Io { out: &mut out, err: &mut err, json: false }), under_way()), (Ok(()), Ok(())));
+        std::fs::create_dir_all(begun().parent().unwrap()).unwrap();
+        std::fs::write(begun(), "x").unwrap();
+        // Something of it is open: the note stays, and the way on is named. Otherwise it goes.
+        assert_eq!(settle(&differs), Err(format!("it differs. {FINISH}")));
+        assert!(FINISH.contains("rang update apply") && begun().exists());
+        assert_eq!(settle(&|| Ok(())), Ok(()));
+        assert!(!begun().exists());
+        // A note that cannot be taken away is not passed over: the next one would go by it.
+        std::fs::create_dir(begun()).unwrap();
+        assert!(settle(&|| Ok(())).is_err_and(|e| e.contains("could not be removed")));
+        TEST_ROOT.with(|r| *r.borrow_mut() = None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_was_there_before_an_update_is_not_its_own() {
+        let db = "C:Q1a=\nP:a\nV:1-r0\nF:etc\nR:a.conf\nF:usr/bin\nR:a\n\nC:Q1b=\nP:b\nV:1-r0\nF:usr/bin\nR:b\n\n";
+        let mut begin = Begun::new([b"motd".to_vec()].into(), db);
+        begin.add(db, &[], &["a"].into());
+        assert!(begin.had(&pkgs_of(db).unwrap()));
+        assert!(!begin.had(&pkgs_of(&db.replace("1-r0", "2-r0")).unwrap()) && !begin.had(&[]));
+        // `a` is what the update is about; `b` it leaves alone.
+        assert!(begin.older("/etc/motd") && begin.older("/usr/bin/b"));
+        assert!(!begin.older("/etc/a.conf") && !begin.older("/etc/group") && !begin.older("/usr/bin/a"));
+        // Nobody wrote down all that there was.
+        begin.late = true;
+        assert!(!begin.older("/usr/bin/b"));
     }
 
     #[test]

@@ -187,7 +187,7 @@ never asks for root.
 
 ### D11.4 Update flow (client side; hosting in D11.5)
 - **Rewritten by ruling 1.24/X21.5: `rang update` is now a thin wrapper over `apk`, not a manifest-driven A/B updater.**
-  `rang update check|apply|status` (no `rollback`: there is no slot to roll back to, apk's own downgrade is best-effort, 09 R09.10)
+  `rang update check|apply|status` (no `rollback` of its own: there is no slot to roll back to; the packages before an update are a generation of `rang rollback`, D05.12)
   maps to `apk update` + `apk upgrade --simulate` (check) and `apk upgrade` (apply) against the two repositories in
   `/etc/apk/repositories`: Alpine's pinned branch and the project's own repo on whichever channel branch is selected (09 D09.13,
   02 D02.11). A timer (cron, area 3) still runs `check` daily with jitter and only notifies (`rang status`); `apply` is still an
@@ -232,7 +232,9 @@ never asks for root.
     sync the directory: nothing there is relied on after a power cut.) A note that cannot be read stops `apply`. One that is
     damaged does not, but what it leaves unaccounted for in `/etc` is named, not committed, and the end is 1; so it is when the
     end cannot be written down. The test kills apk, which shows that the note is sufficient; that it survives a power cut rests
-    on the sync calls, and is not tested.
+    on the sync calls, and is not tested. Killed alone, `rang` leaves an apk that works on, out of the directory with the
+    packages: `apply` waits for it before it touches that directory, the note or anything it compares with. If that apk has done
+    the whole list by then, it is recorded without another question. What the other operations do meanwhile is in 05 D05.12.
   - A restart is asked for when the installed kernel is not the running one, or the boot image was made again. A new kernel
     without a new boot image is an exit status of its own (5): kernel-hooks never fails apk.
   - `status` works without network and root: the last update, one that was cut off, a restart that is due. Not what `apk policy`
