@@ -1,2 +1,2 @@
-# T08.21: Validate the original wallpaper sources and exports on the host.
+# T08.21, T08.23: the wallpapers are what their generator writes (its tests and --check run in ./build.sh wallpaper), and fit their frame.
 python3 test/wallpaper.py
