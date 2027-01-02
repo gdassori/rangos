@@ -29,8 +29,8 @@ command -v docker >/dev/null || { echo "FAIL - docker not found: os-verify canno
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-# The build step itself, before it is relied on: `os_verify` of build.sh runs where the
-# shell's errexit is off (`os_verify || rc=$?`), so a failing step must stop it by hand, and
+# The build step itself, before it is relied on: `os_verify` of build.sh is called
+# plainly under `set -eu` (F62; test/build-guard.sh checks that call), so a failing step stops it, and
 # no failure may leave the binary of an earlier build for the checks below to pass on. The
 # function is taken out of build.sh and run here with stand-ins for its commands; <failing>
 # is the one that fails.
@@ -48,7 +48,7 @@ build_step() {
   [ "$1" = none ] || printf '#!/bin/sh\nexit 1\n' > "$fx/bin/$1"
   chmod +x "$fx/bin"/*
   echo stale > "$fx/out/bin/os-verify"
-  out=$(cd "$fx" && PATH="$fx/bin:$PATH" sh -c '. ./fn.sh; rc=0; os_verify || rc=$?; exit $rc' 2>&1)
+  out=$(cd "$fx" && PATH="$fx/bin:$PATH" sh -euc '. ./fn.sh; os_verify' 2>&1)
   rc=$?
   have=$(cat "$fx/out/bin/os-verify" 2>/dev/null || echo none)
   if [ "$2" = pass ]; then
