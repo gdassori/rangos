@@ -140,7 +140,7 @@ told "a PCI device no driver takes is named" "not known: wireless network PCI F0
 told "a USB device no driver takes is named" "not known: device USB F00D:BEEF, no driver"
 told "a Bluetooth adapter with an unknown chip is named" "not known: Bluetooth USB F00D:0001, driver btusb"
 told "a device whose files are in no package is named, with a file" "no package: device USB 0586:340F, driver zd1211rw, asks for zd1211/"
-told "audio that can use sof-firmware is named, and the package not picked" "not picked: multimedia PCI 8086:51C8, driver snd_sof_pci_intel_tgl, can use sof-firmware"
+told "audio that needs sof-firmware is named, and the package left to the desktop" "with the desktop: multimedia PCI 8086:51C8, driver snd_sof_pci_intel_tgl: sof-firmware"
 told "a device that is neither PCI nor USB is named" "not known: device sdio:c07v02D0d4329"
 told "a processor vendor without microcode is named" "not known: processor CentaurHauls"
 told "a file no package has, asked for by a driver of the medium, is named with its device" "not known: network PCI F00D:D00D, no driver of linux-lts $(sed -n 's/^# branch.* kernel=\([^ ]*\) .*/\1/p' $MAP) takes it; driver vendor_net of this medium asks for nobody/has/this.fw"
