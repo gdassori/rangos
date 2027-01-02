@@ -257,8 +257,22 @@ design (9, 6); views (7).
 - Shown: `test/rollback-cut.sh` cuts an ext4 off at many points (its shutdown ioctl), and
   `test/rollback.sh` a VM, once. Not shown: a disk that loses what it reported as written; a cut
   while musl or busybox is replaced, after which the machine may not start.
-  Known limit: stopped in the instant git's index is locked, root has to remove
-  `/etc/.git/index.lock` first; the message says so.
+- An operation stopped while it records its change (F94; `cli/src/pkg/settle.rs`): the next
+  `ao`, `rang apply`, `rang update apply`, `rang rollback`, `rang generations`, `os-try-gc` or
+  `ao-priv etc-commit` ends it first; the question of `rang priv` only names it. A lock
+  on git's index is ours only if it is the same file as `/etc/.git/index.ao`, which we make
+  first and link it to; every other one is left alone and named. If the commit was ready (a
+  note says which branch, from which to which), branch and index move to it, with what somebody
+  had staged; if not, only our lock goes. If ours was removed by hand meanwhile, or the branch
+  went elsewhere, or HEAD names another one now, even at the same commit, nothing is touched and
+  the message says what to type; `rang generations` still shows its list then, ends with 1 and
+  leaves the note of a rollback. Our lock is looked at once more right before it becomes the
+  index, also in an operation that was not stopped. `rang diff` repairs nothing. What HEAD names is compared once
+  more when git has its lock on HEAD, so it holds up to the move.
+- A program we start may outlive us when we are killed. So a file that one writes (the index a
+  commit is built in, the copy of git's index, the indexes of apk) has a name with the process id
+  and something random, never used again; a late one writes what nobody reads, and the next
+  operation removes it. Only the git that moves the branch is waited for, by its flock.
 - `/etc`: every path of the generation is written, but for the files of X22, `.gitignore` and
   what somebody else changed meanwhile (named). In `shadow` and `gshadow` whole lines come
   (locked, and named) or go. git keeps no modes: a file on the disk keeps its own, one that
