@@ -1050,7 +1050,7 @@ rootfs() {
   # What the installed system has in common with the hardware variants (T11.21): the installer
   # copies it to the disk from here, whichever variant it runs on. Any other file of
   # overlay-hw/ is for the medium only.
-  for p in etc/NetworkManager etc/iwd etc/conf.d etc/network etc/elogind etc/init.d etc/sysctl.d etc/udev; do
+  for p in etc/NetworkManager etc/iwd etc/conf.d etc/network etc/elogind etc/init.d etc/sysctl.d etc/udev usr/local/share/dbus-1; do
     mkdir -p "$OUT/rootfs/usr/share/os/installed/$p" &&
       cp -R "overlay-hw/$p/." "$OUT/rootfs/usr/share/os/installed/$p/" || die "cannot copy overlay-hw/$p"
   done
@@ -1109,7 +1109,7 @@ rootfs() {
   ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/installer-wifi" || return 1
   # disks-wait (F120): rang again, for the service os-data. Not on the installed system either.
   ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/disks-wait" || return 1
-  # iwd-wait (F126): rang again, for the service networkmanager, here and on the disk.
+  # iwd-wait (F126): rang again, for the service iwd, here and on the disk.
   ln -sf /usr/bin/rang "$OUT/rootfs/usr/libexec/os/iwd-wait" || return 1
   # What makes the boot image of the installed system (T02.18, D02.9): the installer copies
   # it there and runs it; nothing on the live medium calls it. Not a file of overlay/, which

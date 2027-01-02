@@ -1,0 +1,7 @@
+# In the place of the package's file, which is for systemd and fails here at once: NetworkManager,
+# which asks for iwd once, then had no Wi-Fi until it was started again (F126, D03.5). This one
+# starts nothing either, but the bus waits until the service iwd is there, 25 s at most.
+[D-BUS Service]
+Name=net.connman.iwd
+Exec=/bin/true
+User=root

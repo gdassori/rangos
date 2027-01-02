@@ -72,7 +72,7 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   has no cfg80211 (measured, spike S2: `iwd [stopped]`, harmless, disabled on core-vm).
 - **As built (T03.9), core-hw and desktop, live medium.** Started: `sysinit` devfs, dmesg, udev,
   udev-trigger; `boot` modules, hwclock (D03.6; syslog needs a clock service), hostname, sysctl,
-  bootmisc, seedrng, `os-data`; `default` syslog, klogd (D03.8), dbus, elogind, iwd, networkmanager,
+  bootmisc, seedrng, `os-data`; `default` syslog, klogd (D03.8), dbus, elogind, networkmanager, iwd,
   chronyd, `os-netstate` (T08.2), os-ready, and bluetooth on desktop. `networking` (ifupdown-ng) is not enabled there:
   NetworkManager has the interfaces alone. The wired interface is `eth0`: eudev has no rule that
   renames network interfaces. greetd is on the installed system only (T08.1), where init starts it
@@ -85,8 +85,8 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   medium: an install from core-vm gives the same system as one from core-hw. `sysinit` devfs,
   dmesg, udev, udev-trigger (eudev, D03.2: NetworkManager needs it; no mdev, no hwdrivers); `boot`
   modules, sysctl, hostname, bootmisc, seedrng, hwclock; `default` syslog, klogd, dbus, elogind,
-  iwd, networkmanager, chronyd. `networking` is not enabled. The configuration is
-  `overlay-hw/etc/{NetworkManager,iwd,conf.d,network}`: build.sh puts it in every variant's image
+  networkmanager, iwd, chronyd. `networking` is not enabled. The configuration is
+  `overlay-hw/etc/{NetworkManager,iwd,conf.d,network}` and `overlay-hw/usr/local/share/dbus-1`: build.sh puts it in every variant's image
   under `/usr/share/os/installed`, the installer copies it from there. The one difference D03.8
   asks for is in the file itself: `conf.d/syslog` gives a ring in memory when the root is in
   memory, and `/var/log/messages` (2 MiB, 8 older files) when it is on a disk.
@@ -370,16 +370,28 @@ Variants used below: **core-vm** (linux-virt, QEMU harness and CI, no firmware),
   leaves), and a second nmcli gets it on its stdin. The echo is off from the start to the end, and what is typed and not read is dropped.
   A time-out and a network that is not in reach have words of their own. One that has gone since the last scan
   is refused by NM in the same words as a wrong password. `nmcli --ask` in a shell is as it was.
-- **NM starts when iwd is on the bus** (F126: `start_pre` in `/etc/conf.d/networkmanager` runs `iwd-wait`, another
-  name of `rang`, on the medium and the disk). NM (1.58.1) asks for iwd once, when it has a Wi-Fi interface. If iwd is not on the bus then, there
-  is no Wi-Fi until NM is started again, also on a machine with one radio, and OpenRC starts iwd first but
-  does not wait for it. In emulation, with iwd 1 to 5 s late: Wi-Fi lost in 9 of 9 starts, in none of 12
-  with the wait. It ends after 10 s, with a line in the log. Without a radio, or when iwd does not run, it is
-  skipped. (Measured with the same wait as a shell function of up to 50 tries.) What that added to the start of NM in the usual order, medians of 12 in turns, emulated on a busy
-  machine: 1.95 s for 1.71 s with a radio, 1.44 s for 1.46 s without one.
-  iwd that dies and is started again is found by NM itself. Not covered: iwd is dead when NM first asks and
-  is started later; then NM has to be started again (`rc-service networkmanager restart`). To close it, iwd's
-  service would have to restart NM, which takes the wired link down as well; not done.
+- **NM starts first, and iwd when NM has asked for it (F126, F182, measured 2027-01-03, NM 1.58.1, GLib 2.90.2, iwd 3.12).**
+  - F126: NM asks for iwd once, when it has a Wi-Fi interface. The package of iwd has a file for the bus that is for systemd
+    (`Exec=/bin/false`): without an iwd NM was told an error at once, and there was no Wi-Fi until NM was started again. Our
+    file of that name in `/usr/local/share/dbus-1/system-services`, which the bus reads before `/usr/share`, has
+    `Exec=/bin/true`: the bus lets NM wait until iwd is there, 25 s at most.
+  - F182: GLib asks for iwd's list of objects in a thread of its own (`initable_init`, `gio/gdbusobjectmanagerclient.c`), and
+    the main thread of NM takes the signals meanwhile. `signal_cb` drops a change of an object that the thread has not put into
+    its table yet. So if iwd goes to `connected` after it has sent the list and before the thread has read it, NM
+    keeps `connecting`, and `act_stage2_config` (`nm-device-iwd.c`) waits for the change without a limit of time. With iwd started first,
+    and NM after a delay of about 80 ms, aimed at the moment: 7 of 259 starts stayed there. In all seven the list was sent 0.4 to 2.4 ms
+    before `connected`. With the two services just started one after the other: 2 of 85, and with
+    the processors busy 0 of 25, iwd being connected long before NM asked.
+  - So `/etc/conf.d/iwd` puts iwd after NM (its package has it before), and its `start_pre` runs `iwd-wait`, another name of
+    `rang`, until NM has its name on the bus: NM takes that after it has asked for iwd. Then the list is sent as soon as iwd
+    is on the bus, before iwd has looked for a network: about 90 ms or more before `connected` in 140 of 140 starts, also with the
+    processors busy, and none of them was lost. The wait ends after 10 s, with a line in the log; without a radio there is none.
+  - Left: NM restarted by hand while iwd is joining can still miss it (read in the source, not tried). The place
+    to close it is GLib, or NM, which could ask for the state once more when it has the list. And whatever asks for iwd on the bus while it
+    does not run waits up to 25 s for the error.
+  - iwd that dies and is started again is found by NM itself. Not covered: iwd comes later than 25 s after NM first asked; then NM has to
+    be started again (`rc-service networkmanager restart`). To close it, iwd's service would have to restart NM, which
+    takes the wired link down as well; not done.
 - **Two radios** (open, F122, iwd 3.12): iwd deletes the interface the driver made for a new radio and makes
   `wlan<number of the radio>` itself. If a second radio is registered between the two and gets that name,
   iwd fails ("NEW_INTERFACE failed") and the first radio has no interface until iwd is started again.

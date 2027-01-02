@@ -20,7 +20,7 @@
 #   - the installer's wizard lists the networks and joins the selected one (WPA3), also after a
 #     mistyped passphrase;
 #   - what the installer carries over to the disk is enough to join by itself at a first start,
-#     also when iwd is slow to start (F126);
+#     also when iwd is slow to start (F126), and NetworkManager asks for iwd before iwd runs (F182);
 #   - the passphrase, a random one, is on no command line and in no log.
 # hostapd, dnsmasq and iw (test/wifi.lock) and the modules the image does not have, from the
 # package of its own kernel, come on a second disk; the image is the one that ships. It has no
@@ -92,11 +92,11 @@ if [ "${1:-}" = guest ]; then
 	close() { tm kill-server; rm -f /tmp/right /tmp/wrong; }
 	show() { screen | sed -e '/^$/d' -e 's/^/  | /'; }
 
-	# In the order of a boot with one radio: its driver, iwd, NetworkManager. With iwd running, the
+	# In the order of a boot with one radio: its driver, NetworkManager, iwd. With iwd running, the
 	# kernel may give radio 1 the name wlan0 in the moment between iwd's deleting that of radio 0
 	# and making it anew; iwd then fails and leaves radio 0 without an interface (F122, D03.5).
 	wifi_stop() { rc-service -q networkmanager stop; rc-service -q iwd stop; }
-	wifi_start() { rc-service -q iwd start; rc-service -q networkmanager start; }
+	wifi_start() { openrc -q; }
 	wifi_stop
 	cp -R modules/* "/lib/modules/$(uname -r)/" && depmod -a && modprobe mac80211_hwsim radios=2
 	mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
@@ -245,11 +245,13 @@ if [ "${1:-}" = guest ]; then
 	# As at a boot, the driver's interface is there: iwd's own went with iwd, and without one
 	# NetworkManager would not ask for iwd.
 	kit iw phy phy0 interface add wlan0 type managed
-	# iwd is slow, and NetworkManager asks for it once, so its service has to wait (F126): in the place
+	# iwd is slow, and NetworkManager asks for it once, so the bus has to let it wait (F126): in the place
 	# of iwd is a program that becomes the real one late (test/guest-check/src/lateiwd.rs).
 	mkdir /usr/libexec/late && mv /usr/libexec/iwd /usr/libexec/late/ && cp guest-check /usr/libexec/iwd
 	wifi_start
 	check "with these files alone it joins by itself, though iwd comes 2 s late" within 120 joined "$net3" 2
+	mv /usr/libexec/late/iwd /usr/libexec/iwd
+	./guest-check wifi-starts "$user" 1 "$net3" "$R/lib/ld-musl-x86_64.so.1" --library-path "$R/usr/lib" "$R/usr/sbin/iw" || fail=1
 
 	echo "== the passphrase"
 	check "the command lines were looked through, and none has it" [ "$(wc -l < looked)" -gt 20 -a ! -e on-argv ]

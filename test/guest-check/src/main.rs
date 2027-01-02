@@ -22,7 +22,7 @@
 //! - `catalog` (F148, test/view-root.sh): the catalogue of the commands on an installed disk; see `catalog`;
 //! - `licences` (F183, test/view-root.sh): the licence texts of the crates on an installed disk; see
 //!   `licences`, which test/licences.rs has for the images;
-//! - `wifi-...` (F116, test/wifi.sh): a Wi-Fi link that is lost, and a refused passphrase; see `wifi`.
+//! - `wifi-...` (F116, F182, test/wifi.sh): a Wi-Fi link that is lost, a refused passphrase, and the start of the services; see `wifi`.
 //!
 //! Under the name `iwd` it checks nothing: it is an iwd that is slow to start (F126, test/wifi.sh);
 //! see `lateiwd`.
@@ -129,6 +129,7 @@ fn main() -> ExitCode {
         "licences" => installed_licences(&mut report),
         "wifi-lost" => wifi::lost(&m, &mut report, more),
         "wifi-refused" => wifi::refused(&m, &mut report),
+        "wifi-starts" => wifi::starts(&m, &mut report, more),
         _ => return usage(),
     };
     // What could not be done at all: then there is no check of it.

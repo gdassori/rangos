@@ -12,7 +12,7 @@ fn main() -> ExitCode {
     // `os-diskwatch`, the disk-full watcher cron runs (T04.6), `os-battery`, that of the battery
     // (F106), `power-priv`, the root half of `rang power` and `rang brightness` (T03.4), `installer-wifi`, which joins Wi-Fi networks
     // and carries them over for the installer (T03.1), `disks-wait`, which the service of the data
-    // disk waits with (F120), `iwd-wait`, which the service of NetworkManager waits with (F126), the
+    // disk waits with (F120), `iwd-wait`, which the service of iwd waits with (F126), the
     // two of `rang priv` (T06.2): the daemon `os-privd`, and
     // `os-priv-prompt`, which asks its questions; and `os-rescue`, the live-USB rescue path (T04.14).
     let name = name.rsplit('/').next().unwrap_or_default();

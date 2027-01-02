@@ -1,11 +1,11 @@
-//! `iwd-wait` (F126, D03.5): NetworkManager starts when iwd is on the bus. Another name of `rang`
-//! (`bin/rang.rs`), for `start_pre` in `/etc/conf.d/networkmanager`, on the medium and the disk.
+//! `iwd-wait` (F126, F182, D03.5): iwd starts when NetworkManager has asked for it. Another name of
+//! `rang` (`bin/rang.rs`), for `start_pre` in `/etc/conf.d/iwd`, on the medium and the disk.
 //!
-//! With a Wi-Fi radio in the machine, NetworkManager asks for iwd on D-Bus once. If iwd is not there
-//! yet, there is no Wi-Fi until NetworkManager is started again, and OpenRC, which starts iwd first,
-//! does not wait for it to be there. Without a radio, or when iwd does not run, nothing waits.
+//! NetworkManager asks for iwd on D-Bus before it takes its own name there, and the bus lets it wait
+//! for iwd. Then it has iwd's list of objects before iwd can have joined a network: one that is joined
+//! while it reads the list it misses. Without a radio, or without NetworkManager, nothing waits.
 //!
-//! Exit status: 0, whatever came of it: NetworkManager starts all the same, for the wired network.
+//! Exit status: 0, whatever came of it: iwd starts all the same.
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -22,7 +22,7 @@ const ON_BUS: [&str; 7] = [
     "--reply-timeout=2000",
     "/org/freedesktop/DBus",
     "org.freedesktop.DBus.NameHasOwner",
-    "string:net.connman.iwd",
+    "string:org.freedesktop.NetworkManager",
 ];
 
 pub fn run(args: &[String], err: &mut dyn Write) -> u8 {
@@ -44,21 +44,16 @@ pub fn run(args: &[String], err: &mut dyn Write) -> u8 {
 fn wait(expected: &mut dyn FnMut() -> bool, on_bus: &mut dyn FnMut() -> bool, elapsed: &mut dyn FnMut() -> Duration, pause: &mut dyn FnMut(), err: &mut dyn Write) {
     while expected() && !on_bus() {
         if elapsed() >= AT_MOST {
-            let _ = writeln!(err, "iwd is not on the bus after {} s: there may be no Wi-Fi until this service is started again", AT_MOST.as_secs());
+            let _ = writeln!(err, "NetworkManager is not on the bus after {} s: iwd starts all the same", AT_MOST.as_secs());
             return;
         }
         pause();
     }
 }
 
-/// Is there a radio, and an iwd that runs? A program that starts iwd under its name counts.
+/// Is there a radio, and has the service of NetworkManager been started?
 fn expected(root: &Path) -> bool {
-    let filled = |dir: &str| std::fs::read_dir(root.join(dir)).is_ok_and(|mut d| d.next().is_some());
-    filled("sys/class/ieee80211")
-        && std::fs::read_dir(root.join("proc")).into_iter().flatten().flatten().any(|p| {
-            p.file_name().as_encoded_bytes().first().is_some_and(u8::is_ascii_digit)
-                && std::fs::read(p.path().join("comm")).is_ok_and(|name| name == b"iwd\n")
-        })
+    std::fs::read_dir(root.join("sys/class/ieee80211")).is_ok_and(|mut d| d.next().is_some()) && root.join("run/openrc/started/networkmanager").exists()
 }
 
 fn on_bus(ask: &mut Command) -> bool {
@@ -72,7 +67,7 @@ mod tests {
     use std::cell::Cell;
     use std::fs;
 
-    /// Runs `wait`: iwd is on the bus from the `there`th question on, and ends after `lives` looks.
+    /// Runs `wait`: NetworkManager is on the bus from the `there`th question on, and ends after `lives` looks.
     /// Returns how often it was asked for, and what was said.
     fn waited(there: u32, lives: u32) -> (u32, String) {
         let (asked, looks, clock, mut err) = (Cell::new(0), Cell::new(0), Cell::new(Duration::ZERO), vec![]);
@@ -90,44 +85,37 @@ mod tests {
     }
 
     #[test]
-    fn it_goes_on_as_soon_as_iwd_is_there_and_not_before() {
+    fn it_goes_on_as_soon_as_networkmanager_is_there_and_not_before() {
         assert_eq!(waited(1, 1000), (1, String::new()));
         assert_eq!(waited(30, 1000), (30, String::new()));
     }
 
     #[test]
-    fn it_does_not_wait_for_an_iwd_that_does_not_run_or_has_ended() {
+    fn it_does_not_wait_for_a_service_that_is_not_started_or_has_ended() {
         assert_eq!(waited(5, 0), (0, String::new()));
         assert_eq!(waited(1000, 7), (7, String::new()));
     }
 
     #[test]
-    fn it_ends_with_a_line_when_iwd_hangs() {
+    fn it_ends_with_a_line_when_networkmanager_hangs() {
         let (asked, said) = waited(u32::MAX, u32::MAX);
         assert_eq!(asked, 101);
-        assert!(said.starts_with("iwd is not on the bus after 10 s: ") && said.ends_with("again\n"), "{said}");
+        assert!(said.starts_with("NetworkManager is not on the bus after 10 s: ") && said.ends_with("the same\n"), "{said}");
     }
 
     #[test]
-    fn a_radio_and_a_running_iwd_are_both_needed() {
+    fn a_radio_and_a_started_networkmanager_are_both_needed() {
         let root = std::env::temp_dir().join(format!("iwd-wait-{}", std::process::id()));
         let _ = fs::remove_dir_all(&root);
-        let proc = |pid: &str, comm: &str| {
-            fs::create_dir_all(root.join("proc").join(pid)).unwrap();
-            fs::write(root.join("proc").join(pid).join("comm"), comm).unwrap();
-        };
         assert!(!expected(&root), "nothing there");
         fs::create_dir_all(root.join("sys/class/ieee80211")).unwrap();
-        proc("12", "iwd\n");
+        fs::create_dir_all(root.join("run/openrc/started")).unwrap();
+        fs::write(root.join("run/openrc/started/networkmanager"), "").unwrap();
         assert!(!expected(&root), "no radio");
         fs::create_dir(root.join("sys/class/ieee80211/phy0")).unwrap();
         assert!(expected(&root));
-        for other in ["iwd-wait\n", "iwctl\n", ""] {
-            proc("12", other);
-            assert!(!expected(&root), "{other:?}");
-        }
-        proc("irq", "iwd\n");
-        assert!(!expected(&root), "no process");
+        fs::remove_file(root.join("run/openrc/started/networkmanager")).unwrap();
+        assert!(!expected(&root), "no NetworkManager");
         fs::remove_dir_all(&root).unwrap();
     }
 
