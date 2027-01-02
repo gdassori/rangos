@@ -1,0 +1,2 @@
+# F130, F124: build.sh without its mirror, and next to another build in the same checkout (no VM).
+test/build-guard.sh

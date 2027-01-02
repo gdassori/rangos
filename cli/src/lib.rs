@@ -16,10 +16,11 @@
 //! `rang shot`, `win`, `open` and `clip` (T08.5, `desk`, with root's half `deskd`), `rang net login`
 //! (T08.5, `netlogin`), `ao --deb` with `rang box` (T05.3, `boxes`) and `rang usb` (T11.7,
 //! `usb`).
-//! Four are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
+//! Five are no verbs, but programs of the system under a name of their own (`bin/rang.rs`):
 //! `netstate` is the service `os-netstate` (T08.2), `diskwatch` the watcher cron runs (T04.6),
-//! `installwifi` what the installer does with Wi-Fi networks (T03.1), `iwdwait` what the service of
-//! NetworkManager waits with (F126).
+//! `installwifi` what the installer does with Wi-Fi networks (T03.1), `diskswait` what `os-data`
+//! waits with for the disks of the live medium (F120), `iwdwait` what the service of NetworkManager
+//! waits with (F126).
 use std::ffi::OsString;
 use std::io::Write;
 use std::process::ExitCode;
@@ -34,6 +35,7 @@ mod cnf;
 pub mod desk;
 mod deskd;
 pub mod diff;
+pub mod diskswait;
 pub mod diskwatch;
 pub mod etcown;
 pub mod json;

@@ -185,6 +185,14 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
 
   `PRODUCT_ID` in these paths is substituted at build time (no product name in code). The user name is the one created at
   install (`DEFAULT_USER` is only the default).
+- What is left of it on the live medium (F120, F129, 2027-01-02). `os-data` binds `/home/<user>` to the disk labelled
+  `PRODUCT_ID-data` if there is one. When its first look finds none, `disks-wait` (`cli/src/diskswait.rs`) asks /sys
+  whether a disk is on its way: a controller udev still works on, a USB hub or storage device less than a second old,
+  a port whose device is not configured while the hub is less than two seconds old (a port can stay so for good with
+  nothing in it: seen on a real machine), a storage device whose disks are not there. It waits until nothing is, ten
+  seconds at most, and then `os-data` looks again. Rejected: `udev-settle` at every boot (0.3 s, and it does not cover
+  USB, which goes on after udev is done); a fixed pause. Without the disk the home is in memory, and the account's.
+  Nothing says on the login screen that an earlier boot had the disk: without it there is nowhere to have noted that.
 - Why. One mount, one encryption boundary, one backup definition; bind mounts keep application paths standard so Alpine
   and box software find their files.
 - Rejected: separate partitions per class (rigid; free space not shared); `~/.config` split from `~` (breaks tools);
@@ -323,6 +331,8 @@ USB writer (11), Secure Boot, key management and secret handling policy (09), wh
 - Which disk is erased (F141, 2026-12-28, `test/boot-medium.sh`, `test/usb-stick.sh`). `os-data-init` first asks whether the disk is the medium
   the system was booted from, and `installer disks` asks it the same. Three answers: it is; everything there is to look at was read and
   it is not; it cannot be told, with the reason. Only the second one lets a disk be offered and erased.
+  - A disk of which it cannot be told is no row of `installer disks`; stderr names it with the reason, and the disk step has the line
+    "Cannot be chosen" for it (F145, 2027-01-02), so that somebody with a damaged disk sees that it was found and why it is not offered.
   - With the EFI variable `LoaderDevicePartUUID`: is that GUID in the main GPT or in its backup? Both are read by the script itself. A disk
     without a GPT, or with a damaged one, is a plain no. Without the variable: every partition the kernel has is read at its start, a FAT is mounted
     read-only and its boot loaders are read to the end. A partition that cannot be read or a FAT that is broken then means "cannot be told".
