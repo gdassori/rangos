@@ -60,7 +60,7 @@ referenced under Interfaces), the boot mechanics (02), the LUKS layout (04), vie
   | **SB machine keys** (PK, KEK, db) | generated on the machine at install, private halves in `/etc/PRODUCT_ID/secrets/` (root 0600, path renamed from `/data/secrets/` by 04's D04.14); `secureboot-hook`'s own default path (`/etc/uefi-keys/db.{crt,key}`) is pointed at them by `signing_cert`/`signing_key` in `/etc/kernel-hooks.d/secureboot.conf` (02 D02.9) rather than moved | life of the install | the user's own authority; **re-signs the installed system's one UKI automatically on every kernel upgrade, via `secureboot-hook`** (D09.4, D02.9), superseding D09.7's hand-rolled "local rebuild" path below |
 
   Rotation: the root key signs a new `trust.json` every 90 days listing the new CI subkey (new `epoch`); the old subkey stays valid until its `not_after`. Revocation: a new bundle with the
-  key ID in `revoked` and a higher `epoch`; clients keep the highest `epoch` they have seen (`/data/state/trust-epoch`) and refuse lower ones. Root rotation: a new root public key is announced in a
+  key ID in `revoked` and a higher `epoch`; a client that remembers the highest `epoch` it has seen refuses lower ones (`os-verify --record` keeps it in `/var/lib/<id>/os-verify`; `usb.sh` remembers none, 11 D11.2). Root rotation: a new root public key is announced in a
   bundle signed by the **old** root and published out-of-band (website, repo tag, release notes); the installer ships both for one release. Root compromise: new root, announced out-of-band, all users re-trust by
   reinstall (documented as the worst case, procedure in T09.7).
 - Why. An offline root plus short-lived online keys is the minimum that bounds a CI compromise without forcing the owner to sign every nightly build. Epoch + revoked list gives revocation without a PKI online service.
@@ -94,8 +94,10 @@ referenced under Interfaces), the boot mechanics (02), the LUKS layout (04), vie
 ### D09.6 Update verification and anti-rollback
 - **Narrowed by ruling 1.24/X21.5 to the ISO release only.** There is no installed-system manifest any more (D09.14): day-to-day
   updates are `apk upgrade` against Alpine's signed index plus the project's own signed repo (D09.13), with no custom anti-rollback
-  floor beyond what `apk` itself provides. Everything below describes the ISO's own release manifest (still useful: it is what the
-  installer and the USB writer verify before writing media, 11 D11.5), not a per-machine update check.
+  floor beyond what `apk` itself provides.
+- **And there is no manifest of the ISO either (11 D11.5, as built):** the release has the signed `SHA256SUMS`. The decision below is
+  kept as the record of what was planned. `os-verify` (T09.1) reads that format; no release writes it. Where the text says
+  `/data/state/`, `os-verify` keeps `rollback-floor` and `trust-epoch` in `/var/lib/<id>/os-verify` (or `--state-dir`).
   The USB writer checks `SHA256SUMS` (there is no manifest, D11.5) by a key of the trust bundle, and that by the root key it has in it (11 D11.2).
 - Decision. 09 owns the one manifest format (00-conflicts C8); 11 hosts it and 02's on-ESP copy cites it, neither
   invents its own fields or file names. File name, settled here: one file per channel, `<channel>.json` (`stable.json`,

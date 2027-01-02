@@ -1,7 +1,8 @@
 #!/bin/sh
-# Usage: test/launcher-spike.sh
+# Usage: test/launcher-spike.sh [console] [packages]     (both without a word)
 # T08.12 (D08.10), a measuring spike: boots out/$PRODUCT_ID.efi (build it first) twice with a
-# NIC (NET=1) and runs one part of test/launcher-spike-guest.sh in each guest:
+# NIC (NET=1) and runs one part of test/launcher-spike-guest.sh in each guest. CI runs the first
+# (F57); the second measured the candidates once, for D08.10, and is run by hand to do it again:
 #   console    the ten glyphs of D08.10 on vt1 with the kernel's font and with the console
 #              font of D03.7, the 16-colour palette escape, the bytes of Alt+Enter;
 #   packages   installed size, dependencies and download of the launcher candidates
@@ -20,7 +21,7 @@ export CMD_TIMEOUT=${CMD_TIMEOUT:-300}
 
 guest=$(cat "$TESTDIR/launcher-spike-guest.sh")
 fail=0
-for part in console packages; do
+for part in ${*:-console packages}; do
 	rc=0
 	# The guest script travels as the command itself (qemu.py feeds it base64-encoded).
 	"$TESTDIR/run.sh" "set -- $part
