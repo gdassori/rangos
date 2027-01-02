@@ -1194,7 +1194,7 @@ sway starts the launcher at session start and toggles it with the launcher key; 
 
 ### T08.19 Launcher surface skin: layer surface, spike then build (D08.10) [M5]
 The desktop skin of D08.10: a layer surface drawn in software, with the card, the fin and the motion of the mock-up; a spike first, and the foot-hosted skin stays if the budgets are missed (new 2026-12-25, ruling 1.36). Detail and decisions: `plan/design/08-session-ui.md` (D08.10).
-- Status: [ ]
+- Status: [~] OpenCode, branch task/T08.19 (GUI-120). 2027-01-02: the owner allows one more CI attempt and asks the orchestrator to help (ruling 1.52). Before the push the correction is read and run in a VM by the orchestrator. dd3048f merges with the main of today without a conflict, also with PR 149, and the 125 unit tests of the launcher pass on it; so it does not wait for PR 149 any more.
 - Depends: T08.18, T08.6
 - Done-check: spike: a layer surface that draws the card and takes the keyboard runs under headless sway in QEMU; binary size and RSS (`ps -o rss=`) are recorded in D08.10. Build: with a fullscreen foot open, `rang launcher show` followed by `grim` gives a PNG in which the card's pixels are present at the centre (a fixed-point colour check against the palette's card colour, in `os-dark` and `os-light`), and `swaymsg -t get_tree` shows no new window node (it is a layer surface); `rang launcher bench --show` reports key to first frame <= 50 ms; `stat -c %s` of the skin's binary or library <= 6291456 and RSS while shown <= 40000 kB; the two screenshots are added to the published report. If a budget is missed: the task ends with the foot-hosted skin still the default, the numbers in D08.10, and a finding.
 - Out of scope: icons; blur behind the card; any GL path; changing the rows or keys (they are the core's).
@@ -1234,7 +1234,7 @@ The owner asked for it on 2027-01-01 (ruling 1.50): the theme is the hive, and e
 
 ### T08.24 The Raft look: launcher, views, question, notifications (ruling 1.51) [M5]
 The interface in the shapes the owner chose: rounded bodies that touch, pill rows, no lines. Numbers: the sheet of T08.23, to be taken into D08.10 and D07.4 with this task.
-- Status: [ ] waits for the owner's yes to the cleaner drawing (T08.23).
+- Status: [ ] waits for the owner's yes to the cleaner drawing (T08.23). Ruling 1.52: drawn by Fable, built by Codex.
 - Depends: T08.23, T08.19, T07.7
 - Done-check: under headless sway, `grim` pictures of the launcher (surface skin), a view, its confirmation and a notification, in dark, light and high contrast, show the shapes of D08.10: fixed points inside and outside the rounded corners have the colour of the surface and of what is behind it; a focused and an unfocused view differ without colour alone; the contrast check of T08.20 covers every new pair; the budgets of T08.19 and T07.7 hold; the launcher in foot and the text console work as before.
 - Out of scope: rounded terminals or sway borders; blur; the nests of later releases; a bar.
