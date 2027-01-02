@@ -1331,6 +1331,28 @@ install_theme() {
 	chmod 644 "$copy"
 }
 
+# install_views (D07.8): the views of the product, copied from this medium. The same rules.
+install_views() {
+	views=/usr/share/$PRODUCT_ID/views
+	[ -d "$views" ] || die "no $views on this medium (it is part of the image)"
+	share=$target/usr/share/$PRODUCT_ID
+	if [ ! -d "$share" ]; then
+		mkdir -p "$share" || die "cannot create $share"
+		chown 0:0 "$share"
+		chmod 755 "$share"
+	fi
+	mkdir -p "$share/views" || die "cannot create $share/views"
+	chown 0:0 "$share/views"
+	chmod 755 "$share/views"
+	for f in "$views"/*.view; do
+		copy=$share/views/${f##*/}
+		rm -f "$copy"
+		cp "$f" "$copy" || die "cannot copy $f to $copy"
+		chown 0:0 "$copy"
+		chmod 644 "$copy"
+	done
+}
+
 # install_commands (T05.6, D05.6): what the lookup for a command that is not found
 # (`ao which`) needs on the installed system, copied from this medium: the commands
 # database, /usr/share/<product id>/commands, and the two files that make a shell call the
@@ -1606,6 +1628,7 @@ install_ao() {
 	chmod 755 "$target/usr/libexec/os/os-launcher"
 	install_agent_defs
 	install_theme
+	install_views
 
 	printf '%s\n' "$MIRROR/$BRANCH/main" "$MIRROR/$BRANCH/community" > "$target/etc/apk/repositories"
 

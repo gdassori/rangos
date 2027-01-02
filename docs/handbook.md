@@ -234,8 +234,9 @@ verification mechanism.
 ## Views and command discovery
 
 Rang OS uses small task-oriented views drawn by `vw`, on the desktop by
-`vw-gui`. The launcher can list known views; Enter on a view opens it. An installed system does not yet
-come with a set of views: create or add your own before expecting those rows.
+`vw-gui`. The launcher lists them; Enter on a view opens it. Five come with
+the system: `disk`, `processes`, `services`, `syslog` and `wifi`. A view of
+your own with the same name is opened in place of one of these.
 
 To discover useful commands before writing a view, first build your user
 catalogue (an installed system does not ship a ready-made catalogue):

@@ -242,32 +242,15 @@ DESKTOPSETUP
 	# "smoketest" above is a placeholder: the graphical smoke test runs as the installer's own
 	# $DEFAULT_USER account (recipe.conf), never a separate user (uid 1000 collision).
 	desktop_setup=$(printf '%s' "$desktop_setup" | sed "s/smoketest/$DEFAULT_USER/g")
-	# F66: the view steps of the driver (the two files, in place of their placeholder line),
-	# and the views they show. The installer puts `vw` on the disk; the live image ships no
-	# view files, so the smoke test brings its own: two of views/examples and the processes
-	# view of the showcase (the example one asks `ps` for a column the base `ps` lacks).
+	# F66: the view steps of the driver (the two files, in place of their placeholder line). They
+	# show views of the product, which the installer puts on the disk with `vw`.
 	desktop_setup=$(printf '%s\n' "$desktop_setup" | awk -v a="$TESTDIR/view-wait.sh" -v b="$TESTDIR/smoke-views-guest.sh" '
 		$0 == "@SMOKE_VIEWS@" { while ((getline l < a) > 0) print l; while ((getline l < b) > 0) print l; n++; next }
 		{ print }
 		END { exit n != 1 }') || { echo "mkinstalled: could not put the view steps into the smoke driver" >&2; exit 1; }
-	view_files="mkdir -p /mnt/usr/local/share/smoke-views"
-	for v in "$ROOT/views/examples/services.view" "$ROOT/views/examples/disk.view" \
-		"$TESTDIR/fixtures/showcase/processes.view"; do
-		[ -s "$v" ] || { echo "mkinstalled: no $v" >&2; exit 1; }
-		view_files="$view_files
-cat > /mnt/usr/local/share/smoke-views/$(basename "$v") <<'SMOKEVIEW'
-$(cat "$v")
-SMOKEVIEW"
-	done
-	# F80: what the film of the run needs besides. Two of the same views go where `vw run`
-	# finds them by name: the views of the user.
+	# F80: what the film of the run needs besides.
 	desktop_setup="$desktop_setup
-$view_files
-DEFAULT_USER=$DEFAULT_USER
-film_views=/mnt/home/$DEFAULT_USER/.local/share/$PRODUCT_ID/views
-$(cat "$TESTDIR/film-disk-guest.sh")
-cp /mnt/usr/local/share/smoke-views/services.view /mnt/usr/local/share/smoke-views/processes.view \"\$film_views/\"
-chroot /mnt chown -R $DEFAULT_USER:$DEFAULT_USER /home/$DEFAULT_USER"
+$(cat "$TESTDIR/film-disk-guest.sh")"
 	desktop_report_extra=$(cat <<'DESKTOPREPORT'
 if [ -x /usr/local/bin/smoke-driver.sh ]; then
 	# The network is the installed system's own (NetworkManager, T11.21; it brings lo up too).
