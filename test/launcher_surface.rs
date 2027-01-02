@@ -232,6 +232,28 @@ impl Serial {
         }
         Err(format!("could not read {path} whole over serial: {last}"))
     }
+
+    /// Reads a picture of the whole screen, a file of grim's `-t ppm`. It is packed in the guest:
+    /// its 3 MB take more than a minute over the serial line, and do not arrive whole (F123).
+    fn read_picture(&mut self, path: &str) -> Result<check::Picture, String> {
+        let said = self.run(&format!("gzip -c '{path}' > '{path}.gz' && echo PACKED"), Duration::from_secs(30))?;
+        if !said.contains("PACKED") {
+            return Err(format!("{path} cannot be packed: {said}"));
+        }
+        check::Picture::read(&unpack(&self.read_file(&format!("{path}.gz"))?)?)
+    }
+}
+
+fn unpack(packed: &[u8]) -> Result<Vec<u8>, String> {
+    let file = std::env::temp_dir().join(format!("launcher-surface-{}-{:?}.gz", std::process::id(), thread::current().id()));
+    fs::write(&file, packed).map_err(|e| e.to_string())?;
+    let out = Command::new("gzip").arg("-dc").arg(&file).output();
+    let _ = fs::remove_file(&file);
+    let out = out.map_err(|e| format!("gzip: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("gzip: {}", String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(out.stdout)
 }
 
 fn clean(s: &str) -> String {
@@ -615,7 +637,7 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
         let json = in_session(serial, "rang theme --json")?;
         let see = |serial: &mut Serial| -> Result<check::Picture, String> {
             in_session(serial, "grim -t ppm /tmp/launcher-surface.ppm")?;
-            check::Picture::read(&serial.read_file("/tmp/launcher-surface.ppm")?)
+            serial.read_picture("/tmp/launcher-surface.ppm")
         };
         in_session(serial, "rang launcher hide")?;
         thread::sleep(Duration::from_millis(500));
@@ -661,7 +683,7 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
     }
     thread::sleep(Duration::from_millis(1000));
     in_session(serial, "grim -t ppm /tmp/launcher-surface-typed.ppm")?;
-    let typed = check::Picture::read(&serial.read_file("/tmp/launcher-surface-typed.ppm")?)?;
+    let typed = serial.read_picture("/tmp/launcher-surface-typed.ppm")?;
     let hits = typed.count((464, 182, 40, 24), [216, 222, 233]);
     let said = format!("{hits} pixels of the typed line in the field");
     fails_counter(fails, "typing reaches the surface over fullscreen foot", if hits >= 30 { Ok(said) } else { Err(said) });
@@ -683,7 +705,7 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
     thread::sleep(Duration::from_millis(1500));
     in_session(serial, "grim -t ppm /tmp/note.ppm; grim /tmp/note.png; export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus; makoctl dismiss -a; swaymsg -q 'workspace number 1'")?;
     let json = in_session(serial, "rang theme --json")?;
-    let note = check::Picture::read(&serial.read_file("/tmp/note.ppm")?)?;
+    let note = serial.read_picture("/tmp/note.ppm")?;
     fs::write(out.join("notification-light.png"), serial.read_file("/tmp/note.png")?).map_err(|e| e.to_string())?;
     let behind = note.at(640, 400).ok_or("an empty picture")?;
     fails_counter(fails, "T08.24: a notification is round, with the accent as its edge", check::note_shapes(&note, &json, behind));
@@ -703,4 +725,20 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
         .and_then(|_| check::validate_showcase_file(&root.join("out/ci/showcase/index.json"), &ids));
     fails_counter(fails, "Done-check: the two screenshots are added to the published report", published);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_picture_that_was_packed_is_the_same_again() {
+        let plain: Vec<u8> = b"P6\n2 1\n255\n".iter().chain(&[1, 2, 3, 250, 251, 252]).copied().collect();
+        let mut gzip = Command::new("gzip").arg("-c").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        gzip.stdin.take().unwrap().write_all(&plain).unwrap();
+        let packed = gzip.wait_with_output().unwrap().stdout;
+        assert_eq!(unpack(&packed).unwrap(), plain);
+        assert!(check::Picture::read(&unpack(&packed).unwrap()).is_ok());
+        assert!(unpack(&packed[..12]).is_err());
+    }
 }
