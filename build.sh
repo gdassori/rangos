@@ -1203,6 +1203,8 @@ rootfs() {
   mkdir -p "$r/var/cache/rc" && mv "$r/run/openrc/deptree" "$r/run/openrc/depconfig" "$r/var/cache/rc/" \
     && rm -rf "$r/run/openrc" || die "cannot write $r/var/cache/rc"
   rm -rf "$r"/usr/share/man "$r"/usr/share/doc "$r"/usr/share/info "$r"/usr/include "$r"/usr/src
+  # T11.11h: keep only our reviewed offline book and generated CLI manuals.
+  sh scripts/install-docs "$r" "$OUT/bin" || die "cannot install offline documentation"
   # Left by the installation above, and no part of the image (D02.6): apk.log is apk's
   # record of it (the build's command line, paths and clock); /etc/machine-id is a random
   # id dbus's install script draws (desktop), which every machine booting this image would
