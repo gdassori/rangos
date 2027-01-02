@@ -38,7 +38,7 @@ the managed snapshot. Unspecified settings reset to defaults; an unmanaged point
 is not overwritten.
 
 The desktop session writes the fragments anew when it starts and includes those of sway,
-foot, the launcher's window and swaynag (`cli/data/session/`). This command does not restart applications or change
+foot, the launcher's window and swaynag (`cli/data/session/`). `rang lock` gives swaylock its file each time it locks. This command does not restart applications or change
 unrelated user configs. Changes to the generated configuration take effect when consumers load it. A new tmux server started by `rang session` uses the selected canonical palette; an existing server and the user's own tmux configuration are left alone.
 
 Run `python3 test/theme-contrast.py` on a checkout to verify all pairs with the
