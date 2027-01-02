@@ -44,7 +44,7 @@ pub mod installwifi;
 pub mod iwdwait;
 mod keys;
 pub mod launcher;
-mod lock;
+pub mod lock;
 pub mod mise;
 mod netlogin;
 pub mod netstate;

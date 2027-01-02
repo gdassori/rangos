@@ -1,5 +1,6 @@
 //! `rang lock` (T08.25, D08.3): the lock screen of the desktop, which the password of the account
-//! opens, and the watcher that locks an idle desktop and one that goes to sleep.
+//! opens, the watcher that locks an idle desktop, and `os-lock`, which locks all of them before
+//! the machine sleeps.
 //!
 //! Everything locks by `rang lock`: the key, the row of the launcher, idleness and the sleep. It
 //! ends when the screen is locked. What stays is the holder, `rang lock --hold`, which waits for
@@ -10,6 +11,10 @@
 //! - when sway dies, the mark stays as it is. session-sway reads it and ends the session, where
 //!   an unlocked one goes on in text: a crash must not open what was locked.
 //!
+//! The sleep: elogind runs `os-lock`, a name of `rang`, as root, and waits for its end before the
+//! machine sleeps. swayidle cannot do that: to hold a sleep up, the login manager wants a polkit
+//! that says yes, and there is none (D03.5).
+//!
 //! It is not a wall between programs of one account: each of them can end the locker.
 use crate::{deskd, pkg, theme};
 use std::fs::{File, TryLockError};
@@ -19,9 +24,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// What elogind runs, in its directory `system-sleep`.
+pub const NAME: &str = "os-lock";
 pub const USAGE: &str = "\
 usage: rang lock            locks the screen of the desktop
-       rang lock --watch    started by the desktop: locks when idle and before the sleep
+       rang lock --watch    started by the desktop: locks it when it is idle
 ";
 pub const MAN: &str = "\
 .SH LOCK
@@ -51,7 +58,7 @@ struct Session {
     dir: PathBuf,
 }
 
-fn session() -> Result<Session, String> {
+fn uid() -> Result<u32, String> {
     extern "C" {
         fn getuid() -> u32;
     }
@@ -60,6 +67,11 @@ fn session() -> Result<Session, String> {
     if uid == 0 {
         return Err("this locks the desktop of an account: run it as that account, not as root".into());
     }
+    Ok(uid)
+}
+
+fn session() -> Result<Session, String> {
+    let uid = uid()?;
     let env = deskd::environment(uid).map_err(|e| format!("{e}. A text session is left with the row `log out` of the launcher"))?;
     Ok(Session { env, dir: PathBuf::from(format!("/run/user/{uid}")) })
 }
@@ -234,12 +246,11 @@ fn times(text: &str) -> (Times, Vec<String>) {
     (times, wrong)
 }
 
-/// The arguments of swayidle. It runs each command with `sh -c` and, with `-w`, waits for its end:
-/// the machine sleeps when the screen is locked, not before.
+/// The arguments of swayidle, which runs each command with `sh -c`.
 fn idle(times: &Times, can_lock: bool) -> Vec<String> {
     const LOCK: &str = "/usr/bin/rang lock";
-    const ON: &str = "swaymsg 'output * power on'";
-    let mut args = vec!["-w".to_string()];
+    const ON: &str = "/usr/bin/rang lock --light";
+    let mut args: Vec<String> = vec![];
     let mut add = |words: &[&str]| args.extend(words.iter().map(|w| w.to_string()));
     if let Some(after) = times.lock.filter(|_| can_lock) {
         add(&["timeout", &after.to_string(), LOCK]);
@@ -249,7 +260,7 @@ fn idle(times: &Times, can_lock: bool) -> Vec<String> {
     }
     if can_lock {
         // `lock`: what `loginctl lock-session` asks for.
-        add(&["before-sleep", LOCK, "lock", LOCK]);
+        add(&["lock", LOCK]);
     }
     args
 }
@@ -273,11 +284,33 @@ fn watch(err: &mut dyn Write) -> Result<(), String> {
     Err(format!("{SWAYIDLE}: {}", Command::new(SWAYIDLE).args(args).envs(s.env).stdin(Stdio::null()).exec()))
 }
 
+/// `os-lock <pre|post> <what>`, as elogind runs it. A screen that cannot be locked holds no sleep up:
+/// the battery may be nearly empty.
+pub fn before_sleep(args: &[String], err: &mut dyn Write) -> u8 {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    match words.as_slice() {
+        ["pre", _] if pkg::is_root() => {}
+        ["post", _] => return 0,
+        _ => {
+            let _ = writeln!(err, "{NAME}: elogind runs it, as root, before the machine sleeps");
+            return 2;
+        }
+    }
+    let open: Vec<u32> = deskd::everybody().into_iter().filter(|uid| deskd::lock(*uid) == Some(false)).collect();
+    for uid in &open {
+        let text = format!("the desktop of the account {uid} is not locked, and the machine goes to sleep");
+        let _ = Command::new("logger").args(["-t", NAME, "-p", "auth.warning", "--", &text]).stdin(Stdio::null()).status();
+    }
+    u8::from(!open.is_empty())
+}
+
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let did = match words.as_slice() {
         [] => lock(),
         ["--watch"] => watch(err),
+        // After the screens were dark, and after a sleep.
+        ["--light"] => return u8::from(uid().and_then(deskd::light).is_err()),
         // Its reader is `lock`, which passes on what it says.
         ["--hold"] => {
             return match holder(out) {
@@ -365,13 +398,13 @@ mod tests {
     }
 
     #[test]
-    fn the_sleep_always_locks_and_the_live_medium_never() {
+    fn the_live_medium_goes_dark_and_never_locks() {
         let all = idle(&Times { lock: Some(600), dark: Some(900) }, true).join("|");
-        assert!(all.starts_with("-w|timeout|600|/usr/bin/rang lock|timeout|900|swaymsg 'output * power off'|resume|"), "{all}");
-        assert!(all.ends_with("|before-sleep|/usr/bin/rang lock|lock|/usr/bin/rang lock"), "{all}");
+        let light = "/usr/bin/rang lock --light";
+        assert_eq!(all, format!("timeout|600|/usr/bin/rang lock|timeout|900|swaymsg 'output * power off'|resume|{light}|after-resume|{light}|lock|/usr/bin/rang lock"));
         let never = idle(&Times { lock: None, dark: None }, true).join("|");
-        assert_eq!(never, "-w|before-sleep|/usr/bin/rang lock|lock|/usr/bin/rang lock");
+        assert_eq!(never, "lock|/usr/bin/rang lock");
         let live = idle(&Times { lock: Some(600), dark: Some(900) }, false).join("|");
-        assert!(!live.contains("rang lock") && live.contains("timeout|900|"), "{live}");
+        assert_eq!(live, format!("timeout|900|swaymsg 'output * power off'|resume|{light}|after-resume|{light}"));
     }
 }

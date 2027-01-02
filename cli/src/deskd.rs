@@ -552,6 +552,38 @@ pub fn tell(uid: u32, text: &str) {
     }
 }
 
+/// Everybody who is logged in, and so may have a desktop.
+pub fn everybody() -> Vec<u32> {
+    let users = std::fs::read_dir("/run/user").into_iter().flatten().flatten();
+    users.filter_map(|d| d.file_name().to_str()?.parse().ok()).collect()
+}
+
+/// Locks the desktop of this account, for root, and waits until it is locked; whether it is, or
+/// `None` when there is no desktop.
+pub fn lock(uid: u32) -> Option<bool> {
+    let desk = Desk::find(uid).ok()?;
+    Some(sub::status(desk.program("/usr/bin/rang").arg("lock").envs(desk.session()), TIME) == Some(true))
+}
+
+/// Has the screens lit again. The first time after they were dark does nothing on a card that has
+/// no table of colours, and sway says so in its log only (wlroots 0.20.2: it sends the table anew
+/// then, and a card without one refuses all of it). So this asks until they are.
+pub fn light(uid: u32) -> Result<(), String> {
+    let desk = Desk::find(uid).map_err(|e| e.1)?;
+    let end = Instant::now() + TIME;
+    loop {
+        desk.ask(COMMAND, "output * power on").map_err(|e| e.1)?;
+        let outputs = desk.ask(OUTPUTS, "").map_err(|e| e.1)?;
+        if !outputs.as_arr().unwrap_or_default().iter().any(|o| yes(o, "active") && !yes(o, "power")) {
+            return Ok(());
+        }
+        if Instant::now() > end {
+            return Err("the screens stay dark".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+}
+
 /// Where a program of this account finds its desktop, for the environment to start it with.
 pub fn environment(uid: u32) -> Result<Vec<(&'static str, String)>, String> {
     let desk = Desk::find(uid).map_err(|(_, e)| e)?;

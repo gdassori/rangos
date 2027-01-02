@@ -365,8 +365,14 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     would give a shell to whoever made the locked desktop crash. swaylock ends with 0 then too, as after the right
     password, so the holder asks whether sway is still there before it takes the file back.
   - The watcher is swayidle, started by `rang lock --watch`: ten minutes to the lock, fifteen to the dark, other times in
-    `lock.conf` (rang(1)). The lock before the sleep has no setting. swayidle holds the sleep up until `rang lock` has
-    ended.
+    `lock.conf` (rang(1)).
+  - Before a sleep, whoever asked for it (`rang power suspend`, the lid, the battery, F106), elogind runs `os-lock`, a
+    name of `rang`, as root, and the machine sleeps when that has ended: each desktop is locked then. This has no
+    setting. A desktop that cannot be locked does not stop the sleep; the system log says so. swayidle has a
+    `before-sleep` of its own, which guarantees nothing here: holding a sleep up needs polkit, and there is none (D03.5).
+  - The screens are lit again by `rang lock --light`, which asks sway until they are. On a card without a table of
+    colours (the plain one of QEMU is one) the first `output * power on` after they were dark fails, and sway says so
+    only in its log: wlroots 0.20.2 sends the table with it. Found on an installed disk, 2027-01-02.
   - The live medium never locks: its account has no password (build.sh), and nothing could open the screen again. What
     tells it from an installed system is the git repository of `/etc`. The screens do go dark there.
   - The ring is always there, in the colours of the theme over its wallpaper: without it a locked screen looks like a

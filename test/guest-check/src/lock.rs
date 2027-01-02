@@ -152,13 +152,12 @@ fn idle(d: &mut Desk, report: &mut Report) -> Result<(), String> {
     let opened = d.opens()?;
     report.check("T08.25: a key brings the picture back, and the password opens it", bright && opened, &format!("bright {bright}, opened {opened}\n{}", d.told()));
     user(d.m, &format!("rm {conf}"))?;
-    let usual = d.m.start(&format!("{} rang lock --watch", d.env))?;
+    // Of the session again, and not of this check: it stays.
+    d.run("swaymsg -q exec 'rang lock --watch'")?;
     let over = d.m.end(watcher, 20.0);
     let args = root(&["sh", "-c", "for p in $(pgrep -x swayidle); do tr '\\0' ' ' < /proc/$p/cmdline; echo; done"])?;
     let one = args.lines().count() == 1 && args.contains("timeout 600 /usr/bin/rang lock timeout 900 ");
     report.check("T08.25: without that file it is ten and fifteen minutes, and there is one watcher at a time", over.is_ok() && one, &args);
-    // It goes on without us.
-    drop(usual);
     Ok(())
 }
 
@@ -188,6 +187,6 @@ pub fn live(m: &mut Machine, report: &mut Report) -> Result<(), String> {
     report.check("T08.25: on the live medium, whose account has no password, rang lock refuses and says why", said.code == Some(1) && said.told().contains("no password"), &said.told());
     report.check("T08.25: its key tells it in a notification, and nothing is locked", told && !d.locked() && d.lockers().is_empty(), &d.told());
     let args = root(&["sh", "-c", "tr '\\0' ' ' < /proc/$(pgrep -x swayidle)/cmdline"])?;
-    report.check("T08.25: idle it goes dark and does not lock", args.contains("output * power off") && !args.contains("rang lock"), &args);
+    report.check("T08.25: idle it goes dark and does not lock", args.contains("output * power off") && !args.contains("rang lock timeout") && !args.contains(" lock /usr/bin/rang lock"), &args);
     Ok(())
 }

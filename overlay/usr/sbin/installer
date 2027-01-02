@@ -1729,7 +1729,8 @@ PRIVFILES
 
 # install_power (T03.4, T04.4, D03.7, D04.6): the root half of `rang power` and `rang
 # brightness`, a second name of `rang`, with the doas rule for it, the watcher of the battery (F106),
-# which cron starts every minute, and the swap in memory. The
+# which cron starts every minute, what locks the desktops before a sleep (T08.25), which elogind
+# runs, and the swap in memory. The
 # service of the swap and the configuration of elogind and of the change of the power profile
 # came with $INSTALLED_FILES.
 # The rule asks for no password: that program can put the machine to sleep, turn it off,
@@ -1747,6 +1748,8 @@ POWERRULE
 	chmod 644 "$target/etc/doas.d/power.conf"
 	in_target doas -C /etc/doas.d/power.conf || die "the doas rule written to $target does not parse"
 	ln -sf /usr/bin/rang "$target/usr/libexec/os/os-battery"
+	mkdir -p "$target/usr/libexec/elogind/system-sleep"
+	ln -sf /usr/bin/rang "$target/usr/libexec/elogind/system-sleep/os-lock"
 	cat >> "$target/etc/crontabs/root" <<'BATTERYCRON'
 
 # Written by the installer. A battery that is nearly empty; see POWER in rang(1).
