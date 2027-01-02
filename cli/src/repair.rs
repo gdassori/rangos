@@ -39,6 +39,7 @@ pub const REPAIRED: u8 = 5;
 
 pub const USAGE: &str = "\
 usage: rang repair [--yes] [--json] <disk>
+       rang repair --guide
 Checks the encrypted root file system of the system installed on <disk> (/dev/sda,
 /dev/nvme0n1) and repairs it. Run it from the live medium, in the shell on the second
 console (Ctrl-Alt-F2); without a disk it lists those that hold such a system.
@@ -47,6 +48,8 @@ repairs what can be repaired without losing anything. If damage is left, you see
 is and are asked before anything of it is discarded.
 --yes    agree to that beforehand
 --json   the result as one JSON object on stdout, everything else on stderr
+--guide  how to recover an installed system step by step, for what this command does not
+         repair: a damaged package list, a machine that does not start any more
 Exit status: 0 clean, nothing had to be repaired; 5 repaired, and clean now; 4 not
 repaired, damage is left; 1 not checked (no such disk, in use, wrong passphrase,
 interrupted); 2 usage error; 3 not root.
@@ -57,6 +60,8 @@ pub const MAN: &str = "\
 .SH REPAIR
 .B rang repair
 [\\-\\-yes] [\\-\\-json] \\fIdisk\\fR
+.br
+.B rang repair \\-\\-guide
 .PP
 Checks and repairs the encrypted root file system of the system installed on \\fIdisk\\fR
 (/dev/sda, /dev/nvme0n1). It is run from the live medium, in the shell on the second console
@@ -71,6 +76,10 @@ then repairs what it can repair without a decision. If damage is left, it is lis
 nothing of it is repaired before you agree at the question or with \\-\\-yes: such a repair can
 discard damaged files. What only lost its name goes to /lost+found of that system. Where
 there is no terminal to ask on, the damage stays. The disk is closed again however this ends.
+.PP
+With \\-\\-guide it shows how an installed system is recovered step by step: a package list that
+cannot be repaired otherwise, and a machine that does not start any more. That page is in the
+program, so it is there on the live medium and without a network, for every account.
 .SH DISK FULL
 On the installed system cron measures the root file system at every boot and every five
 minutes. From 90 % on, a login shell shows a notice (/run/os/disk.notice). From 95 % on, the
@@ -85,6 +94,7 @@ struct Asked {
     yes: bool,
     json: bool,
     help: bool,
+    guide: bool,
 }
 
 fn parse_args(args: &[String]) -> Result<Asked, String> {
@@ -94,12 +104,82 @@ fn parse_args(args: &[String]) -> Result<Asked, String> {
             "--help" | "-h" => a.help = true,
             "--yes" | "-y" => a.yes = true,
             "--json" => a.json = true,
+            "--guide" => a.guide = true,
             w if w.starts_with('-') => return Err(format!("unknown flag: {w}")),
             _ if a.disk.is_some() => return Err("one disk at a time".into()),
             w => a.disk = Some(w.into()),
         }
     }
+    if a.guide && (a.yes || a.json || a.disk.is_some()) {
+        return Err("--guide stands alone".into());
+    }
     Ok(a)
+}
+
+/// The page that the notices of the system send a person to. It is needed where nothing else is to
+/// be had: on the live medium, without a network, on a system that is damaged (F103).
+const GUIDE: &str = include_str!("../../docs/recovery.md");
+
+/// The page as it is read on a console: its paragraphs set anew in `WIDTH` columns, and without what
+/// stands in it for the tests and for a browser.
+fn guide(page: &str) -> String {
+    let (mut text, mut block, mut code) = (String::new(), String::new(), false);
+    for l in page.lines().chain([""]) {
+        let (fence, item) = (l.starts_with("```"), l.starts_with("- "));
+        if fence || code || item || l.is_empty() || l.starts_with('#') {
+            text += &set(&block);
+            block.clear();
+        }
+        code ^= fence;
+        if fence || l.starts_with("<!--") {
+            continue;
+        } else if code && !l.is_empty() {
+            text += &format!("    {l}\n");
+        } else if l.is_empty() || l.starts_with('#') {
+            text += &format!("{l}\n");
+        } else {
+            block += &format!("{l} ");
+        }
+    }
+    // The line of the end of the page.
+    text.pop();
+    text
+}
+
+const WIDTH: usize = 78;
+
+/// One paragraph or one item of a list, with the lines of an item below its text. A link to another
+/// part of the page is the name of that part.
+fn set(block: &str) -> String {
+    let mut plain = block.to_string();
+    while let Some((before, rest)) = plain.split_once("](#") {
+        let (Some((lead, name)), Some((_, after))) = (before.rsplit_once('['), rest.split_once(')')) else { break };
+        plain = format!("{lead}\"{name}\"{after}");
+    }
+    let indent = if plain.starts_with("- ") { "  " } else { "" };
+    let (mut text, mut line) = (String::new(), String::new());
+    for word in plain.split_whitespace() {
+        if !line.is_empty() && line.chars().count() + 1 + word.chars().count() > WIDTH {
+            text += &format!("{line}\n");
+            line = format!("{indent}{word}");
+        } else {
+            line += if line.is_empty() { "" } else { " " };
+            line += word;
+        }
+    }
+    if line.is_empty() { text } else { format!("{text}{line}\n") }
+}
+
+/// Shows `text`: in `pager` on a terminal, where it is longer than the screen; else, and when there
+/// is no such program, as it is.
+fn show(text: &str, pager: Option<&str>, out: &mut dyn Write) {
+    if let Some(mut less) = pager.and_then(|p| Command::new(p).stdin(Stdio::piped()).spawn().ok()) {
+        // Who leaves it before the end has read enough.
+        let _ = less.stdin.take().map(|mut to| to.write_all(text.as_bytes()));
+        let _ = less.wait();
+        return;
+    }
+    let _ = out.write_all(text.as_bytes());
 }
 
 /// How a run ended, for the person: the exit status, and what to say.
@@ -661,12 +741,16 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let asked = match parse_args(args) {
         Ok(a) => a,
         Err(e) => {
-            let _ = writeln!(err, "rang repair: {e}\nusage: rang repair [--yes] [--json] <disk> (rang repair --help)");
+            let _ = writeln!(err, "rang repair: {e}\nusage: rang repair [--yes] [--json] <disk> | --guide (rang repair --help)");
             return USAGE_ERROR;
         }
     };
     if asked.help {
         let _ = write!(out, "{USAGE}");
+        return 0;
+    }
+    if asked.guide {
+        show(&guide(GUIDE), std::io::stdout().is_terminal().then_some("less"), out);
         return 0;
     }
     if runs_from_disk(&read("/proc/mounts")) {
@@ -714,6 +798,42 @@ mod tests {
         assert_eq!(words(&[]).unwrap(), Asked::default());
         assert!(words(&["--force", "/dev/vda"]).is_err());
         assert!(words(&["/dev/vda", "/dev/vdb"]).is_err());
+        assert_eq!(words(&["--guide"]).unwrap(), Asked { guide: true, ..Asked::default() });
+        for more in ["/dev/vda", "--yes", "--json"] {
+            assert!(words(&["--guide", more]).is_err(), "{more}");
+        }
+    }
+
+    #[test]
+    fn the_guide_has_the_steps_and_nothing_for_the_tests() {
+        let page = "# A\n\n<!-- recovery-step: x -->\n```sh\nmount a\n\n  b\n```\n\nText.\n";
+        assert_eq!(guide(page), "# A\n\n    mount a\n\n      b\n\nText.\n");
+        let long = format!("- {} [B c](#b-c):\n  end\n- two\n\n## B c\n", "word ".repeat(15).trim());
+        assert_eq!(guide(&long), format!("- {}\n  \"B c\": end\n- two\n\n## B c\n", "word ".repeat(15).trim()));
+        let shown = guide(GUIDE);
+        assert!(!shown.contains("<!--") && !shown.contains("```") && !shown.contains("](#"));
+        assert!(shown.lines().all(|l| l.starts_with("    ") || l.chars().count() <= WIDTH));
+        // Every word is there, but for the links.
+        assert_eq!(shown.matches("installed").count(), GUIDE.lines().filter(|l| !l.starts_with("<!--")).collect::<String>().matches("installed").count());
+        // Not one command is lost, and the part that the check of the ESP names is there.
+        let mut code = false;
+        let commands: Vec<&str> = GUIDE.lines().filter(|l| if l.starts_with("```") { code = !code; false } else { code && !l.is_empty() }).collect();
+        assert!(commands.len() > 30 && commands.iter().all(|c| shown.contains(&format!("\n    {c}\n"))));
+        let named = include_str!("../../templates/esp-check").lines().find_map(|l| l.strip_prefix("WAY_OUT='rang repair --guide, \"")?.strip_suffix("\".'")).unwrap();
+        assert!(shown.contains(&format!("\n## {named}\n")), "{named}");
+    }
+
+    #[test]
+    fn the_guide_is_shown_with_a_pager_and_without_one() {
+        let shown = |pager: Option<&str>| {
+            let mut out = vec![];
+            show("one\ntwo\n", pager, &mut out);
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(shown(None), "one\ntwo\n");
+        assert_eq!(shown(Some("/nonexistent/less")), "one\ntwo\n");
+        // It takes the text, here without reading it.
+        assert_eq!(shown(Some("true")), "");
     }
 
     /// The help states every exit status there is, and the ends have the words it uses.
