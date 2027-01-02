@@ -112,7 +112,7 @@ fresh; echo "$shared" > /fix/before; run
 is "two names with one content: nothing is written, status 1, a notice" "1 -n notice as it was" "$rc $(calls)$(noticed) $(cat /fix/vda1)"
 tells "it says that the partition is damaged" "the EFI system partition (/boot/efi) is damaged. fsck.vfat says:"
 tells "and what fsck.vfat found" "    share clusters."
-tells "and where the way out is" 'What to do: docs/recovery.md, "The partition the machine starts from".'
+tells "and where the way out is" 'What to do: rang repair --guide, "The partition the machine starts from".'
 is "the notice for the login says the same" 0 "$(while IFS= read -r l; do said "$l" || echo x; done < $NOTICE | wc -l)"
 # The box on the first console is 76 columns wide, and breaks a longer line anywhere. The first line
 # of "not checked" has the reason in it, and can be longer.
@@ -171,7 +171,7 @@ untold() {
 	if [ "$rc $(noticed)$(calls)" = "1 notice${3:-}" ] && ! grep -q damaged $NOTICE &&
 		said "The partition this machine starts from (/boot/efi) was not checked: $2." &&
 		[ "$(head -n 1 $NOTICE)" = "The partition this machine starts from (/boot/efi) was not checked: $2." ] &&
-		grep -q '^What to do: ' $NOTICE && grep -q '^docs/recovery\.md, ' $NOTICE && fits && [ "$(cat /fix/vda1)" = "as it was" ]; then ok "$1"; else bad "$1: $rc $(noticed) $(calls) $out"; fi
+		grep -q '^What to do: ' $NOTICE && grep -q '^rang repair --guide, ' $NOTICE && fits && [ "$(cat /fix/vda1)" = "as it was" ]; then ok "$1"; else bad "$1: $rc $(noticed) $(calls) $out"; fi
 }
 # The lines of the harmless kind, and another status than the one for errors that can be repaired.
 for s in 2 6 127; do

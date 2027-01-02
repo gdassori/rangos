@@ -5,15 +5,15 @@
 //! the machine goes on starting the kernel it had. So the package operations look
 //! themselves: the image records the version of its kernel (the section `.uname`), the
 //! kernel package says which one is installed.
-use super::{on_disk, Command, Io, Path, Stdio};
+use super::{on_disk, Command, Io, Stdio};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::MetadataExt;
 
 /// The exit status of an operation that is done and recorded, while the boot image is not
-/// the one of the kernel it installed.
+/// the one of the kernel it installed, or the boot loader not that of its package (`loader`).
 pub const EXIT_BOOT_IMAGE: u8 = 5;
 
-const PROGRAM: &str = "/usr/libexec/os/boot-image";
+pub(super) const PROGRAM: &str = "/usr/libexec/os/boot-image";
 const RELEASE: &str = "/usr/share/kernel/lts/kernel.release";
 const IMAGE: &str = "/boot/efi/Alpine/linux-lts.efi";
 /// There since a run of the program failed, until one has made the image.
@@ -83,15 +83,24 @@ pub(super) fn before() -> Before {
     Before { kernel: kernel(), mark: mark() }
 }
 
-/// Why the image could not be made and what to do, as far as this program knows.
-fn way_out(notice: Option<&str>, checked: bool) -> String {
+/// Why nothing may be written to the ESP, if that is so, and when `then`, what is missing, can be.
+fn barred_by(notice: Option<&str>, checked: bool, then: &str) -> Option<String> {
     let first = notice.and_then(|n| n.lines().next()).map(str::trim).filter(|l| !l.is_empty());
     match (first, notice.is_some() || !checked) {
-        (Some(line), _) => format!("Nothing is written to /boot/efi now: {line} What to do is in {NOTICE}. When the partition is in order again, rang apply makes the image"),
-        (None, true) => "Nothing is written to /boot/efi now: it was not checked at this boot. Start the machine again, which checks it; then rang apply makes the image".to_string(),
-        (None, false) => "What failed is in the lines of boot-image; when that is put right, rang apply makes the image again".to_string(),
+        (Some(line), _) => Some(format!("Nothing is written to /boot/efi now: {line} What to do is in {NOTICE}. When the partition is in order again, {then}")),
+        (None, true) => Some(format!("Nothing is written to /boot/efi now: it was not checked at this boot. Start the machine again, which checks it; then {then}")),
+        (None, false) => None,
     }
 }
+
+pub(super) fn barred(then: &str) -> Option<String> {
+    // A notice that cannot be read is one.
+    let notice = on_disk(NOTICE).exists().then(|| std::fs::read(on_disk(NOTICE)).unwrap_or_default());
+    barred_by(notice.map(|n| String::from_utf8_lossy(&n).into_owned()).as_deref(), on_disk(CHECKED).exists(), then)
+}
+
+/// What failed when the ESP may be written to, as far as this program knows.
+const WAY_OUT: &str = "What failed is in the lines of boot-image; when that is put right, rang apply makes the image again";
 
 /// The installed kernel, when the boot image is not of it, or there is none.
 pub(super) fn stale() -> Option<String> {
@@ -113,8 +122,7 @@ pub(super) fn look(who: &str, before: &Before, failed: bool, io: &mut Io) -> boo
         None if failed || owed().is_some() => "the last try to make the boot image failed: this machine starts with the one it had".to_string(),
         None => return false,
     };
-    let notice = std::fs::read(NOTICE).ok().map(|n| String::from_utf8_lossy(&n).into_owned());
-    io.fail(&format!("{who}: {what}. {}", way_out(notice.as_deref(), Path::new(CHECKED).exists())));
+    io.fail(&format!("{who}: {what}. {}", barred("rang apply makes the image").unwrap_or(WAY_OUT.to_string())));
     failed || mark().is_some_and(|m| before.mark.as_ref() != Some(&m)) || stale.is_some_and(|kernel| before.kernel.as_deref() != Some(kernel.as_str()))
 }
 
@@ -200,17 +208,17 @@ mod tests {
 
     #[test]
     fn it_says_why_there_is_no_new_image_and_what_to_do() {
+        const THEN: &str = "rang apply makes the image";
         let damaged = "The partition this machine starts from (/boot/efi) is damaged.\nThe machine has started this time, and may not the next.\n";
         for checked in [false, true] {
-            let said = way_out(Some(damaged), checked);
+            let said = barred_by(Some(damaged), checked, THEN).unwrap();
             assert!(said.contains("(/boot/efi) is damaged. What to do is in /run/os/esp.notice. ") && !said.contains("this time"), "{said}");
-            assert!(way_out(Some(""), checked).contains("Start the machine again"));
+            assert!(barred_by(Some(""), checked, THEN).unwrap().contains("Start the machine again"));
         }
-        assert!(way_out(None, false).contains("not checked at this boot. Start the machine again"));
-        assert!(way_out(None, true).starts_with("What failed is in the lines of boot-image"));
-        for said in [way_out(Some(damaged), false), way_out(None, false), way_out(None, true)] {
-            assert!(said.contains("rang apply makes the image"), "{said}");
-        }
+        let unchecked = barred_by(None, false, THEN).unwrap();
+        assert!(unchecked.contains("not checked at this boot. Start the machine again") && unchecked.ends_with(THEN), "{unchecked}");
+        assert!(barred_by(Some(damaged), false, THEN).unwrap().ends_with(THEN));
+        assert_eq!(barred_by(None, true, THEN), None);
     }
 
     #[test]

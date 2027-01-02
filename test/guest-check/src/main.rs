@@ -11,6 +11,7 @@
 //! - `desktop` (F161, test/desktop-installed.sh): the same, with a window of sway in front;
 //! - `rebuild-...` (T11.19, test/rebuild.sh): a machine installed from the `/etc` repository of another
 //!   one; see `rebuild`.
+//! - `loader-...` (F147, test/loader-upgrade.sh): the boot loader on the ESP and its package; see `loader`;
 //! - `repeat-...` (T10.15, test/rebuild.sh repeat): a machine made again from its repository, compared
 //!   file by file; see `repeat`;
 //! - `net-pack...` (F167, F169, test/net-medium.sh): the network pack of the medium, when its last step
@@ -19,6 +20,7 @@
 //!
 //! It prints one `ok   - ` or `FAIL - ` line for each check and, if all of them passed, `END` as its
 //! last line. Exit status: 0 all passed, 1 not, 2 a wrong use.
+mod loader;
 mod machine;
 mod netpack;
 mod question;
@@ -81,6 +83,11 @@ fn main() -> ExitCode {
         "rebuild-repositories" => rebuild::repositories(&mut report, more),
         "rebuild-new" => rebuild::new(&m, &mut report, more),
         "rebuild-start" => rebuild::start(&m, &mut report, more),
+        "loader-prepare" => loader::prepare(&mut report),
+        "loader-refused" => loader::refused(&m, &mut report),
+        "loader-goes-on" => loader::goes_on(&m, &mut report),
+        "loader-ends" => loader::ends_it(&mut report),
+        "loader-follows" => loader::follows(&mut report),
         "repeat-first" => repeat::first(account, &mut report),
         "repeat-change" => repeat::change(&mut report),
         "repeat-back" => repeat::back(&mut report),
