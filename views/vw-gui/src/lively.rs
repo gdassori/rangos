@@ -118,7 +118,7 @@ impl Rows {
     fn see(&mut self, g: &Grid, came: Came, unit: Duration, now: Instant) {
         if self.came == came {
             // The person scrolls or filters: the rows are where they belong at once.
-            if (self.top, self.page) != (g.top, g.page) || self.vis != g.vis {
+            if (self.top, self.page) != (g.top, g.page) || self.vis != g.vis || self.keys.len() != g.rows.len() {
                 self.settle(g);
             }
             return;
@@ -192,6 +192,9 @@ impl Rows {
 
     /// Everything is where it belongs.
     fn settle(&mut self, g: &Grid) {
+        if self.keys.len() != g.rows.len() {
+            (self.keys, self.cells) = (keys(&g.rows), g.rows.clone());
+        }
         (self.vis, self.top, self.page) = (g.vis.clone(), g.top, g.page);
         self.places = g.vis.iter().enumerate().map(|(p, &i)| (self.keys[i].clone(), p)).collect();
         (self.ways, self.new, self.gone) = Default::default();
@@ -525,6 +528,9 @@ mod tests {
         t.g.vis = vec![1, 11, 21];
         t.g.top = 0;
         assert_eq!(t.look().iter().map(|l| (l.row.clone().unwrap(), l.y)).collect::<Vec<_>>(), [(1, 0.0), (11, ROW), (21, 2.0 * ROW)]);
+        // Rows without word of when they came are where they belong, too.
+        t.g = grid(&["r1", "r2", "r3"], 5);
+        assert!(t.look().len() == 3 && !t.l.moves(t.now));
         t.came = Some((t.now + M, vec!["ps".into(), "-e".into()]));
         t.g = grid(&["r1", "new"], 5);
         assert!(t.look().iter().all(|l| !l.moves && l.sign.is_none()));
