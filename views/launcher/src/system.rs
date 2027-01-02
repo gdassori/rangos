@@ -21,7 +21,7 @@ pub const SYSTEM: [(&str, &str, Sys, bool); 12] = [
     ("session", "the tmux layout: agent and shell windows", Sys::Verb { argv: &["rang", "session"], built: true }, false),
     ("shell", "a login shell here", Sys::LoginShell, false),
     ("agent", "start the agent", Sys::Verb { argv: &["rang", "agent", "start"], built: true }, false),
-    ("lock", "lock the screen", Sys::NotYet, false),
+    ("lock", "lock the screen", Sys::Verb { argv: &["rang", "lock"], built: true }, false),
     ("log out", "end this session", Sys::LogOut, false),
     ("suspend", "suspend the machine", Sys::Verb { argv: &["rang", "power", "suspend"], built: true }, true),
     ("reboot", "restart the machine", Sys::Verb { argv: &["rang", "power", "reboot"], built: true }, true),

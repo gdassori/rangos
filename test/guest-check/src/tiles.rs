@@ -17,18 +17,18 @@ use std::ops::Range;
 use std::path::Path;
 use std::process::Child;
 
-type Colour = [u8; 3];
+pub type Colour = [u8; 3];
 
 /// What grim writes with `-t ppm`: `P6 <width> <height> 255`, and three bytes for each pixel.
 #[derive(Clone, PartialEq)]
-struct Picture {
-    w: usize,
-    h: usize,
+pub struct Picture {
+    pub w: usize,
+    pub h: usize,
     px: Vec<u8>,
 }
 
 impl Picture {
-    fn read(bytes: &[u8]) -> Option<Picture> {
+    pub fn read(bytes: &[u8]) -> Option<Picture> {
         let mut at = 0;
         let mut word = || {
             let from = at + bytes[at..].iter().position(|b| !b.is_ascii_whitespace())?;
@@ -41,7 +41,7 @@ impl Picture {
         (kind == "P6" && most == "255" && px.len() == w * h * 3).then_some(Picture { w, h, px })
     }
 
-    fn at(&self, x: usize, y: usize) -> Colour {
+    pub fn at(&self, x: usize, y: usize) -> Colour {
         let i = (y * self.w + x) * 3;
         [self.px[i], self.px[i + 1], self.px[i + 2]]
     }
@@ -163,7 +163,7 @@ impl Screen<'_> {
 }
 
 /// A colour of `rang theme --json`.
-fn colour(json: &str, name: &str) -> Result<Colour, String> {
+pub fn colour(json: &str, name: &str) -> Result<Colour, String> {
     let of = || {
         let hex = json.split_once(&format!("\"{name}\":\"#"))?.1.get(..6)?;
         let n = u32::from_str_radix(hex, 16).ok()?;

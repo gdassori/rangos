@@ -235,14 +235,24 @@ impl Machine {
     /// Types on the keyboard of the machine: into whatever is in front.
     pub fn types(&mut self, text: &str) -> Result<(), String> {
         for c in text.chars() {
-            let monitor = match &mut self.monitor {
-                Some(there) => there,
-                none => none.insert(Monitor::new(Duration::from_secs_f64(20.0 * self.slow))?),
-            };
-            monitor.asked += 1;
-            tell(&mut monitor.to, &mut monitor.from, monitor.asked, &press(&keys(c)?))?;
-            self.rest(0.12);
+            self.keys(&keys(c)?)?;
         }
+        Ok(())
+    }
+
+    /// Keys at once, by QEMU's names.
+    pub fn press(&mut self, names: &[&str]) -> Result<(), String> {
+        self.keys(&names.iter().map(|n| n.to_string()).collect::<Vec<_>>())
+    }
+
+    fn keys(&mut self, together: &[String]) -> Result<(), String> {
+        let monitor = match &mut self.monitor {
+            Some(there) => there,
+            none => none.insert(Monitor::new(Duration::from_secs_f64(20.0 * self.slow))?),
+        };
+        monitor.asked += 1;
+        tell(&mut monitor.to, &mut monitor.from, monitor.asked, &press(together))?;
+        self.rest(0.12);
         Ok(())
     }
 

@@ -762,7 +762,7 @@ fn keys_rows_that_are_not_available_yet() {
         let step = st.key(Key::Enter, Some(&loaded));
         (before, step, st.footer(), st.text.clone())
     };
-    let (before, step, after, _) = on("lock");
+    let (before, step, after, _) = on("display");
     assert_eq!(before, "Enter  nothing: no command is defined for this row yet");
     assert_eq!((step, after.as_str()), (Step::Stay, "no command is defined for this row yet"));
     // A note shows its text; an alias offers the real name, in the box.
@@ -784,7 +784,7 @@ fn keys_rows_that_are_not_available_yet() {
     assert_eq!(state::kind_text(&st.rows[0].0.row), "program \u{b7} user");
     // The note is gone with the next key.
     let mut st = State::new(false, false);
-    typed(&mut st, &loaded, "lock");
+    typed(&mut st, &loaded, "display");
     st.key(Key::Enter, Some(&loaded));
     assert!(st.note.is_some());
     st.key(Key::Char('s'), Some(&loaded));
@@ -1137,7 +1137,7 @@ fn plain_enter_runs_the_first_row_and_a_number_another() {
     let (_, out, _) = plain_with(&fx, Opts::default(), b"tmux\n", false, Err("No such file or directory (os error 2)".into()));
     assert_eq!(out, format!("> \ncannot run {tmux}: No such file or directory (os error 2)\n> \n"));
     // Nothing typed, nothing matched, a row that is not available yet, a note.
-    let (_, out, ran) = plain(&fx, b"\nnothing-like-this\nlock\napt\n\t");
+    let (_, out, ran) = plain(&fx, b"\nnothing-like-this\ndisplay\napt\n\t");
     assert_eq!(out, "> \n> \nno match; a line for the agent starts with ?\n> \nno command is defined for this row yet\n> \nuse: ao <package>\n> \nno match\n> \n");
     assert!(ran.is_empty());
     // An alias: the line becomes the real name, and the next Enter runs it.

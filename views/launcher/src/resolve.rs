@@ -120,7 +120,10 @@ pub fn resolve(index: &Index, row: &Row, q: &Query) -> Result<Action, String> {
             let mut argv = vec![which(index, command[0])?];
             argv.extend(command[1..].iter().map(|s| s.to_string()));
             if *built {
-                Action::Run { argv, terminal: true, confirm: *confirm }
+                // The lock has the whole screen and nothing to say in a window, which would still be
+                // there when the screen is opened again. (When it fails it sends a notification.)
+                let terminal = !(index.graphical && *command == ["rang", "lock"]);
+                Action::Run { argv, terminal, confirm: *confirm }
             } else {
                 Action::NotBuilt { argv, confirm: *confirm }
             }

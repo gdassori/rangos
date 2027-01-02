@@ -79,6 +79,9 @@ the box that starts programs; its rows for a line; its timings (owned by T08.13)
 .B keys
 the key bindings of the desktop and of the launcher (owned by T08.7).
 .TP
+.B lock
+lock the screen of the desktop; the password opens it (owned by T08.25).
+.TP
 .B power
 battery and power profile; suspend, turn off or restart (owned by T03.4).
 .TP
@@ -186,6 +189,12 @@ Exit status: 0 detached, the session ended, or nothing had to be attached; 1 tmu
 Settings and the generated application fragments belong to the invoking user, under the product directory in XDG_CONFIG_HOME (or ~/.config). Selection, scale and motion are saved together. Changing the theme does not restart applications or replace a user's application configuration: consumers load the generated files. Invalid arguments exit 2; a storage or palette error exits 1.
 .SH KEYS
 \fBrang keys\fR prints the key bindings: those of the desktop, where it is installed (from the configuration of sway in /usr/share, not from one of your own), and those inside the launcher. Mod is the Super key. With \fB\-\-json\fR it prints an object with \fBdesktop\fR and \fBlauncher\fR, each an array of objects with \fBaction\fR and \fBkeys\fR. Exit status: 0 done, 2 usage.
+.SH LOCK
+\fBrang lock\fR locks the screen of the desktop and ends when it is locked; the password of the account opens it. The key is Mod+Ctrl+l, and the launcher has the row \fBlock\fR. The desktop locks by itself after ten minutes without input and before the machine sleeps, and after fifteen the screens go dark. A program that shows a video can hold this off.
+.PP
+The file \fBlock.conf\fR in the product directory of XDG_CONFIG_HOME (or ~/.config) has other times, a line for each: \fBlock 5m\fR and \fBdark 90s\fR, in minutes or seconds, or \fBnever\fR. It is read when the desktop starts. The lock before the sleep stays in every case.
+.PP
+On the live medium the account has no password, so nothing could open the screen again: there it is never locked. Without a desktop there is nothing to lock: leave the session with the row \fBlog out\fR of the launcher. Exit status: 0 the screen is locked, 1 it is not, 2 usage.
 .SH APPLY
 \fBapply\fR makes the installed packages match /etc/apk/world, after that file was edited by hand or checked out of the /etc git repository: it installs what the file names and is missing, removes what is no longer needed, rewrites /etc/apk/world.lock and commits both files (\(lqapply: +tree \-htop\(rq, or \(lqapply: 1 installed\(rq when the world file itself was already committed). It takes \-\-commit and \-\-json and no other word, asks nothing, and runs as root: directly when called by root, otherwise through doas, which asks for the account password. It holds the lock every \fBao\fR package operation holds.
 .PP

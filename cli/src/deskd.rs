@@ -135,9 +135,14 @@ impl Desk {
         // The first that was started: only one can have the screen (session-sway).
         let sway = sockets(&dir, "sway-ipc.").into_iter().filter_map(|(socket, ipc)| {
             let (of, pid) = peer(&ipc)?;
-            let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
-            let since = pkg::stat_field(&std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?, 22)?.parse().ok()?;
-            (of == uid && exe.to_string_lossy().trim_end_matches(" (deleted)") == SWAY).then_some((since, pid, socket, ipc))
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            let is_sway = match std::fs::read_link(format!("/proc/{pid}/exe")) {
+                Ok(exe) => exe.to_string_lossy().trim_end_matches(" (deleted)") == SWAY,
+                // The file of sway has a capability, so only root may ask this: the account itself
+                // (`rang lock`) goes by the name.
+                Err(e) => e.kind() == io::ErrorKind::PermissionDenied && stat.contains("(sway)"),
+            };
+            (of == uid && is_sway).then_some((pkg::stat_field(&stat, 22)?.parse().ok()?, pid, socket, ipc))
         });
         let found = sway.min_by_key(|s| s.0).and_then(|(since, pid, socket, ipc)| {
             let wayland = sockets(&dir, "wayland-").into_iter().find(|(_, s)| peer(s) == Some((uid, pid)))?.0;
@@ -542,6 +547,13 @@ pub fn notify(uid: u32, text: String) {
             sub::status(desk.program("/usr/bin/notify-send").args(["--app-name", "rang", "--", &text]), TIME);
         }
     });
+}
+
+/// Where a program of this account finds its desktop, for the environment to start it with.
+pub fn environment(uid: u32) -> Result<Vec<(&'static str, String)>, String> {
+    let desk = Desk::find(uid).map_err(|(_, e)| e)?;
+    let bus = format!("unix:path={}/bus", desk.dir);
+    Ok(vec![("XDG_RUNTIME_DIR", desk.dir), ("WAYLAND_DISPLAY", desk.wayland), ("SWAYSOCK", desk.socket), ("DBUS_SESSION_BUS_ADDRESS", bus)])
 }
 
 #[cfg(test)]
