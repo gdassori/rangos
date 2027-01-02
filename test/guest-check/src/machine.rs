@@ -6,7 +6,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// QEMU's own network gives the host this address.
@@ -240,13 +241,50 @@ impl Machine {
 
     /// Waits for its end. Longer than so many seconds is an error, and the end of it.
     pub fn end(&self, mut child: Child, secs: f64) -> Result<Ended, String> {
-        let ended = self.until(secs, || child.try_wait().is_ok_and(|s| s.is_some()));
-        if !ended {
-            let _ = child.kill();
+        let (out, err) = (Said::by(child.stdout.take()), Said::by(child.stderr.take()));
+        if self.until(secs, || child.try_wait().is_ok_and(|s| s.is_some())) {
+            let status = child.wait().map_err(|e| e.to_string())?;
+            return Ok(Ended::of(&Output { status, stdout: out.all(), stderr: err.all() }));
         }
-        let out = child.wait_with_output().map_err(|e| e.to_string())?;
-        let out = Ended::of(&out);
-        if ended { Ok(out) } else { Err(format!("a program of the account does not end:\n{}", out.said)) }
+        let _ = child.kill();
+        let _ = child.wait();
+        let said = [out.so_far(), err.so_far()].concat();
+        Err(format!("a program of the account does not end:\n{}", String::from_utf8_lossy(&said)))
+    }
+}
+
+/// What a program says, read while it runs: a pipe takes 64 KiB, and then the program waits for a
+/// reader instead of coming to its end (F170).
+struct Said {
+    bytes: Arc<Mutex<Vec<u8>>>,
+    reader: JoinHandle<()>,
+}
+
+impl Said {
+    fn by(pipe: Option<impl Read + Send + 'static>) -> Said {
+        let bytes = Arc::new(Mutex::new(Vec::new()));
+        let to = Arc::clone(&bytes);
+        let reader = std::thread::spawn(move || {
+            let Some(mut pipe) = pipe else { return };
+            let mut part = [0; 8192];
+            while let Ok(n @ 1..) = pipe.read(&mut part) {
+                to.lock().unwrap_or_else(PoisonError::into_inner).extend_from_slice(&part[..n]);
+            }
+        });
+        Said { bytes, reader }
+    }
+
+    /// Up to the end of the pipe.
+    fn all(self) -> Vec<u8> {
+        let Said { bytes, reader } = self;
+        let _ = reader.join();
+        let all = std::mem::take(&mut *bytes.lock().unwrap_or_else(PoisonError::into_inner));
+        all
+    }
+
+    /// Without waiting: what the program has started can still hold the pipe.
+    fn so_far(&self) -> Vec<u8> {
+        self.bytes.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 }
 
@@ -269,6 +307,24 @@ pub fn password() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn piped(script: &str) -> Child {
+        Command::new("sh").args(["-c", script]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap()
+    }
+
+    #[test]
+    fn a_program_that_says_more_than_a_pipe_takes_comes_to_its_end() {
+        let ended = Machine::new("nobody", 1.0).end(piped("head -c 300000 /dev/zero; head -c 200000 /dev/zero >&2; exit 3"), 20.0).unwrap();
+        assert_eq!((ended.code, ended.said.len()), (Some(3), 500_000));
+    }
+
+    #[test]
+    fn one_that_does_not_end_is_told_with_what_it_has_said() {
+        let begun = Instant::now();
+        let told = Machine::new("nobody", 1.0).end(piped("echo so far; sleep 20 & wait"), 1.0).map(|e| e.said).unwrap_err();
+        assert!(told.contains("does not end") && told.contains("so far"), "{told}");
+        assert!(begun.elapsed() < Duration::from_secs(15));
+    }
 
     #[test]
     fn a_console_is_read_in_its_own_width() {
