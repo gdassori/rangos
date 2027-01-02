@@ -13,7 +13,7 @@ fn said(program: &str, name: &str, args: &[&[u8]]) -> (Option<i32>, String) {
 #[test]
 fn an_argument_that_is_not_text_is_an_error_in_words() {
     let (rang, ao) = (env!("CARGO_BIN_EXE_rang"), env!("CARGO_BIN_EXE_ao"));
-    for (program, name) in [(rang, "rang"), (rang, "os-netstate"), (rang, "os-diskwatch"), (rang, "power-priv"), (rang, "os-privd"), (rang, "os-priv-prompt"), (ao, "ao"), (ao, "ao-priv")] {
+    for (program, name) in [(rang, "rang"), (rang, "os-netstate"), (rang, "os-diskwatch"), (rang, "iwd-wait"), (rang, "power-priv"), (rang, "os-privd"), (rang, "os-priv-prompt"), (ao, "ao"), (ao, "ao-priv")] {
         assert_eq!(said(program, name, &[b"theme", b"caf\xe9"]), (Some(2), format!("{name}: an argument is not UTF-8 text\n")));
     }
     // The name of a network may be any bytes, so this one says what that means.
