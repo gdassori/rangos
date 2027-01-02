@@ -1,0 +1,2 @@
+# T04.14: live-USB rescue offer, unlock + fsck.ext4 + mount, and rang backup restore from the live session.
+test/rescue.sh

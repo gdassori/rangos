@@ -596,7 +596,7 @@ fn read(path: impl AsRef<Path>) -> String {
     std::fs::read_to_string(path).unwrap_or_default()
 }
 
-pub(crate) fn is_root() -> bool {
+pub fn is_root() -> bool {
     euid_from_status(&read("/proc/self/status")) == Some(0)
 }
 

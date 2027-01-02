@@ -80,7 +80,8 @@
 #                               step on the way lacks an answer.
 #   installer disks             the disks a system can be installed onto, one per line
 #                               (name, size, model, transport; tab-separated). The medium
-#                               this system was booted from is not among them.
+#                               this system was booted from is not among them, and no disk
+#                               of which that cannot be told: stderr names those, with why.
 #   installer disk --disk <disk> --confirm-name <typed>
 #                               chooses the disk; refused unless <typed> is its name.
 #   installer luks-set          asks for the disk passphrase on the terminal, twice,
@@ -98,8 +99,9 @@
 #   installer agent-login       what this version does about the agent and a local model:
 #   installer model-plan        both are left for later; nothing is asked or downloaded.
 #   installer summary           the chosen disk and account, one tab-separated line.
-#   installer show <what>       one line on keyboard, timezone, network, disk, luks, user,
-#                               desktop or install.
+#   installer show <what>       one line on keyboard, timezone, network, disk, unlisted (the
+#                               disks that cannot be chosen, with why), luks, user, desktop
+#                               or install.
 #   installer said              the last answer a verb gave a view (a refusal, mostly).
 #   installer log               follows the output of the background install.
 #   installer recovery-key      the recovery key, once the install has ended well.
@@ -1972,7 +1974,7 @@ cmd_run() {
 		# "running" is not possible here: that install would hold the lock.
 		[ "$(install_status)" != "done" ] || die "run: the install is already complete"
 		# Only a disk the disk step lists: never the medium this system runs from (R11.1).
-		disk_rows | cut -f1 | grep -qxF -- "$want_name" || die "run: $disk is not a disk to install onto"
+		disk_rows 2>/dev/null | cut -f1 | grep -qxF -- "$want_name" || die "run: $disk is not a disk to install onto"
 		net_online || die "run: no network: the package mirror does not answer"
 		state_dir
 		[ -n "$recfile" ] || recfile=$STATE_DIR/recovery-key
@@ -3004,8 +3006,9 @@ disk_size() {
 # the kernel numbers it (diskseq: a disk plugged in again is a new one). Also true, and not
 # kept, if it cannot be told (status 2, as of a disk that just went away, or one with a sector
 # that cannot be read where the answer is): no disk is offered for erasing on a question that
-# failed (F141).
+# failed (F141). Why it cannot be told is in $lm_why then, and is kept for unlisted_disks (F145).
 live_medium() {
+	lm_why=
 	lm_seq=$(cat "/sys/block/$1/diskseq" 2>/dev/null || true)
 	lm_file=
 	if [ -n "$lm_seq" ] && [ -d "$STATE_DIR" ]; then
@@ -3020,18 +3023,29 @@ live_medium() {
 	# table os-data-init has just written (F64). A disk not known by then is not listed.
 	if install_locked; then return 0; fi
 	lm_rc=0
-	/usr/libexec/os/os-data-init --is-boot-medium "/dev/$1" >/dev/null 2>&1 || lm_rc=$?
-	case $lm_rc in 0) lm=yes ;; 1) lm=no ;; *) return 0 ;; esac
+	lm_said=$(/usr/libexec/os/os-data-init --is-boot-medium "/dev/$1" 2>&1 >/dev/null) || lm_rc=$?
+	case $lm_rc in
+		0) lm=yes ;;
+		1) lm=no ;;
+		*) lm=; lm_why=$(printf '%s\n' "$lm_said" | sed '$!d; s/^os-data-init: //; s/^it cannot be told whether .* is the boot medium: //'); lm_why=${lm_why:-status $lm_rc} ;;
+	esac
 	if [ -n "$lm_file" ] && mkdir -p "$STATE_DIR/live" 2>/dev/null; then
-		echo "$lm" > "$lm_file"
+		if [ -n "$lm" ]; then
+			echo "$lm" > "$lm_file"
+			rm -f "$lm_file.why"
+		else
+			echo "$lm_why" > "$lm_file.why"
+		fi
 	fi
+	[ -n "$lm" ] || return 0
 	[ "$lm" = yes ]
 }
 
 # disk_rows: one line per disk a system can be installed onto - name, size, model,
 # transport, tab-separated. Not a disk: loop, RAM and device-mapper devices, optical
 # drives. Not listed either: a read-only disk, an empty card reader, and the live medium
-# (R11.1: the disk this installer runs from can never be picked by mistake).
+# (R11.1: the disk this installer runs from can never be picked by mistake). A disk of which it
+# cannot be told whether it is that one is named on stderr, with the reason.
 disk_rows() {
 	for b in /sys/block/*; do
 		[ -e "$b" ] || continue
@@ -3040,7 +3054,10 @@ disk_rows() {
 		[ -b "/dev/$n" ] || continue
 		[ "$(cat "$b/ro" 2>/dev/null || echo 0)" = 0 ] || continue
 		[ "$(cat "$b/size" 2>/dev/null || echo 0)" -gt 0 ] || continue
-		if live_medium "$n"; then continue; fi
+		if live_medium "$n"; then
+			[ -z "$lm_why" ] || echo "installer: $n ($(disk_size "$n")) cannot be chosen: it cannot be told whether the installer runs from it: $lm_why" >&2
+			continue
+		fi
 		# The vendor only next to a model: alone it is a bus id (virtio), or says "ATA".
 		model=$(cat "$b/device/model" 2>/dev/null | tr -s ' \t\n' '   ' | sed -e 's/^ //' -e 's/ $//')
 		vendor=$(cat "$b/device/vendor" 2>/dev/null | tr -s ' \t\n' '   ' | sed -e 's/^ //' -e 's/ $//')
@@ -3055,6 +3072,20 @@ disk_rows() {
 		esac
 		printf '%s\t%s\t%s\t%s\n' "$n" "$(disk_size "$n")" "${model:--}" "$tran"
 	done
+}
+
+# unlisted_disks: the disks disk_rows left out because of a question that failed, each with the
+# reason, on one line: a text of a view has no more. No disk is asked anything for it, one that
+# cannot be read can take its time: unlisted_why has what the last disk_rows of the wizard was told.
+unlisted_why() { cat "$STATE_DIR/live/$1.$(cat "/sys/block/$1/diskseq" 2>/dev/null).why" 2>/dev/null; }
+unlisted_disks() {
+	ud=
+	for b in /sys/block/*; do
+		n=${b##*/}
+		why=$(unlisted_why "$n") || continue
+		ud="$ud${ud:+; }$n ($(disk_size "$n")): $why"
+	done
+	echo "${ud:-none}"
 }
 
 cmd_disks() {
@@ -3083,8 +3114,9 @@ cmd_disk() {
 	install_open disk
 	[ -n "$d" ] || die "disk: no disk selected"
 	name=$(disk_name "$d")
-	if [ "$d" != "/dev/$name" ] || ! disk_rows | cut -f1 | grep -qxF -- "$name"; then
-		die "disk: $d is not a disk to install onto"
+	if [ "$d" != "/dev/$name" ] || ! disk_rows 2>/dev/null | cut -f1 | grep -qxF -- "$name"; then
+		why=$(unlisted_why "$name") || die "disk: $d is not a disk to install onto"
+		die "disk: $d cannot be chosen: it cannot be told whether the installer runs from it: $why"
 	fi
 	[ -n "$typed" ] || die "disk: no name typed; nothing is recorded"
 	[ "$typed" = "$name" ] || die "disk: '$typed' is not the selected disk's name ($name)"
@@ -3161,7 +3193,7 @@ cmd_summary() {
 }
 
 cmd_show() {
-	[ $# -eq 1 ] || die "show: usage: installer show keyboard|timezone|network|disk|luks|user|desktop|install"
+	[ $# -eq 1 ] || die "show: usage: installer show keyboard|timezone|network|disk|unlisted|luks|user|desktop|install"
 	case $1 in
 		keyboard)
 			k=$(state_get keyboard)
@@ -3182,6 +3214,7 @@ cmd_show() {
 			else
 				echo "$d, $(disk_size "$(disk_name "$d")")"
 			fi ;;
+		unlisted) unlisted_disks ;;
 		luks)
 			if [ -z "$(step_missing luks)" ]; then echo "recorded"; else echo "not typed yet"; fi ;;
 		user)
