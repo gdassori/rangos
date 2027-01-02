@@ -2218,6 +2218,15 @@ ENTRY
 title $PRETTY_NAME (previous kernel)
 efi ${BOOT_IMAGE#/boot/efi}.bak
 ENTRY
+	# Both copies follow the package from here on (F147). Each operation of ours sees to that; this
+	# hook of apk does it for an apk by hand. Not in /etc/apk, which is in the history of /etc.
+	mkdir -p "$target/lib/apk/commit_hooks.d"
+	cat > "$target/lib/apk/commit_hooks.d/50-boot-loader" <<'HOOK'
+#!/bin/sh
+# Written by the installer: keeps the boot loader the one of the package systemd-boot.
+[ "$1" != post-commit ] || exec /usr/libexec/os/ao-priv boot-loader
+HOOK
+	chmod 755 "$target/lib/apk/commit_hooks.d/50-boot-loader"
 }
 
 # esp_partuuid <disk>: read just the GPT metadata of partition 1, our ESP. No
