@@ -8,7 +8,6 @@ pub mod palette;
 mod wayland;
 
 use crate::cli::{self, PRODUCT_ID};
-use crate::index::Kind;
 use crate::state::{Key, State, Step};
 use crate::{ao, resident, session, window};
 use paint::{Canvas, Motion};
@@ -87,17 +86,14 @@ fn row_at(point: (f32, f32), rows: usize, scale: f32, status: bool, surface_h: u
     (i < rows).then_some(i)
 }
 
-/// What a click on `row` does (F173): select that row, then act as Enter on it. The row of
-/// the agent is selected first and runs on Enter, like Alt+1..9 in the core.
+/// What a click on `row` does (F173): select that row and take the core's Pick result. An
+/// ordinary row runs at once; the row of the agent is only selected, because sending the
+/// typed line to the agent needs the explicit Enter (`state.rs`, D08.10; Codex review).
 fn click_step(st: &mut State, row: usize, loaded: Option<&cli::Loaded>) -> Step {
-    let Some((hit, _)) = st.rows.get(row) else { return Step::Stay };
-    let agent = hit.row.kind == Kind::Agent;
-    let first = st.key(Key::Pick(row), loaded);
-    if agent {
-        st.key(Key::Enter, loaded)
-    } else {
-        first
+    if row >= st.rows.len() {
+        return Step::Stay;
     }
+    st.key(Key::Pick(row), loaded)
 }
 
 /// The word a socket command asks for, given whether the resident has a shell and whether
@@ -136,6 +132,13 @@ fn wait_timeout(visible: bool, animating: bool, repeat_due: Option<Instant>, now
     out
 }
 
+/// Whether an empty Wayland wake still needs a frame (F173): the final frame of an
+/// animation (the timer was armed while pending, even if it has just settled), a frame still
+/// pending, or a visible state refresh that has not been painted yet.
+fn idle_draw(was_animating: bool, pending_now: bool, dirty: bool) -> bool {
+    was_animating || pending_now || dirty
+}
+
 /// The surface skin's process: the Wayland surface, the core's state, the palette, the fonts.
 struct Shell {
     surface: Option<wayland::Surface>,
@@ -147,6 +150,9 @@ struct Shell {
     from_row: f32,
     /// Last pointer position in surface pixels, while it is inside the surface.
     pointer: Option<(f32, f32)>,
+    /// Visible state changed (for example after a socket command refreshed the index) and
+    /// has not been painted yet.
+    dirty: bool,
     /// A key has arrived; draw at once, and record how long the frame took.
     key_to_frame: Option<(Instant, Duration)>,
 }
@@ -171,6 +177,7 @@ impl Shell {
             shown_at: started,
             from_row: 0.0,
             pointer: None,
+            dirty: false,
             key_to_frame: None,
         };
         if show {
@@ -192,6 +199,7 @@ impl Shell {
         let mut c = Canvas::new(w as usize, h as usize);
         paint::frame(&mut c, &self.st, &self.palette, &self.fonts, motion, &self.status);
         let took = surface.draw(&c);
+        self.dirty = false;
         if from_key {
             if let Some((at, _)) = self.key_to_frame.take() {
                 let _ = writeln!(err, "surface: key_to_frame_us={}", at.elapsed().as_micros());
@@ -517,6 +525,9 @@ pub fn resident_run(show: bool, err: &mut dyn Write) -> u8 {
                 loaded = setup.at_now().load();
                 if let Some(s) = shell.as_mut() {
                     s.st.refresh(Some(&loaded));
+                    if s.surface.is_some() {
+                        s.dirty = true;
+                    }
                     if s.surface.as_ref().is_some_and(|w| w.closed()) {
                         break;
                     }
@@ -538,11 +549,14 @@ pub fn resident_run(show: bool, err: &mut dyn Write) -> u8 {
             None => continue,
         };
         if events.is_empty() {
-            // Only an animation frame redraws without an event (F173): no idle repaint.
-            if animating && s.surface.is_some() && s.next_frame().is_some() {
+            // Eventless wakes paint only for animation (including the settled final frame)
+            // or a visible state refresh (F173); no idle repaint.
+            let pending_now = s.next_frame().is_some();
+            if s.surface.is_some() && idle_draw(animating, pending_now, s.dirty) {
                 s.draw(false, err);
             }
         } else {
+            s.dirty = false;
             let visible = events.into_iter().try_fold(true, |shown, event| Some(s.event(event, &setup, &loaded, err) && shown));
             if visible == Some(false) {
                 // A launch or hide ended the surface; the core's box is fresh on the next show.
@@ -644,7 +658,7 @@ pub fn bench_show(out: &mut dyn Write, err: &mut dyn Write) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::index::{Row, Target};
+    use crate::index::{Kind, Row, Target};
     use crate::matcher::Class;
     use crate::rank::Hit;
     use crate::resolve::Action;
@@ -736,6 +750,45 @@ mod tests {
         }
         assert_eq!(st.selected, 1);
         assert_eq!(click_step(&mut st, 5, None), Step::Stay);
+    }
+
+    /// A synthetic row of the agent: clicking it only selects it; sending the typed line
+    /// still needs the separate explicit Enter (Codex architecture blocker).
+    fn agent_row() -> (Hit, Result<Action, String>) {
+        let argv = vec!["rang".to_string(), "agent".to_string(), "start".to_string(), "di".to_string()];
+        let row = Row::new(Kind::Agent, "Ask one", "di", false, Target::Agent);
+        (Hit { row, class: None }, Ok(Action::Run { argv, terminal: true, confirm: false }))
+    }
+
+    #[test]
+    fn a_click_on_the_agent_row_only_selects_and_enter_then_runs_it() {
+        let mut st = State::default();
+        st.text = "di".to_string();
+        st.rows = vec![program_row("one"), agent_row()];
+        st.selected = 0;
+        assert_eq!(click_step(&mut st, 1, None), Step::Stay, "a click must not send the typed line to the agent");
+        assert_eq!(st.selected, 1);
+        match st.key(Key::Enter, None) {
+            Step::Run(request) => assert_eq!(request.argv, ["rang", "agent", "start", "di"]),
+            other => panic!("explicit Enter on the agent row should run it, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_final_animation_frame_and_refresh_are_painted_before_idle() {
+        // Timer armed while pending; by the time it fires motion_at reports settled
+        // (next_frame None): idle_draw must still paint the settled frame once.
+        let shown = Instant::now() - Duration::from_millis(200);
+        let (_, was_animating) = motion_at(shown, 0.0, 1, 120, shown + Duration::from_millis(50));
+        let (_, pending_now) = motion_at(shown, 0.0, 1, 120, Instant::now());
+        assert!(was_animating && !pending_now);
+        assert!(idle_draw(was_animating, pending_now, false), "final settled frame missed");
+        // A visible state refresh sets dirty and is painted without waiting for an event.
+        assert!(idle_draw(false, false, true), "refreshed visible state not painted");
+        // Truly idle: no draw at all.
+        assert!(!idle_draw(false, false, false));
+        // Still pending: continue painting animation frames.
+        assert!(idle_draw(true, true, false));
     }
 
     #[test]
