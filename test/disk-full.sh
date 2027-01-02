@@ -133,13 +133,17 @@ list() {
 		if [ -L "$f" ]; then echo "$f -> $(readlink "$f")"; else echo "$f $(sha256sum < "$f")"; fi
 	done
 }
+# children: the processes cron has started and not taken note of the end of, the ended ones included.
+children() { pgrep -P "$(cat /run/crond.pid)"; }
 # full: the root file system is made 96 % full, and the clock is set to 3 s before a tick of cron.
 full() {
 	rm -f /fill
 	# No tick of the real clock may fall into the fill (F128): the watcher would see a disk that
-	# is not at 96 % yet. Nor right before it: busybox cron notices only at its next look, up to
-	# ten seconds later, that a job has ended, and does not start it again before that.
-	while start=$(date +%s); [ $((start % 300)) -lt 15 ] || [ $((start % 300)) -ge 240 ]; do sleep 1; done
+	# is not at 96 % yet. And cron must have no job left. busybox cron first starts what is due
+	# and only then looks which jobs have ended; one that it has not seen the end of is skipped,
+	# until its next time, five minutes later. After a jump of the clock the watcher has just
+	# run: a second jump before cron's next look, up to ten seconds later, was for nothing.
+	while start=$(date +%s); [ $((start % 300)) -lt 15 ] || [ $((start % 300)) -ge 240 ] || children > /dev/null; do sleep 1; done
 	set -- $(df -P / | tail -n 1)
 	dd if=/dev/zero of=/fill bs=1024 count=$((($3 + $4) * 96 / 100 - $3)) 2>/dev/null
 	sync
@@ -151,15 +155,22 @@ full() {
 # "+<line>" is new.
 compared() { diff /run/before /run/after | sed -n 's,^-\(/[^ ]*\) .*,GONE: \1,p; s,^+/,CHANGED: /,p'; }
 logged() { grep 'os-diskwatch' /var/log/messages; }
+# watched <lines>: waits until the watcher has logged more than so many lines, which it does
+# last, and says how long that took. Cron sleeps until the full minute it counted before the
+# clock was set: the watcher starts up to 60 s after the jump. 240 s leaves it 180 for its work,
+# and ends before the next tick of 300 s, so that what is found is of this jump.
+watched() {
+	i=0
+	until [ "$(logged | wc -l)" -gt "$1" ] || [ "$i" -ge 240 ]; do i=$((i + 1)); sleep 1; done
+	echo "INFO the watcher was done after $i s"
+}
 
 # First, with the packages of the system in the cache.
 list > /run/before
 echo "REAL-PACKAGES: $(apk info | wc -l), not in the cache $(apk info -v | while read -r p; do ls /var/cache/apk/"$p".*.apk; done 2>&1 >/dev/null | wc -l)"
+lines=$(logged | wc -l)
 full; echo "REAL-FILLED: $(cat /run/filled)"
-i=0
-until logged | grep -q emptied || [ "$i" -ge 90 ]; do i=$((i + 1)); sleep 1; done
-sleep 3
-echo "INFO the cache was empty after $i s"
+watched "$lines"
 echo "INFO the disk is $(df -P / | awk 'END { print $5 }') full now"
 [ "$(df -P / | awk 'END { print $5 + 0 }')" -lt 90 ]; echo "REAL-ROOM=$?"
 echo "REAL-NOTICE: $(ls /run/os/disk.notice 2>/dev/null | wc -l)"
@@ -185,10 +196,7 @@ full
 echo "FILLED: $(cat /run/filled)"
 echo "INFO the fill took $((now - start)) s"
 echo "FILLED-UNSEEN: $((now / 300 - start / 300)) ticks, $(ls /run/os/disk.notice 2>/dev/null | wc -l) notices"
-i=0
-until [ -s /run/os/disk.notice ] || [ "$i" -ge 90 ]; do i=$((i + 1)); sleep 1; done
-sleep 3
-echo "INFO the notice was there after $i s"
+watched "$(cat /run/log.lines)"
 sed 's/^/NOTICE: /' /run/os/disk.notice
 echo "NOTICE-FILE: $(stat -c '%a %U' /run/os/disk.notice)"
 list > /run/after
@@ -210,7 +218,8 @@ GUEST
 )
 script=$(printf '%s\n' "$script" | sed "s/@USER@/$DEFAULT_USER/g")
 rc=0
-out=$(CMD_TIMEOUT=${CMD_TIMEOUT:-420} qemu_py "$img" diskboot "$script" 2>&1) || rc=$?
+# The time: twice, at most 85 s until `full` may begin and 240 s in `watched`, and the rest.
+out=$(CMD_TIMEOUT=${CMD_TIMEOUT:-900} qemu_py "$img" diskboot "$script" 2>&1) || rc=$?
 scan "$out"
 printf '%s\n' "$out"
 check "the installed disk boots, and the commands ran to their end" eval '[ "$rc" -eq 0 ] && all "$out" ROOT-RC=0 BOOT2-END'

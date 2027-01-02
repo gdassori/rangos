@@ -324,6 +324,21 @@ impl Report {
         (!self.complete()).then(|| format!("cannot tell whether the system is what its last commit says ({})", shown(&unchecked.join("; "))))
     }
 
+    /// What is left of it for `drift_since`.
+    fn since(mut self, as_before: bool, older: &dyn Fn(&str) -> bool) -> Report {
+        self.secrets = Some(Vec::new());
+        self.unchecked.retain(|u| u.section != "secrets" && !(as_before && u.section == "packages"));
+        if as_before {
+            self.packages = Some(Packages::default());
+        }
+        if let Some(p) = &mut self.packages {
+            (p.world_added, p.world_removed) = (Vec::new(), Vec::new());
+        }
+        self.etc.iter_mut().for_each(|etc| etc.retain(|e| !older(&e.path)));
+        self.files.iter_mut().for_each(|files| files.retain(|(path, _)| !older(path)));
+        self
+    }
+
     fn not_checked(&mut self, section: &'static str, why: impl Into<String>) {
         self.unchecked.push(Unchecked { section, paths: Vec::new(), why: why.into() });
     }
@@ -501,6 +516,18 @@ pub(crate) fn drift() -> Result<(), String> {
     r.drift().map_or(Ok(()), Err)
 }
 
+/// The same for an update that was cut off: only what that update may have done and its commit
+/// does not have. `as_before`: the installed packages are those it began with; if they are not
+/// what the lock file says, that is older. `older`: whether a path that differs, as the system
+/// names it, is none of its own. No update changes the world file. What is wrong about secrets is
+/// for who makes the next commit.
+pub(crate) fn drift_since(as_before: bool, older: &dyn Fn(&str) -> bool) -> Result<(), String> {
+    let mut r = Report::default();
+    look_at_the_record(&mut r);
+    look_at_the_files(&mut r);
+    r.since(as_before, older).drift().map_or(Ok(()), Err)
+}
+
 /// `rang diff [--json]`, and `ao-priv diff [--json]` as root. Exit status: 0 nothing differs,
 /// 1 something does, 2 usage error, 4 nothing was found but not everything was looked at.
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> u8 {
@@ -563,6 +590,28 @@ mod tests {
     fn kind(path: &[u8]) -> Option<&'static str> {
         secret_kind(std::str::from_utf8(path).unwrap(), "prod", &[])
     }
+    #[test]
+    fn of_an_update_that_was_cut_off_only_its_own_counts() {
+        let etc = |path: &str| EtcChange { path: path.to_string(), state: "modified", staged: false };
+        let found = || Report {
+            secrets: None,
+            etc: Some(vec![etc("/etc/motd"), etc("/etc/new")]),
+            packages: Some(Packages { added: vec![p("a", "1", "Q1")], world_added: strings(&["a"]), ..Packages::default() }),
+            files: Some(vec![("/usr/bin/x".into(), "modified"), ("/usr/bin/y".into(), "missing")]),
+            unchecked: vec![Unchecked { section: "secrets", paths: vec![], why: "x".into() }],
+        };
+        let older = |path: &str| ["/etc/motd", "/usr/bin/x"].contains(&path);
+        let said = found().since(false, &older).drift().unwrap();
+        assert!(said.contains("not committed: /etc/new; packages: +a; files: /usr/bin/y (missing))"), "{said}");
+        let said = found().since(true, &older).drift().unwrap();
+        assert!(said.contains("(not committed: /etc/new; files: /usr/bin/y (missing))"), "{said}");
+        assert_eq!(found().since(true, &|_| true).drift(), None);
+        // What could not be looked at is not taken for nothing, but for what does not matter here.
+        let blind = |section| Report { unchecked: vec![Unchecked { section, paths: vec![], why: "x".into() }], ..clean() };
+        assert!(blind("files").since(true, &|_| true).drift().is_some() && blind("packages").since(false, &|_| true).drift().is_some());
+        assert_eq!(blind("packages").since(true, &|_| true).drift(), None);
+    }
+
     fn clean() -> Report {
         Report { secrets: Some(vec![]), etc: Some(vec![]), packages: Some(Packages::default()), files: Some(vec![]), unchecked: vec![] }
     }

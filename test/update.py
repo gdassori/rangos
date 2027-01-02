@@ -175,6 +175,24 @@ try_ STATUS rang update status; try_ AGAIN alone rang update check
     check("then check says up to date (0)", rc(out, "AGAIN") == "0" and "up to date" in said(out, "AGAIN"), out)
 
 
+def rollback_check(m, command, what):
+    """test/rollback-check, in the guest, does the work and the checks; here only: did it end well."""
+    out = m.run(f"wget -q -O /tmp/check http://{HOST}/tools/rollback-check && chmod 755 /tmp/check && {command}; echo \"CHECK-RC: $?\"; rm -f /tmp/check", 900)
+    print(out, flush=True)
+    check(f"test/rollback-check ran to its end in the guest, {what}, with every check passing",
+          rc(out, "CHECK") == "0" and "rollback-check: the end, every check passed" in out.split("\n"))
+
+
+def rollback(m):
+    serve("nothing-there", "nothing-there")
+    rollback_check(m, "/tmp/check", "after an update")
+
+
+def survivor(m):
+    serve("main6", "stable4")
+    rollback_check(m, "doas /tmp/check cut", "with an update of which only rang is killed")
+
+
 # All that a package of the test has or changes, and what apk has written down.
 WHOLE = """
 whole() { { state; doas sha256sum /lib/apk/db/installed; find /usr/share/t /etc/t-* -type f | sort | xargs sha256sum; } | sha256sum; }
@@ -253,29 +271,6 @@ try_ APPLY rang update apply --yes
           rc(out, "APPLY") == "0" and field(out, "COMMIT") == "update: 1 upgraded, 1 removed" and field(out, "FILES") == "M apk/world.lock D t-new.conf M t-tool.conf " and field(out, "LEFT") == "", out)
 
 
-def back(m):
-    """`rang rollback` (T05.12) after an update: the packages of both sides are on the disk."""
-    nowhere = ("nothing-there", "nothing-there")
-    serve("main2", "stable2")
-    out = m.run("""
-echo "NETWORK: $(rang generations > /tmp/generations && grep -c 'needs the network: ' /tmp/generations)"
-echo "KEPT: $(ls /var/cache/apk | grep '^t-' | sed 's/\\.[0-9a-f]*\\.apk$//' | sort | tr '\\n' ' ')"
-""")
-    check("after an update, the packages it brought and the ones it replaced are kept: no generation needs the network",
-          field(out, "NETWORK") == "0" and all(p in field(out, "KEPT").split() for p in ("t-base-1.0-r0", "t-base-1.1-r0", "t-tool-1.0-r0", "t-tool-1.1-r0", "t-new-1.0-r0")), out)
-    serve(*nowhere)
-    out = m.run("""
-last=$(doas git -C /etc rev-parse HEAD); before=$(doas git -C /etc rev-parse HEAD^)
-try_ BACK rang rollback $before
-echo "OLD: $(apk info -v 2>/dev/null | grep '^t-' | sort | tr '\\n' ' ')"
-try_ FORTH rang rollback $last
-echo "NEW: $(apk info -v 2>/dev/null | grep '^t-' | sort | tr '\\n' ' ')"; echo "LEFT: $(doas git -C /etc status --porcelain | tr '\\n' ' ')"
-""", 900)
-    check("with no repository there, rang rollback goes back to the versions before the update, and to those of the update again (0)",
-          rc(out, "BACK") == "0" and field(out, "OLD") == "t-base-1.0-r0 t-old-1.0-r0 t-tool-1.0-r0 " and rc(out, "FORTH") == "0"
-          and field(out, "NEW") == "t-base-1.1-r0 t-new-1.0-r0 t-tool-1.1-r0 " and field(out, "LEFT") == "", out)
-
-
 def notes(m):
     out = m.run(WHOLE + """
 d=$(ls -d /var/lib/*/update.done); d=${d%/*}
@@ -319,7 +314,7 @@ def main(q, image):
     m = Machine(q, image)
     try:
         if m.start("the installed disk") and m.login() and setup(m):
-            for part in (looks, tampered, applies, back, middle, cut, notes, kernel):
+            for part in (looks, tampered, applies, rollback, middle, survivor, cut, notes, kernel):
                 part(m)
             m.vm.send("rang power off\n")
             m.ends("it is turned off", "guest-shutdown")

@@ -225,7 +225,12 @@ design (9, 6); views (7).
 - It runs under the lock of `ao` and `rang apply`. Before anything is changed it refuses: on
   what `rang diff` reports (secrets in older commits aside) or could not look at; while a
   package is being tried; for a generation without a lock file, or lacking a protected package;
+  for one without `passwd`, `group`, `inittab`, `fstab` or `kernel/cmdline` that the last commit has;
   when nobody could log in as root or as a member of wheel afterwards; when a package is missing.
+- A generation without `passwd` (a commit by hand can be one) is refused, not taken with the file
+  of the disk in its place: the result would not be what the generation says, and its own commit
+  would leave the file out, so that the system differs from its record at once. `shadow` and
+  `gshadow` are in no generation and are never deleted. Other files of `/etc` may come and go.
 - Packages: each is checked by signature and checksum first, then hard-linked into
   `/var/lib/PRODUCT_ID/rollback`. What is not kept is asked of the repositories; what is still
   missing is named. apk then runs once, without a repository, each package asked for by checksum.
@@ -278,16 +283,29 @@ design (9, 6); views (7).
 - `rang update apply` (T11.17) downloads into a directory of its own, which it removes. It hands
   the packages over to that cache before the first change, so that they are there after an
   update that was cut off too, and tidies it at the end like every other operation. Each
-  file gets its name there only when it is whole and on the disk. A rollback after an update
-  that was cut off waits for an apk that is still at work, and then ends that update's note if
-  the system is what its last commit says.
+  file gets its name there only when it is whole and on the disk.
+- After an update that was cut off, `ao`, `rang apply`, `etc-commit` and `rang rollback` refuse
+  as long as something of it is not recorded, and name `rang update apply`: a commit made then
+  would pair the new packages with the old `/etc`, and a rollback to it would put that on the
+  disk. They wait for an apk that is still at work first (`rang rollback` always: an `ao` may
+  have been killed too). When nothing is open they end the note and go on, without a network
+  too. `rang rollback` wants the system to be what its last commit says, as ever. For the
+  others only what the update may have done counts (`update::unrecorded`): not the paths of
+  `/etc` and the packages that differed when it began, which the note has, nor the world file,
+  nor a file of a package it was not about. A path changed in `/etc` after the cut does
+  count: nothing tells whose it is. The question of `rang priv` before `etc-commit` looks
+  only, without waiting.
 - The watcher of a full disk (T04.6) may empty that directory. Nothing refills it unasked:
   `rang generations` marks what needs the network, `rang rollback` names the packages.
 - Finding F90 (b): apk ends with 0 when the boot image could not be made. `ao`, `rang apply` and
   `rang rollback` compare the kernel in the image with the installed one afterwards; exit status
   5 means "done and recorded, but the machine still starts with the image it had". `rang apply`
   makes the image again. `boot-image` leaves a mark when it fails, so that this holds too when
-  the kernel is the same and only files of `/etc` in the image changed.
+  the kernel is the same and only files of `/etc` in the image changed. A mark that is new, or
+  was written again, since the operation began is its own failure: 5, for `rang update apply` too.
+  One that was there before and that nothing touched is said, and the status stays what it is
+  otherwise: that `ao` has made nothing worse. A rollback or an update that goes on after a cut
+  takes what it finds for its own: the rollback makes the image again, the update ends with 5.
 - A partition that was not found in order at this boot (F93, status 3 of `boot-image`): the
   same. The change is finished and recorded, the image stays, and the last line has the reason
   and the way out. Rejected: refusing beforehand, which would stop a stopped rollback from

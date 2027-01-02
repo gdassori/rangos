@@ -1028,26 +1028,31 @@ pub(crate) fn lock_path() -> PathBuf {
 /// held says so and waits, `LOCK_WAIT_SECS` at most, then gives up without having changed
 /// anything. What an operation that was stopped left of git's index is put right first
 /// (`settle`), or the request ends here with what to type.
-fn lock_settled(io: &mut Io) -> Result<Lock, String> {
-    let held = lock(io)?;
-    settle::settle(io)?;
+fn lock_settled(who: &str, io: &mut Io) -> Result<Lock, String> {
+    let held = lock_for(who, io)?;
+    settle::settle(who, io)?;
     Ok(held)
 }
 
 /// `lock_settled`, without a look at what a stopped operation left: for `rang diff`, which
 /// changes nothing.
 pub(crate) fn lock(io: &mut Io) -> Result<Lock, String> {
+    lock_for("ao", io)
+}
+
+/// `lock`, for a request of `who`.
+fn lock_for(who: &str, io: &mut Io) -> Result<Lock, String> {
     let path = lock_path();
     let taken = Lock::take(&path, Duration::from_secs(LOCK_WAIT_SECS), &mut || {
-        io.fail(&format!("ao: another package operation is running; waiting for it (up to {LOCK_WAIT_SECS} s)"));
+        io.fail(&format!("{who}: another package operation is running; waiting for it (up to {LOCK_WAIT_SECS} s)"));
     });
     match taken {
         Ok(l) => match l._file.metadata() {
             Ok(m) if m.uid() == 0 && m.is_file() => Ok(l),
-            _ => Err(format!("ao: the package lock {} is not a file of root; nothing was changed", path.display())),
+            _ => Err(format!("{who}: the package lock {} is not a file of root; nothing was changed", path.display())),
         },
-        Err(LockError::Busy) => Err(format!("ao: another package operation is still running after {LOCK_WAIT_SECS} s; nothing was changed")),
-        Err(LockError::Failed(e)) => Err(format!("ao: cannot take the package lock: {e}; nothing was changed")),
+        Err(LockError::Busy) => Err(format!("{who}: another package operation is still running after {LOCK_WAIT_SECS} s; nothing was changed")),
+        Err(LockError::Failed(e)) => Err(format!("{who}: cannot take the package lock: {e}; nothing was changed")),
     }
 }
 
@@ -1055,25 +1060,25 @@ pub(crate) fn lock(io: &mut Io) -> Result<Lock, String> {
 /// here to the end: the snapshot of `/etc`, apk, the commit or the rollback, and the try
 /// records all happen under it.
 fn run_request(req: &Request, io: &mut Io) -> u8 {
-    let _lock = match lock_settled(io) {
+    let _lock = match lock_settled("ao", io) {
         Ok(l) => l,
         Err(msg) => {
             io.fail(&msg);
             return 1;
         }
     };
-    let (kernel, was) = (boot::kernel(), installed_pkgs().unwrap_or_default());
+    let (image, was) = (boot::before(), installed_pkgs().unwrap_or_default());
     let result = match req.verb {
         Verb::Add => do_add(&req.names, io),
         Verb::Try if req.promote => do_promote(&req.names, io),
         Verb::Try => do_try(&req.names, io),
         Verb::Rm => do_rm(&req.names, io),
     };
-    let not_booted = boot::look("ao", &kernel, false, io);
+    let not_booted = boot::look("ao", &image, false, io);
     match result {
         Ok(commit) => {
             if has_repo() {
-                cache::keep(&was, io);
+                cache::keep("ao", &was, io);
             }
             if req.json {
                 let pkgs: Vec<String> = req.names.iter().map(|n| format!("\"{n}\"")).collect();
@@ -1143,6 +1148,22 @@ thread_local! {
     static TEST_REPO: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A directory that stands in for `/` in a unit test of this thread, for what is kept
+    /// between two runs and for apk's database.
+    static TEST_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The absolute path `path`, or that of the scratch directory of a unit test (`TEST_ROOT`).
+fn on_disk(path: impl AsRef<Path>) -> PathBuf {
+    #[cfg(test)]
+    if let Some(dir) = TEST_ROOT.with(|root| root.borrow().clone()) {
+        return dir.join(path.as_ref().strip_prefix("/").unwrap());
+    }
+    path.as_ref().to_path_buf()
+}
+
 /// The repository git works in: `/etc`. (A unit test may put a scratch repository in its
 /// place for its own thread; that switch is not compiled into the programs.)
 fn repo_dir() -> PathBuf {
@@ -1192,7 +1213,7 @@ pub(crate) fn git_out(args: &[&str]) -> Result<Vec<u8>, String> {
 /// True if `/etc` is the git repository the installer seeds (T04.13). The live medium has
 /// none: there a change is made and not recorded.
 pub(crate) fn has_repo() -> bool {
-    Path::new(ETC).join(".git").is_dir()
+    repo_dir().join(".git").is_dir()
 }
 
 /// The paths of `/etc` that differ from the last commit, untracked files one by one.
@@ -1234,7 +1255,7 @@ pub(crate) fn head_world() -> Result<String, String> {
 
 /// The world file as it is on disk; an error if it cannot be read.
 pub(crate) fn read_world() -> Result<String, String> {
-    std::fs::read_to_string(WORLD).map_err(|e| format!("cannot read {WORLD}: {e}"))
+    std::fs::read_to_string(on_disk(WORLD)).map_err(|e| format!("cannot read {WORLD}: {e}"))
 }
 
 /// The lock file as it is on disk and what it says; `None` when there is none. A lock file
@@ -1254,7 +1275,7 @@ pub(crate) fn read_lock() -> Result<Option<(Vec<u8>, WorldLock)>, String> {
 /// apk's own database of installed packages, as it is now (a file; apk is not run).
 fn installed_db() -> Result<String, String> {
     for path in worldlock::DB_PATHS {
-        match std::fs::read_to_string(path) {
+        match std::fs::read_to_string(on_disk(path)) {
             Ok(db) => return Ok(db),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(format!("cannot read apk's database of installed packages, {path}: {e}")),
@@ -1383,15 +1404,18 @@ struct Before {
 /// index lock is there and stays: the change could not be recorded (`publish`), and a lock
 /// that a stopped program left behind is better named before a package is touched.
 ///
-/// Refuses as well while a rollback is not finished (`rollback::unfinished`).
-fn before() -> Result<Before, String> {
+/// Refuses as well while a rollback is not finished (`rollback::unfinished`), and while
+/// something of an update that was cut off is not recorded (`update::unfinished`): what comes
+/// next would take it for its own, or leave it out. `who` is waiting, if an apk of that
+/// update is still at work.
+fn before(who: &str, io: &mut Io) -> Result<Before, String> {
     if has_repo() {
-        rollback::unfinished().map_err(|e| format!("ao: {e}; nothing was changed"))?;
+        rollback::unfinished().and_then(|()| update::unfinished(who, io)).map_err(|e| format!("ao: {e}; nothing was changed"))?;
     }
     look()
 }
 
-/// `before`, without the question whether a rollback is under way.
+/// `before`, without the questions whether a rollback or an update is under way.
 fn look() -> Result<Before, String> {
     let world = read_world().map_err(|e| format!("ao: {e}; nothing was changed"))?;
     if !has_repo() {
@@ -1425,12 +1449,13 @@ fn look() -> Result<Before, String> {
 /// holds a file no commit may hold (`diff::never_commit`): the new one would hold it too
 /// (`build_commit`, which would refuse it when the packages are changed already). What
 /// makes no commit (`ao try`, its cleanup, `rang diff`) goes on.
-fn before_commit() -> Result<Before, String> {
-    before()?;
+fn before_commit(who: &str, io: &mut Io) -> Result<Before, String> {
+    before(who, io)?;
     look_commit()
 }
 
-/// `before_commit`, without the question whether a rollback is under way.
+/// `before_commit`, without the questions whether a rollback or an update is under way: for
+/// those two, and for who only looks.
 fn look_commit() -> Result<Before, String> {
     let b = look()?;
     if b.repo {
@@ -2389,7 +2414,7 @@ fn starts(v: &Vendor) -> bool {
 /// `ao <names>`: install, then commit `add: <names>`. A name that is being tried is kept
 /// (promoted) by the same commit.
 fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
-    let b = before_commit()?;
+    let b = before_commit("ao", io)?;
     let tried: Vec<String> = try_names().into_iter().filter(|n| names.contains(n)).collect();
     let list = names.join(" ");
     let vendors = vendor::of_packages(names);
@@ -2466,7 +2491,7 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         return Err(format!("ao rm: {p} is protected (the system needs it to boot, to log in, to install or to record changes); nothing was changed"));
     }
     desktop_free(names, Path::new("/proc"))?;
-    let b = before_commit()?;
+    let b = before_commit("ao", io)?;
     let listed = names_in(&b.world);
     if let Some(n) = names.iter().find(|n| !listed.contains(&n.as_str())) {
         return Err(format!("ao rm: {n} is not in {WORLD} (not installed by name); nothing was changed"));
@@ -2544,25 +2569,25 @@ struct Applied {
 /// Carries `rang apply` out, as root, and prints the result. The lock is the one of every
 /// package operation, held from here to the end.
 fn apply_request(a: &ApplyArgs, io: &mut Io) -> u8 {
-    let _lock = match lock_settled(io) {
+    let _lock = match lock_settled("rang apply", io) {
         Ok(l) => l,
         Err(msg) => {
             io.fail(&msg);
             return 1;
         }
     };
-    let (kernel, was) = (boot::kernel(), installed_pkgs().unwrap_or_default());
+    let (image, was) = (boot::before(), installed_pkgs().unwrap_or_default());
     let result = do_apply(a.commit, io);
     // An image that was owed before: this is the command that makes it.
-    let again = result.is_ok() && boot::owed().is_some_and(|k| kernel == Some(k));
+    let again = result.is_ok() && boot::owed().is_some_and(|k| image.kernel == Some(k));
     if again {
         io.say("rang apply: the boot image could not be made before: making it now");
     }
     let failed = again && !boot::make(io);
-    let not_booted = boot::look("rang apply", &kernel, failed, io);
+    let not_booted = boot::look("rang apply", &image, failed, io);
     match result {
         Ok(done) => {
-            cache::keep(&was, io);
+            cache::keep("rang apply", &was, io);
             if a.json {
                 let commit = done.commit.map_or("null".to_string(), |c| format!("\"{c}\""));
                 let _ = writeln!(
@@ -2600,14 +2625,15 @@ fn by_hand(b: &Before) -> Result<BTreeSet<Vec<u8>>, String> {
 pub(crate) fn to_commit() -> Result<Vec<String>, String> {
     rollback::under_way()?;
     settle::standing()?;
+    update::under_way()?;
     Ok(by_hand(&look_commit()?)?.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect())
 }
 
 /// `ao-priv etc-commit -- <message>` (T06.2): one commit of what was changed in `/etc` by hand,
 /// under the lock and by the rules of every other commit.
 fn etc_commit(message: &str, io: &mut Io) -> Result<(), String> {
-    let _lock = lock_settled(io)?;
-    let b = before_commit()?;
+    let _lock = lock_settled("ao", io)?;
+    let b = before_commit("etc-commit", io)?;
     let paths = by_hand(&b)?;
     let lock = b.lock.as_ref().map(|(bytes, _)| String::from_utf8_lossy(bytes).into_owned()).ok_or_else(|| format!("there is no {LOCK_FILE}"))?;
     let done = commit(&hold_paths(&paths)?, &b.head, &lock, message).map_err(|e| e.why)?;
@@ -2722,7 +2748,7 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     if !has_repo() {
         return Err(format!("rang apply: {ETC} is not a git repository on this system, so there is no record to apply; {UNCHANGED}"));
     }
-    let b = before_commit().map_err(|e| e.replacen("ao: ", "rang apply: ", 1))?;
+    let b = before_commit("rang apply", io).map_err(|e| e.replacen("ao: ", "rang apply: ", 1))?;
     let unchanged = |e: String| format!("rang apply: {e}; {UNCHANGED}");
     let records = try_records().map_err(unchanged)?;
     let extras = tried_extras(&records_of(&records, None), &b.world, &b.head);
@@ -2916,7 +2942,7 @@ fn try_publish() {
 /// removed later.
 fn do_try(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     vendors_allowed(Verb::Try, &vendor::of_packages(names))?;
-    let b = before()?;
+    let b = before("ao", io)?;
     let session = own_session();
     let owner = session.as_ref().and_then(|(pid, start)| owner_of(pid, start));
     let listed = names_in(&b.world);
@@ -2973,7 +2999,7 @@ fn do_promote(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
 /// (its watcher, when the session has ended); without, everything still being tried
 /// (`ao-priv gc`: the service `os-try-gc`, at boot and on request).
 fn gc(owner: Option<&str>, io: &mut Io) -> u8 {
-    let collected = lock_settled(io).and_then(|_lock| collect(owner, io));
+    let collected = lock_settled("ao", io).and_then(|_lock| collect(owner, io));
     match collected {
         Ok(()) => 0,
         Err(msg) => {
@@ -3009,7 +3035,7 @@ fn collect(owner: Option<&str>, io: &mut Io) -> Result<(), String> {
     let left: Vec<String> = names.iter().filter_map(|n| try_forget(n).err()).collect();
     try_publish();
     if !del.is_empty() {
-        cache::keep(&installed_pkgs().unwrap_or_default(), io);
+        cache::keep("ao", &installed_pkgs().unwrap_or_default(), io);
         io.say(&format!("ao: removed after the try: {}", del.join(" ")));
     }
     if left.is_empty() {

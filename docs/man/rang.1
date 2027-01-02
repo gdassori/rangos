@@ -3,6 +3,8 @@
 rang \- Rang OS command
 .SH SYNOPSIS
 .B rang \fIverb\fR [\-\-json] [args...]
+.SH OPTIONS
+\fB\-\-help\fR lists the verbs, and after a verb says what it does; \fB\-\-man\fR prints this page; \fB\-\-version\fR prints the version rang was built as, with the commit where that is known.
 .SH VERBS
 .TP
 .B status
@@ -191,7 +193,7 @@ Settings and the generated application fragments belong to the invoking user, un
 .PP
 \fBapply\fR refuses, with exit status 1 and nothing changed, when /etc has uncommitted changes (what a package being tried changed does not count). With \-\-commit, an uncommitted edit of /etc/apk/world is committed together with the result; any other uncommitted file is still refused and has to be committed first. It also refuses a lock file that cannot be read as one, and a world file that no longer lists a protected package. The commit holds the two files and what is established as the change of the packages apk installed, removed or replaced, and nothing else. Established is: a file one of those packages owns under /etc, by apk's database; a change of /etc/shells that adds or removes only whole lines, each the path of a file of those packages; a change of /etc/passwd or /etc/group that adds or removes only whole lines for accounts and groups named in the scripts of those packages (in /etc/group also members so named, on a line that stays), with the backup the account tools leave next to the file; a symbolic link, in a directory of such a package that has a script, to a file of those packages (the links of a certificate store); and the certificate bundle, which a package script writes. Never in the commit is a file that does not belong in the repository: password hashes (/etc/shadow), host, network and disk keys, the machine id. While the last commit holds one, \fBapply\fR refuses before it changes anything (see SECRETS IN THE HISTORY). Whatever else changed in /etc while it ran is not committed and stays exactly as it is, on disk and in the index: one line, \(lqleft uncommitted, cannot tell whose change\(rq, names the paths (never a line of a file), \-\-json lists them as \(lquncommitted\(rq, and the exit status is still 0, because the package change is recorded. Every path of the commit is read once, and the commit holds what was read: a file that is changed after that keeps the change, which is not committed and is named in the same line. The next \fBapply\fR refuses until root has committed them or taken them back. A path somebody staged meanwhile is neither committed nor unstaged. Staged before the paths of the commit were read, it is left out of the commit (named as a conflict when a script may have changed the same file). Staged after that, the commit holds the path as it was read, what was staged stays staged and the file is not touched: a line \(lqleft uncommitted, staged by somebody while this ran and left staged\(rq names the path, and \-\-json lists it. While the commit is entered, \fBapply\fR holds the lock file of the repository's index (index.lock in /etc/.git) the way git does, for the time of three git commands: a git command that stages or commits in that moment stops with git's own message about that file and can be run again. When that file is there already and stays for a second (another git command is using the repository, or one was stopped and left it behind), \fBapply\fR names it, says how root removes it, and changes nothing. A lock file that \fBao\fR, \fBapply\fR or \fBrollback\fR left itself, killed while it recorded its change, is no such case: the next one of them completes that record first, or takes the lock away when the record was not ready, and says so. When it cannot tell whose staged changes it finds after that, it changes nothing and says what to type. If somebody else committed to /etc while it ran, nothing is recorded on top of that commit: the change is taken back and the message says so. When apk fails, the packages are put back as they were and /etc is left as it was; if something cannot be put back, the message names it and does not say so, and the exit status is 1. A package that has to be installed comes in the version the repositories offer now, and the new lock file records it.
 .PP
-After its own work \fBapply\fR looks whether the boot image is the one of the installed kernel and the last try to make it worked, and makes it again when not. When that fails, what it did is done and recorded, and the exit status is 5: the machine still starts with the image it had, and the message says why (nothing is written to a partition that was not found in order at this boot) and what to do. While a rollback is not finished (ROLLBACK) \fBapply\fR refuses.
+After its own work \fBapply\fR looks whether the boot image is the one of the installed kernel and the last try to make it worked, and makes it again when not. When that fails, what it did is done and recorded, and the exit status is 5: the machine still starts with the image it had, and the message says why (nothing is written to a partition that was not found in order at this boot) and what to do. While a rollback is not finished (ROLLBACK) \fBapply\fR refuses, and while something is not recorded of an update that was cut off (UPDATE).
 .SH UPDATE
 .B rang update check
 [\-\-json]
@@ -231,7 +233,11 @@ If apk stops in the middle, the message says what was done and what was not; wha
 recorded, and \fBapply\fR again does the rest; the exit status is 1 as long as something is left.
 After a power cut or a kill, \fBstatus\fR says that an update was cut off; \fBapply\fR again
 finishes and records it, by a note made before the first change. If that note cannot be read, nothing is
-changed. If it is damaged, the changes in /etc that cannot be accounted for are named and not
+changed. Until then \fBao\fR, \fBrang apply\fR, \fBrang rollback\fR and a commit by
+\fBrang priv\fR refuse if anything the update may have changed is not recorded; like \fBapply\fR they wait for its
+apk if that is still at work. A change somebody made in /etc after the cut counts too: commit it or take it back. If
+the update had changed nothing they go on, without a network too, and it no longer counts as cut off.
+If the note is damaged, the changes in /etc that cannot be accounted for are named and not
 committed, and the exit status is 1; it is 1 as well if the end cannot be written down. When a new boot image was
 made, for a new kernel mostly, \fBapply\fR and \fBstatus\fR say that a restart is needed; if the
 new image could not be made, the exit status is 5.
@@ -342,6 +348,9 @@ otherwise through doas, which asks for the account password.
 One JSON object, always with every generation: id, date, subject, packages (how many;
 null: this commit has no usable lock file), added, removed, changed, and missing (the
 packages that need the network).
+.PP
+Exit status: 0; 1 when the list, or whether a rollback was not finished, cannot be read;
+2 usage error.
 .SH ROLLBACK
 .B rang rollback
 \fIgeneration\fR [\-\-json]
@@ -362,8 +371,10 @@ package removed from /var/cache/apk, by hand or to make room on a full disk, is 
 downloaded again until a rollback needs it.
 .PP
 It refuses, with exit status 1 and nothing changed: when \fBrang diff\fR would report
-something (older secrets in the history do not count), while a package is being tried, when
-the generation has no lock file or lacks a package the system cannot do without, and when
+something (older secrets in the history do not count; of an update that was cut off,
+\fBrang update apply\fR records what it did), while a package is being tried, when
+the generation has no lock file or lacks a package the system cannot do without, when it lacks
+/etc/passwd, group, inittab, fstab or kernel/cmdline and the last commit has it, and when
 nobody could log in and administer the system after it.
 .PP
 Left as they are on the disk, whatever the generation holds: password hashes, keys and the
@@ -563,6 +574,10 @@ Who has not noted the words can take them from a real question, but cannot be su
 real. No command shows them, since the program would read them too. From the installation medium, with the disk
 opened, they are in var/lib/\fIproduct\fR/priv/words.
 .PP
+A question that ends by itself, after the 120 seconds or because who asked is gone, says so. When any key was
+pressed until then, console 12 stays until Escape is pressed, or until no key was pressed for 10 minutes: the rest
+of a password would go to the window in front otherwise.
+.PP
 This does not protect the password elsewhere: a program that reads what you type to
 \fBdoas\fR in its terminal has it, and is root with it.
 .SH THE DESKTOP FOR A PROGRAM THAT CANNOT REACH IT
@@ -628,8 +643,8 @@ The key belongs to root. \fBadd\fR, \fBrm\fR, \fBlist\fR and \fBsync\fR do not n
 and \fBcopy\fR ask on console 12, as \fBrang priv\fR does, and name the entry; no answer holds for a second time.
 .PP
 \fBcopy\fR puts the first line of the secret, which is the password by the custom of passage, in the clipboard of the desktop, and
-takes it out after 45 seconds, or earlier when the command is ended (Ctrl+C) or its terminal is closed. What was copied after it stays. For these
-seconds every program of the desktop session can read it there. \fBshow \-\-briefly\fR is for a console, which has no clipboard: the secret is on a
+takes it out after 45 seconds, or earlier when the command is ended (Ctrl+C) or its terminal is closed. What was copied after it stays. Started
+from the launcher, it says in a notification that the line is there. For these seconds every program of the desktop session can read it there. \fBshow \-\-briefly\fR is for a console, which has no clipboard: the secret is on a
 screen of its own until a key is pressed, for 45 seconds at most.
 .PP
 \fBinit\fR makes the key, and a passphrase. The passphrase is shown on console 12, once, to be written on paper and typed

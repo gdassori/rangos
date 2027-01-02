@@ -20,7 +20,7 @@ explicit list of files is taken from it, whether the run passed or failed:
   film-poster.png              what the page shows before that film is played, likewise
 
 Anything else in <report_dir> (logs of any kind, files a later change of a test or of the
-workflow may leave there) is ignored and named on stderr. Run site/build.py afterwards to
+workflow may leave there) is ignored and named on stderr. Run site/pages afterwards to
 regenerate index.html/history.html/runs/<id>/index.html.
 """
 import json

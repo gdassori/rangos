@@ -5,8 +5,9 @@
 //! the machine goes on starting the kernel it had. So the package operations look
 //! themselves: the image records the version of its kernel (the section `.uname`), the
 //! kernel package says which one is installed.
-use super::{Command, Io, Path, Stdio};
+use super::{on_disk, Command, Io, Path, Stdio};
 use std::io::{Read, Seek, SeekFrom};
+use std::os::unix::fs::MetadataExt;
 
 /// The exit status of an operation that is done and recorded, while the boot image is not
 /// the one of the kernel it installed.
@@ -26,10 +27,10 @@ const NOTICE: &str = "/run/os/esp.notice";
 /// The version of the installed kernel. `None` where no boot image is made: the live
 /// medium, a container, a system without that kernel.
 pub(super) fn kernel() -> Option<String> {
-    if !Path::new(PROGRAM).exists() {
+    if !on_disk(PROGRAM).exists() {
         return None;
     }
-    let release = std::fs::read_to_string(RELEASE).ok()?;
+    let release = std::fs::read_to_string(on_disk(RELEASE)).ok()?;
     Some(release.trim().to_string()).filter(|r| !r.is_empty())
 }
 
@@ -56,7 +57,30 @@ fn image_kernel(image: &mut (impl Read + Seek)) -> Option<String> {
 /// The installed kernel, when an image has to be made: the one there is of another kernel,
 /// or the last run of the program failed.
 pub(super) fn owed() -> Option<String> {
-    stale().or_else(|| kernel().filter(|_| Path::new(OWED).exists()))
+    stale().or_else(|| kernel().filter(|_| on_disk(OWED).exists()))
+}
+
+/// The mark of a run that failed, as it is now: each such run writes it anew, also where one is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Mark {
+    ino: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+fn mark() -> Option<Mark> {
+    let m = std::fs::metadata(on_disk(OWED)).ok()?;
+    Some(Mark { ino: m.ino(), modified: (m.mtime(), m.mtime_nsec()), changed: (m.ctime(), m.ctime_nsec()) })
+}
+
+/// What there was when an operation began, for `look` at its end.
+pub(super) struct Before {
+    pub(super) kernel: Option<String>,
+    mark: Option<Mark>,
+}
+
+pub(super) fn before() -> Before {
+    Before { kernel: kernel(), mark: mark() }
 }
 
 /// Why the image could not be made and what to do, as far as this program knows.
@@ -72,15 +96,17 @@ fn way_out(notice: Option<&str>, checked: bool) -> String {
 /// The installed kernel, when the boot image is not of it, or there is none.
 pub(super) fn stale() -> Option<String> {
     let kernel = kernel()?;
-    let image = std::fs::File::open(IMAGE).ok().and_then(|mut f| image_kernel(&mut f));
+    let image = std::fs::File::open(on_disk(IMAGE)).ok().and_then(|mut f| image_kernel(&mut f));
     (image.as_deref() != Some(kernel.as_str())).then_some(kernel)
 }
 
-/// After a package operation of `who`, `before` being what `kernel` said when it began:
-/// says it when an image has to be made, and why it was not. `failed`: this operation has tried
-/// and could not. True then, and when it was this operation that changed the kernel;
-/// `EXIT_BOOT_IMAGE` is its exit status.
-pub(super) fn look(who: &str, before: &Option<String>, failed: bool, io: &mut Io) -> bool {
+/// After a package operation of `who`, `before` being what there was when it began: says it
+/// when an image has to be made, and why it was not. `failed`: this operation has tried and
+/// could not. True then; when a hook or a script of a package has tried while it ran, and
+/// could not, whatever the kernel; and when it was this operation that changed the kernel:
+/// `EXIT_BOOT_IMAGE` is its exit status. An image that was owed before and that nothing has
+/// tried to make since is said, and is not a failure of this operation.
+pub(super) fn look(who: &str, before: &Before, failed: bool, io: &mut Io) -> bool {
     let stale = stale();
     let what = match &stale {
         Some(kernel) => format!("the boot image is not the one of the installed kernel, {kernel}: this machine still starts the kernel it had"),
@@ -89,7 +115,7 @@ pub(super) fn look(who: &str, before: &Option<String>, failed: bool, io: &mut Io
     };
     let notice = std::fs::read(NOTICE).ok().map(|n| String::from_utf8_lossy(&n).into_owned());
     io.fail(&format!("{who}: {what}. {}", way_out(notice.as_deref(), Path::new(CHECKED).exists())));
-    failed || stale.is_some_and(|kernel| before.as_deref() != Some(kernel.as_str()))
+    failed || mark().is_some_and(|m| before.mark.as_ref() != Some(&m)) || stale.is_some_and(|kernel| before.kernel.as_deref() != Some(kernel.as_str()))
 }
 
 /// Makes the image again. False when that failed; the program says why.
@@ -125,6 +151,51 @@ mod tests {
             f.resize(start as usize + 512, 0);
         }
         f
+    }
+
+    #[test]
+    fn an_image_that_is_owed_is_a_failure_of_the_operation_that_left_it_so() {
+        let root = std::env::temp_dir().join(format!("rang-owed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        crate::pkg::TEST_ROOT.with(|r| *r.borrow_mut() = Some(root.clone()));
+        let put = |path: &str, bytes: &[u8]| {
+            std::fs::create_dir_all(on_disk(path).parent().unwrap()).unwrap();
+            std::fs::write(on_disk(path), bytes).unwrap();
+        };
+        let after = |before: &Before, failed: bool| {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let status = look("who", before, failed, &mut Io { out: &mut out, err: &mut err, json: false });
+            (status, !err.is_empty())
+        };
+        // What a run of boot-image that fails does: `: > $OWED`.
+        let fails = || {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            put(OWED, b"");
+        };
+        put(PROGRAM, b"");
+        put(RELEASE, b"1-lts\n");
+        put(IMAGE, &image(&[(b".uname\0\0", b"1-lts")]));
+        let b = before();
+        assert_eq!(after(&b, false), (false, false), "nothing is owed");
+        fails();
+        assert_eq!(after(&b, false), (true, true), "the same kernel, and a mark that is new");
+        let b = before();
+        assert_eq!(after(&b, false), (false, true), "a mark from before");
+        assert_eq!(after(&b, true), (true, true));
+        fails();
+        assert_eq!(after(&b, false), (true, true), "one from before, and it was tried again");
+        // Another kernel: by this operation, or already when it began.
+        std::fs::remove_file(on_disk(OWED)).unwrap();
+        let b = before();
+        put(RELEASE, b"2-lts\n");
+        assert_eq!(after(&b, false), (true, true));
+        assert_eq!(after(&before(), false), (false, true));
+        // Where no image is made none is owed.
+        fails();
+        std::fs::remove_file(on_disk(PROGRAM)).unwrap();
+        assert_eq!(after(&b, false), (false, false));
+        crate::pkg::TEST_ROOT.with(|r| *r.borrow_mut() = None);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

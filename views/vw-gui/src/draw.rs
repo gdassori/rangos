@@ -159,8 +159,8 @@ pub struct Ui {
     no: Rect,
     /// The selected row, of the last table or list that is in sight.
     row: Option<Rect>,
-    /// Since when a confirmation is there.
-    asked: Option<Instant>,
+    /// Which confirmation is guarded, and since when it is there.
+    asked: Option<(u64, Instant)>,
     pointer: Option<Pos2>,
 }
 
@@ -821,11 +821,12 @@ impl Ui {
         let t = pen.t;
         if !matches!(m.modal, Modal::Confirm { .. }) {
             self.asked = None;
+        } else if !self.asked.is_some_and(|(id, _)| id == m.modal_gen) {
+            self.asked = Some((m.modal_gen, now));
         }
         match &mut m.modal {
             Modal::None => {}
             Modal::Confirm { widget, label, argv, yes, read } => {
-                self.asked.get_or_insert(now);
                 let root = m.view.widgets[*widget].action.as_ref().is_some_and(|a| a.root);
                 // Heights: the question; around the command; the buttons and what is over them.
                 const ASK: f32 = 30.0;
@@ -941,7 +942,7 @@ impl Ui {
             }
             Modal::Confirm { .. } => {
                 // The keys of the two buttons: what they do and when is the model's.
-                let at = self.pointer.filter(|_| self.asked.is_some_and(|t| now >= t + SETTLE))?;
+                let at = self.pointer.filter(|_| self.asked.is_some_and(|(id, t)| id == m.modal_gen && now >= t + SETTLE))?;
                 match at {
                     at if self.yes.contains(at) => Some(Event::ch('y')),
                     at if self.no.contains(at) => Some(Event::ch('n')),
@@ -1128,6 +1129,27 @@ mod tests {
         t.now += SETTLE;
         assert!(t.click("Yes") && !file.exists() && t.has("Del: ok"));
         assert!(!t.dir.join("d/pwn").exists());
+    }
+
+    #[test]
+    fn a_new_confirmation_is_armed_anew_even_without_a_frame_between() {
+        let mut t = T::new("rearm", (900.0, 600.0), "view \"R\"\nbutton \"Go\" -> touch @D/out confirm\n");
+        t.keys(&[ENTER]);
+        assert!(t.asks());
+        // A confirmation closed and another opened before a frame showed the view without one:
+        // the second must not inherit the first one's arming time.
+        t.m.handle(Event::ch('n'), t.now);
+        assert!(!t.asks());
+        t.now += Duration::from_millis(100);
+        t.m.handle(ENTER, t.now);
+        t.draw();
+        assert!(t.asks());
+        t.now += SETTLE - Duration::from_millis(50);
+        let at = t.at("No");
+        t.ui.pointer(Some((at.x, at.y)));
+        assert!(t.ui.press(&t.m, t.now).is_none(), "a click 450 ms after the new confirmation is too early");
+        t.now += Duration::from_millis(100);
+        assert!(t.ui.press(&t.m, t.now).is_some(), "a click 550 ms after the new confirmation counts");
     }
 
     #[test]

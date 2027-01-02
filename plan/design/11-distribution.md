@@ -232,7 +232,9 @@ never asks for root.
     sync the directory: nothing there is relied on after a power cut.) A note that cannot be read stops `apply`. One that is
     damaged does not, but what it leaves unaccounted for in `/etc` is named, not committed, and the end is 1; so it is when the
     end cannot be written down. The test kills apk, which shows that the note is sufficient; that it survives a power cut rests
-    on the sync calls, and is not tested.
+    on the sync calls, and is not tested. Killed alone, `rang` leaves an apk that works on, out of the directory with the
+    packages: `apply` waits for it before it touches that directory, the note or anything it compares with. If that apk has done
+    the whole list by then, it is recorded without another question. What the other operations do meanwhile is in 05 D05.12.
   - A restart is asked for when the installed kernel is not the running one, or the boot image was made again. A new kernel
     without a new boot image is an exit status of its own (5): kernel-hooks never fails apk.
   - `status` works without network and root: the last update, one that was cut off, a restart that is due. Not what `apk policy`

@@ -73,8 +73,8 @@ fn behind(old: &str, new: &str) -> Result<Vec<Vec<u8>>, String> {
 
 /// Ends what an operation that was stopped had begun with git's index: see above. The lock
 /// of the package operations is held by the caller, and nothing was changed yet. What was
-/// done is said; an error is one line that says what to type.
-pub(super) fn settle(io: &mut Io) -> Result<(), String> {
+/// done is said, in the name of `who`; an error is one line that says what to type.
+pub(super) fn settle(who: &str, io: &mut Io) -> Result<(), String> {
     if !repo_dir().join(".git").is_dir() {
         return Ok(());
     }
@@ -82,8 +82,8 @@ pub(super) fn settle(io: &mut Io) -> Result<(), String> {
     // looks at it next, and says what that means for it.
     let Ok(git_dir) = git_dir() else { return Ok(()) };
     sweep(&run_dir(), COMMIT_INDEX);
-    if let Some(done) = settle_in(&git_dir, branch::WAIT).map_err(|e| format!("ao: {e}; nothing was changed"))? {
-        io.say(&format!("ao: {done}"));
+    if let Some(done) = settle_in(&git_dir, branch::WAIT).map_err(|e| format!("{who}: {e}; nothing was changed"))? {
+        io.say(&format!("{who}: {done}"));
     }
     Ok(())
 }

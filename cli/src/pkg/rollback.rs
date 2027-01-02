@@ -137,6 +137,12 @@ fn generations_from(commit: &str) -> Result<Vec<Gen>, String> {
     Ok(gens)
 }
 
+/// The generation whose id a note has.
+fn generation(id: &str) -> Result<Gen, String> {
+    let gone = || format!("{} names {id:.7}, which is not a commit: rang diff says what differs; delete it when the system is as it should be", work_dir().join("note").display());
+    generations_from(id)?.into_iter().next().ok_or_else(gone)
+}
+
 /// The generation a person names: the start of its id, as `rang generations` prints it. No
 /// other word of git's is one.
 fn find<'a>(gens: &'a [Gen], word: &str) -> Result<&'a Gen, String> {
@@ -291,7 +297,7 @@ pub(super) fn run_priv(args: &[String], out: &mut dyn Write, err: &mut dyn Write
 
 fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
     // Reading waits too: a list made in the middle of a change would be wrong.
-    let taken = lock(io).and_then(|held| match settle::settle(io) {
+    let taken = lock_for(&format!("rang {verb}"), io).and_then(|held| match settle::settle(&format!("rang {verb}"), io) {
         // A list can be made whatever a stopped operation left of git's index.
         Err(msg) if a.gen.is_none() => {
             io.fail(&msg);
@@ -313,16 +319,16 @@ fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
     match &a.gen {
         None => list(a, io),
         Some(word) => {
-            let kernel = boot::kernel();
+            let image = boot::before();
             let done = rollback(word, io);
             let failed = done.as_ref().is_ok_and(|d| d.boot_image == Some(false));
-            let not_booted = boot::look("rang rollback", &kernel, failed, io);
+            let not_booted = boot::look("rang rollback", &image, failed, io);
             match done {
                 Ok(done) => {
                     if a.json {
                         let _ = writeln!(io.out, "{}", done.json(not_booted));
                     }
-                    cache::keep(&installed_pkgs().unwrap_or_default(), io);
+                    cache::keep("rang rollback", &installed_pkgs().unwrap_or_default(), io);
                     if not_booted {
                         boot::EXIT_BOOT_IMAGE
                     } else {
@@ -343,10 +349,18 @@ fn list(a: &Args, io: &mut Io) -> u8 {
         Ok((gens, installed)) => {
             let files = cache::files();
             let _ = if a.json { writeln!(io.out, "{}", json(&gens, &installed, &files)) } else { write!(io.out, "{}", text(&gens, a.all, &installed, &files)) };
-            if let Ok(Some(h)) = Halted::here() {
-                io.fail(&format!("rang generations: {}", h.advice()));
+            // The list is right whatever that says; but nobody is to take it for all there is to say.
+            match Halted::here() {
+                Ok(None) => 0,
+                Ok(Some(h)) => {
+                    io.fail(&format!("rang generations: {}", h.advice()));
+                    0
+                }
+                Err(e) => {
+                    io.fail(&format!("rang generations: whether a rollback was not finished is not known: {e}"));
+                    1
+                }
             }
-            0
         }
         Err(e) => {
             io.fail(&format!("rang generations: {e}"));
@@ -362,7 +376,7 @@ fn list(a: &Args, io: &mut Io) -> u8 {
 /// The directory of a rollback under way: its note, its packages, what apk's database and
 /// its scripts were when it began. Root's alone.
 fn work_dir() -> PathBuf {
-    Path::new("/var/lib").join(product_id()).join("rollback")
+    on_disk(Path::new("/var/lib").join(product_id()).join("rollback"))
 }
 
 /// A rollback that has begun to change the system and has not ended.
@@ -532,7 +546,7 @@ fn new_work_dir() -> Result<PathBuf, String> {
 
 /// Where apk's database, or its store of scripts next to it, is.
 fn apk_db(name: &str) -> Option<PathBuf> {
-    worldlock::DB_PATHS.iter().map(|p| Path::new(p).with_file_name(name)).find(|p| p.exists())
+    worldlock::DB_PATHS.iter().map(|p| on_disk(p).with_file_name(name)).find(|p| p.exists())
 }
 
 // ---------------------------------------------------------------------------
@@ -567,6 +581,18 @@ fn rolled(path: &[u8], entry: Option<&Entry>, secret: &[Vec<u8>]) -> bool {
     let special = [WORLD_REL, LOCK_REL, IGNORE_REL].iter().any(|p| p.as_bytes() == path);
     let kind = entry.is_none_or(|(mode, _)| matches!(mode.as_str(), "100644" | "100755" | "120000"));
     !special && kind && !secret.iter().any(|s| s == path)
+}
+
+/// The files of `/etc` that every installed system has and that nothing makes again: without them
+/// nobody can log in (`passwd`, `group`), or the machine does not start as it should, now or with
+/// its next boot image. (The password hashes are in no generation, and are never taken away.)
+const VITAL: [&str; 5] = ["passwd", "group", "inittab", "fstab", "kernel/cmdline"];
+
+/// Those of `VITAL` that going to `theirs` would delete: one of `here` has it, the last commit or
+/// a generation an interrupted rollback is between, and `theirs` does not.
+fn would_lose(here: &[&Tree], theirs: &Tree) -> Vec<String> {
+    let has = |tree: &Tree, path: &str| tree.contains_key(path.as_bytes());
+    VITAL.iter().filter(|p| !has(theirs, p) && here.iter().any(|t| has(t, p))).map(|p| format!("{ETC}/{p}")).collect()
 }
 
 /// Account names of a passwd-like file, in its order.
@@ -832,7 +858,7 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
         let mut ids = vec![&h.to, &h.from];
         ids.dedup();
         for id in ids {
-            between.push(generations_from(id).map_err(|e| unchanged(format!("{}; {e}", h.advice())))?.swap_remove(0));
+            between.push(generation(id).map_err(|e| unchanged(format!("{}; {e}", h.advice())))?);
         }
     }
     let to = match (&halted, find(&between, word)) {
@@ -840,22 +866,15 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
         (Some(_), Ok(to)) => to,
         (Some(h), Err(_)) => return Err(unchanged(h.advice())),
     };
-    let cut_off = halted.is_none() && update::cut_off().map_err(unchanged)?;
-    if halted.is_some() || cut_off {
-        apk_ended(io).map_err(unchanged)?;
-    }
+    // Whatever started it: a rollback, an update, an ao.
+    apk_ended("rang rollback", io).map_err(unchanged)?;
     let mut b = look_commit().map_err(|e| e.replacen("ao: ", "", 1))?;
     let tried = records_of(&try_records().map_err(unchanged)?, None);
     if !tried.is_empty() {
         return Err(unchanged(format!("{0} is only being tried: keep it (ao try --promote {0}) or remove it (ao rm {0}) first", tried.join(" "))));
     }
     if halted.is_none() {
-        crate::diff::drift().map_err(|e| format!("{e}{}; {UNCHANGED}", if cut_off { ". An update was cut off: rang update apply finishes and records it" } else { "" }))?;
-        if cut_off {
-            // It had changed nothing, or all of it is recorded. What it began with would be
-            // wrong about the system after this.
-            update::forget().map_err(unchanged)?;
-        }
+        update::settle(&crate::diff::drift).map_err(unchanged)?;
     }
 
     // What the generation is.
@@ -890,6 +909,10 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
     if halted.is_none() && needed.is_empty() && again.is_empty() && gone.is_empty() && wanted.is_empty() && b.head == world {
         io.say(&format!("rang rollback: nothing to do: the system is what {} says", to.named()));
         return Ok(Done { to: to.id.clone(), ..Done::default() });
+    }
+    let vital = would_lose(&begun.iter().chain([&ours]).collect::<Vec<_>>(), &theirs);
+    if !vital.is_empty() {
+        return Err(unchanged(format!("{} does not have {}, without which nobody could log in or the system would not start", to.named(), vital.join(", "))));
     }
     let or_here = |path: &str| content_of(&theirs, path).map(|c| c.unwrap_or_else(|| read(etc_file(path.as_bytes()))));
     let (passwd, group) = (or_here("passwd").map_err(unchanged)?, or_here("group").map_err(unchanged)?);
@@ -1016,9 +1039,9 @@ fn rollback(word: &str, io: &mut Io) -> Result<Done, String> {
     // either generation, and the image does not say.
     let mut trees = begun.iter().chain([&ours]);
     let fed_differently = trees.any(|t| t.keys().chain(theirs.keys()).any(|p| feeds_image(p) && t.get(p) != theirs.get(p)));
-    let stopped = halted.is_some() && boot::stale().is_some();
+    let stopped = halted.is_some() && boot::owed().is_some();
     let boot_image = (stopped || boot::kernel().is_some() && fed_differently).then(|| {
-        io.say(&format!("rang rollback: {}: making the boot image again", if stopped { "the boot image is not the one of the installed kernel" } else { "the generations differ in files of /etc that the boot image is made with" }));
+        io.say(&format!("rang rollback: {}: making the boot image again", if stopped { "the boot image is not the one of the installed kernel, or could not be made before" } else { "the generations differ in files of /etc that the boot image is made with" }));
         boot::make(io)
     });
 
@@ -1140,11 +1163,18 @@ fn damaged_pkgs() -> Result<BTreeSet<String>, String> {
     Ok(String::from_utf8_lossy(&o.stdout).lines().map(|l| l.trim().to_string()).collect())
 }
 
-/// Waits for the apk of a run that was killed, a rollback or an update: it works on alone, and what its database says
-/// before it has ended is not what the system will be. apk holds a lock of its own.
-fn apk_ended(io: &mut Io) -> Result<(), String> {
+/// Waits for an apk that is still at work, as that of a run that was killed is: it works on
+/// alone, and what its database says before it has ended is not what the system will be. apk
+/// holds a lock of its own. `who` says so, when there is something to wait for.
+pub(super) fn apk_ended(who: &str, io: &mut Io) -> Result<(), String> {
+    apk_ended_in(APK_WAIT, who, io)
+}
+
+const APK_WAIT: Duration = Duration::from_secs(600);
+
+fn apk_ended_in(wait: Duration, who: &str, io: &mut Io) -> Result<(), String> {
     let Some(lock) = apk_db("lock") else { return Ok(()) };
-    match Lock::take(&lock, Duration::from_secs(600), &mut || io.say("rang rollback: the apk of the interrupted run is still at work: waiting for it, 10 minutes at most")) {
+    match Lock::take(&lock, wait, &mut || io.say(&format!("{who}: an apk is still at work, maybe that of an interrupted run: waiting for it, {} minutes at most", APK_WAIT.as_secs() / 60))) {
         Ok(_) => Ok(()),
         Err(LockError::Busy) => Err("an apk is still at work: run this again when it has ended".to_string()),
         Err(LockError::Failed(e)) => Err(format!("cannot take the lock of apk: {e}")),
@@ -1301,6 +1331,7 @@ mod tests {
     impl Drop for Dir {
         fn drop(&mut self) {
             TEST_REPO.with(|r| *r.borrow_mut() = None);
+            TEST_ROOT.with(|r| *r.borrow_mut() = None);
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
@@ -1373,6 +1404,142 @@ mod tests {
         assert!(!h.believed() && done.believed() && Halted { boot: this_boot(), ..h }.believed());
     }
 
+    /// A scratch directory in the place of `/`, with a repository in the place of `/etc`, and the
+    /// id of its one commit; `None` without git.
+    fn scratch(name: &str) -> Option<(Dir, String)> {
+        let dir = Dir::new(name);
+        let etc = dir.0.join("etc");
+        std::fs::create_dir_all(&etc).unwrap();
+        TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.0.clone()));
+        TEST_REPO.with(|r| *r.borrow_mut() = Some(etc.clone()));
+        if git_out(&["init", "-q", "-b", "main"]).is_err() {
+            let _ = writeln!(std::io::stderr(), "rollback test: SKIPPED, no git to make a scratch repository with");
+            return None;
+        }
+        std::fs::write(etc.join("motd"), "x\n").unwrap();
+        git_out(&["add", "-A"]).unwrap();
+        git_out(&["-c", "user.name=test", "-c", "user.email=test.invalid", "commit", "-q", "-m", "install"]).unwrap();
+        Some((dir, id_of("HEAD")))
+    }
+
+    fn id_of(word: &str) -> String {
+        String::from_utf8(git_out(&["rev-parse", word]).unwrap()).unwrap().trim().to_string()
+    }
+
+    #[test]
+    fn who_only_asks_is_told_of_a_rollback_under_way() {
+        let Some((_dir, head)) = scratch("under-way") else { return };
+        assert_eq!(under_way(), Ok(()));
+        std::fs::create_dir_all(work_dir()).unwrap();
+        let h = Halted { to: "a".repeat(40), from: head.clone(), boot: String::new(), synced: false, commit: None };
+        h.write().unwrap();
+        assert_eq!(under_way(), Err(h.advice()));
+        Halted { commit: Some("c".repeat(40)), ..h.clone() }.write().unwrap();
+        assert_eq!(under_way(), Err(h.advice()), "its commit is not in the history");
+        // That one is done, and only looked at: what is left of it stays for who holds the lock.
+        Halted { commit: Some(head), ..h }.write().unwrap();
+        assert_eq!(under_way(), Ok(()));
+        assert!(work_dir().join("note").exists());
+        std::fs::write(work_dir().join("note"), "?").unwrap();
+        assert!(under_way().is_err_and(|e| e.contains("malformed")));
+    }
+
+    #[test]
+    fn a_list_beside_a_note_that_cannot_be_read_is_no_success() {
+        let Some((dir, head)) = scratch("list") else { return };
+        std::fs::create_dir_all(dir.0.join("lib/apk/db")).unwrap();
+        std::fs::write(dir.0.join("lib/apk/db/installed"), "C:Q1a=\nP:a\nV:1-r0\n\n").unwrap();
+        let listed = || {
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let status = list(&Args::default(), &mut Io { out: &mut out, err: &mut err, json: false });
+            (status, String::from_utf8(out).unwrap().contains(&head[..7]), String::from_utf8(err).unwrap())
+        };
+        assert_eq!(listed(), (0, true, String::new()));
+        std::fs::create_dir_all(work_dir()).unwrap();
+        std::fs::write(work_dir().join("note"), "?").unwrap();
+        let (status, there, said) = listed();
+        assert!((status, there) == (1, true) && said.contains("is malformed"), "{said}");
+    }
+
+    #[test]
+    fn a_note_that_names_no_commit_is_an_error() {
+        let Some((_dir, head)) = scratch("no-commit") else { return };
+        assert_eq!(generation(&head).map(|g| g.id), Ok(head));
+        for object in ["HEAD:motd", "HEAD^{tree}"] {
+            let id = id_of(object);
+            let e = generation(&id).map(|g| g.id).unwrap_err();
+            assert!(e.contains(&format!("names {}, which is not a commit", &id[..7])), "{e}");
+        }
+        assert!(generation(&"c".repeat(40)).is_err());
+    }
+
+    #[test]
+    fn an_apk_that_is_still_at_work_is_waited_for() {
+        let dir = Dir::new("apk-ended");
+        TEST_ROOT.with(|r| *r.borrow_mut() = Some(dir.0.clone()));
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let mut io = Io { out: &mut out, err: &mut err, json: false };
+        // No apk ever ran; then none runs now: nothing is said.
+        assert_eq!(apk_ended("who", &mut io), Ok(()));
+        let db = dir.0.join("lib/apk/db");
+        std::fs::create_dir_all(&db).unwrap();
+        std::fs::write(db.join("lock"), "").unwrap();
+        assert_eq!(apk_ended("who", &mut io), Ok(()));
+        assert!(io.out.write(b"-").is_ok());
+        let apk = std::fs::File::open(db.join("lock")).unwrap();
+        apk.lock().unwrap();
+        assert!(apk_ended_in(Duration::ZERO, "who", &mut io).is_err_and(|e| e.contains("still at work")));
+        let ended = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                ended.store(true, std::sync::atomic::Ordering::SeqCst);
+                apk.unlock().unwrap();
+            });
+            assert_eq!(apk_ended("who", &mut io), Ok(()));
+            assert!(ended.load(std::sync::atomic::Ordering::SeqCst), "it did not wait");
+        });
+        let said = String::from_utf8(out).unwrap();
+        assert!(said.starts_with("-who: an apk is still at work") && said.lines().count() == 2, "{said}");
+    }
+
+    #[test]
+    fn who_changes_packages_or_commits_looks_for_an_update_that_was_cut_off_and_its_apk() {
+        let Some((dir, head)) = scratch("cut-off") else { return };
+        let db = dir.0.join("lib/apk/db");
+        std::fs::create_dir_all(&db).unwrap();
+        for (file, text) in [("installed", "C:Q1a=\nP:a\nV:1-r0\n\n"), ("lock", "")] {
+            std::fs::write(db.join(file), text).unwrap();
+        }
+        std::fs::create_dir_all(update::begun().parent().unwrap()).unwrap();
+        std::fs::write(update::begun(), "?").unwrap();
+        std::fs::write(dir.0.join("etc/motd"), "of the update\n").unwrap();
+        // None of them gets further than a few looks: there is no world file here.
+        type Asked<'a> = &'a dyn Fn(&mut Io) -> Result<(), String>;
+        let ao: Asked = &|io| before("ao", io).map(drop);
+        let back: Asked = &|io| rollback(&head, io).map(drop);
+        let again: Asked = &|io| update::update("", io).map(drop).map_err(|(_, e)| e);
+        for (who, asked) in [("ao", ao), ("rang rollback", back), ("rang update apply", again)] {
+            let apk = std::fs::File::open(db.join("lock")).unwrap();
+            apk.lock().unwrap();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let refused = std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(300));
+                    apk.unlock().unwrap();
+                });
+                asked(&mut Io { out: &mut out, err: &mut err, json: false }).unwrap_err()
+            });
+            let said = String::from_utf8(out).unwrap();
+            assert!(said.contains(&format!("{who}: an apk is still at work")), "{said}{refused}");
+            if who == "ao" {
+                assert!(refused.contains("/etc/motd") && refused.contains(update::FINISH) && refused.contains(UNCHANGED), "{refused}");
+            }
+            assert!(update::begun().exists(), "{who}");
+        }
+        assert!(update::under_way().is_err_and(|e| e.contains("/etc/motd") && e.contains("rang update apply finishes")));
+    }
+
     #[test]
     fn what_a_stopped_run_leaves_beside_its_files() {
         for p in [".shadow.ao-tmp", "a/.b.ao-tmp", "apk/world.new", "apk/world.lock.new", "conf.d/.apk.3f7ad9a6c5c99aa3840d9c328db94b7ffc0251207ab2b5e9"] {
@@ -1441,6 +1608,23 @@ mod tests {
         assert!(!somebody_logs_in(passwd, "wheel:x:10:kim\n", "root:!:1::::::\nkim:!:1::::::\n"));
         assert!(!somebody_logs_in(&passwd.replace("kim:/bin/sh", "kim:/sbin/nologin"), "wheel:x:10:kim\n", shadow));
         assert!(somebody_logs_in(passwd, "", "root:$6$x$y:1::::::\n"));
+    }
+
+    #[test]
+    fn a_generation_without_what_login_and_start_need_is_found() {
+        let tree = |paths: &[&str]| -> Tree { paths.iter().map(|p| (p.as_bytes().to_vec(), ("100644".to_string(), "0".to_string()))).collect() };
+        let all = tree(&[&VITAL[..], &["motd"]].concat());
+        assert!(would_lose(&[&all], &all).is_empty());
+        for gone in VITAL {
+            let mut theirs = all.clone();
+            theirs.remove(gone.as_bytes());
+            assert_eq!(would_lose(&[&all], &theirs), [format!("/etc/{gone}")]);
+            // between two generations it is enough that one of them has it
+            assert_eq!(would_lose(&[&theirs, &all], &theirs), [format!("/etc/{gone}")]);
+            // what no commit has stays on the disk, whatever the generation says
+            assert!(would_lose(&[&theirs], &theirs).is_empty());
+        }
+        assert!(would_lose(&[&all], &tree(&VITAL)).is_empty());
     }
 
     #[test]
