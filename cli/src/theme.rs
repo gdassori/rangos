@@ -244,7 +244,7 @@ fn fragments(state: &State, colours: &Colours) -> Vec<(&'static str, String)> {
             "# Managed by rang theme\n[error]\nfont=DejaVu Sans Mono {SIZE}\nedge=bottom\nbackground={}\ntext={}\nborder={}\nborder-bottom={}\nbutton-background={}\nbutton-text={}\n",
             rgb("card"), rgb("foreground"), rgb("accent"), rgb("accent"), rgb("selected"), rgb("foreground"))),
         ("mako.conf", format!(
-            "# Managed by rang theme\nbackground-color={card}\ntext-color={fg}\nborder-color={accent}\nfont=DejaVu Sans {SIZE}\n[urgency=critical]\nborder-color={error}\n")),
+            "# Managed by rang theme\nbackground-color={card}\ntext-color={fg}\nborder-color={accent}\nborder-size=2\nborder-radius=20\npadding=12,18\nmargin=16\nfont=DejaVu Sans {SIZE}\n[urgency=critical]\nborder-color={error}\n")),
         ("swaylock.conf", format!(
             "# Managed by rang theme\ncolor={}\ntext-color={}\nring-color={}\nring-ver-color={}\nring-wrong-color={}\n",
             rgb("background"), rgb("foreground"), rgb("accent"), rgb("warning"), rgb("error"))),
@@ -442,6 +442,7 @@ mod tests {
         assert!(dark["launcher.ini"].contains("\n232=6fb1ff\n") && dark["launcher.ini"].ends_with("\n255=f08bd8\n"));
         assert!(generated["swaynag.conf"].contains("text=ffffff"));
         assert!(generated["mako.conf"].contains("background-color=#000000"));
+        assert!(generated["mako.conf"].contains("\nborder-size=2\nborder-radius=20\npadding=12,18\nmargin=16\n"));
         assert!(generated["swaylock.conf"].contains("text-color=ffffff"));
         assert!(generated["tmux.conf"].contains("fg=#ffffff,bg=#000000"));
         assert_eq!(generated["console.palette"].matches("\x1b]P").count(), 16);

@@ -14,6 +14,7 @@ use wayland_client::protocol::{
     wl_surface,
 };
 use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, QueueHandle, WEnum};
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 const BTN_LEFT: u32 = 0x110;
@@ -22,7 +23,7 @@ const BTN_LEFT: u32 = 0x110;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
     Key(Key),
-    /// A pointer position in surface pixels; `None` when it left.
+    /// A pointer position in points of the surface; `None` when it left.
     Pointer(Option<(f32, f32)>),
     Press,
     Wheel { down: bool },
@@ -102,8 +103,13 @@ pub struct Surface {
     compositor: wl_compositor::WlCompositor,
     surface: wl_surface::WlSurface,
     layer: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
-    input: (i32, i32, i32, i32),
+    /// Shows a picture of more pixels than the surface has points: one of theirs for each of the screen.
+    viewport: Option<wp_viewport::WpViewport>,
+    input: Vec<Region>,
 }
+
+/// Left, top, width and height of a part of the surface that takes the pointer.
+type Region = (i32, i32, i32, i32);
 
 fn read_keymap(fd: OwnedFd, size: u32) -> Result<LookupTable, String> {
     let mut text = vec![0; size as usize];
@@ -117,8 +123,9 @@ fn read_keymap(fd: OwnedFd, size: u32) -> Result<LookupTable, String> {
 
 impl Surface {
     /// Maps the layer surface on the overlay layer, with exclusive keyboard focus, and returns
-    /// once the compositor has configured it.
-    pub fn open(namespace: &str, size: (u32, u32), input: (i32, i32, i32, i32)) -> Result<Surface, String> {
+    /// once the compositor has configured it. It is `width` points wide, in the middle of the
+    /// screen, and as high as the screen; it takes no click before `set_input`.
+    pub fn open(namespace: &str, width: u32) -> Result<Surface, String> {
         let conn = Connection::connect_to_env().map_err(|e| format!("no Wayland session: {e}"))?;
         let (globals, mut queue) = registry_queue_init::<State>(&conn).map_err(|e| e.to_string())?;
         let qh = queue.handle();
@@ -127,7 +134,8 @@ impl Surface {
         let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).map_err(missing)?;
         let shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 = globals.bind(&qh, 1..=5, ()).map_err(missing)?;
         let _seat: wl_seat::WlSeat = globals.bind(&qh, 5..=8, ()).map_err(missing)?;
-        let mut state = State { size, ..State::default() };
+        let ports: Option<wp_viewporter::WpViewporter> = globals.bind(&qh, 1..=1, ()).ok();
+        let mut state = State { size: (width, 1), ..State::default() };
         for _ in 0..3 {
             queue.roundtrip(&mut state).map_err(|e| e.to_string())?;
         }
@@ -136,18 +144,19 @@ impl Surface {
         }
         let surface = compositor.create_surface(&qh, ());
         let region = compositor.create_region(&qh, ());
-        region.add(input.0, input.1, input.2, input.3);
         surface.set_input_region(Some(&region));
         region.destroy();
+        let viewport = ports.map(|ports| ports.get_viewport(&surface, &qh, ()));
         let layer = shell.get_layer_surface(&surface, None, zwlr_layer_shell_v1::Layer::Overlay, namespace.to_string(), &qh, ());
-        layer.set_size(size.0, size.1);
+        layer.set_size(width, 0);
+        layer.set_anchor(zwlr_layer_surface_v1::Anchor::Top | zwlr_layer_surface_v1::Anchor::Bottom);
         layer.set_keyboard_interactivity(zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive);
         // The initial commit, without a buffer, asks the compositor for a configure.
         surface.commit();
         while !state.configured {
             queue.blocking_dispatch(&mut state).map_err(|e| e.to_string())?;
         }
-        Ok(Surface { conn, queue, state, shm, compositor, surface, layer, input })
+        Ok(Surface { conn, queue, state, shm, compositor, surface, layer, viewport, input: Vec::new() })
     }
 
     /// The Wayland connection's descriptor, so the resident can wait on it together with
@@ -166,16 +175,18 @@ impl Surface {
 
     /// Makes the accepting input region follow the card (F173): the compositor only sends
     /// pointer events inside it. It is applied by the surface's next commit (`draw`).
-    pub fn set_input(&mut self, input: (i32, i32, i32, i32)) {
-        if input == self.input {
+    pub fn set_input(&mut self, input: &[Region]) {
+        if input == self.input.as_slice() {
             return;
         }
         let qh = self.queue.handle();
         let region = self.compositor.create_region(&qh, ());
-        region.add(input.0, input.1, input.2, input.3);
+        for (x, y, w, h) in input {
+            region.add(*x, *y, *w, *h);
+        }
         self.surface.set_input_region(Some(&region));
         region.destroy();
-        self.input = input;
+        self.input = input.to_vec();
     }
 
     /// Waits for input or a frame callback, at most `most`, and returns what came.
@@ -216,7 +227,7 @@ impl Surface {
     pub fn draw(&mut self, canvas: &Canvas) -> Duration {
         let started = Instant::now();
         let qh = self.queue.handle();
-        let size = self.state.size;
+        let size = (canvas.w as u32, canvas.h as u32);
         self.state.pictures.retain(|p| {
             let keep = p.busy || p.size == size;
             if !keep {
@@ -248,6 +259,9 @@ impl Surface {
         assert_eq!(canvas.px.len(), picture.memory.len);
         picture.memory.pixels().copy_from_slice(&canvas.px);
         picture.busy = true;
+        if let Some(viewport) = &self.viewport {
+            viewport.set_destination(self.state.size.0 as i32, self.state.size.1 as i32);
+        }
         self.surface.attach(Some(&picture.buffer), 0, 0);
         self.surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         self.surface.frame(&qh, ());
@@ -257,9 +271,15 @@ impl Surface {
         started.elapsed()
     }
 
-    /// The surface size in pixels.
+    /// The size of the surface in points.
     pub fn size(&self) -> (u32, u32) {
         self.state.size
+    }
+
+    /// The pixels to draw for each point when the screen has `scale` of them: one, where the
+    /// compositor cannot show a picture of another size.
+    pub fn scale(&self, scale: f32) -> f32 {
+        if self.viewport.is_some() { scale } else { 1.0 }
     }
 
     /// Destroys the layer surface and its shm buffers. Hidden is ended, not kept: sway always
@@ -268,6 +288,9 @@ impl Surface {
     pub fn close(mut self) {
         for p in self.state.pictures.drain(..) {
             p.buffer.destroy();
+        }
+        if let Some(viewport) = &self.viewport {
+            viewport.destroy();
         }
         self.layer.destroy();
         self.surface.destroy();
@@ -415,6 +438,8 @@ delegate_noop!(State: ignore wl_region::WlRegion);
 delegate_noop!(State: ignore wl_shm::WlShm);
 delegate_noop!(State: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(State: ignore wl_surface::WlSurface);
+delegate_noop!(State: ignore wp_viewporter::WpViewporter);
+delegate_noop!(State: ignore wp_viewport::WpViewport);
 
 #[cfg(test)]
 mod tests {

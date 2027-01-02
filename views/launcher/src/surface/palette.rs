@@ -17,7 +17,8 @@ pub struct Palette {
     pub accent: Rgb,
     pub card: Rgb,
     pub selected: Rgb,
-    pub hairline: Rgb,
+    /// The edge of a surface.
+    pub box_line: Rgb,
     pub muted: Rgb,
     pub fin_middle: Rgb,
     pub fin_end: Rgb,
@@ -38,7 +39,7 @@ impl Default for Palette {
             accent: hex("#6fb1ff"),
             card: hex("#1b1e25"),
             selected: hex("#252a35"),
-            hairline: hex("#39404e"),
+            box_line: hex("#677286"),
             muted: hex("#a9b4c6"),
             fin_middle: hex("#b3a4ff"),
             fin_end: hex("#f08bd8"),
@@ -99,13 +100,12 @@ pub fn parse(json: &str) -> Option<Palette> {
     token("accent", &mut p.accent);
     token("card", &mut p.card);
     token("selected", &mut p.selected);
-    token("hairline", &mut p.hairline);
+    token("box_line", &mut p.box_line);
     token("muted", &mut p.muted);
     token("fin_middle", &mut p.fin_middle);
     token("fin_end", &mut p.fin_end);
-    // High contrast: opaque card, foreground hairlines and a solid fin (D08.10, "Motion").
+    // High contrast: a solid fin (D08.10, "Motion").
     if p.high_contrast {
-        p.hairline = p.foreground;
         p.fin_middle = p.accent;
         p.fin_end = p.accent;
     }
@@ -135,7 +135,7 @@ mod tests {
 
     #[test]
     fn tokens_and_policy_from_rang_theme() {
-        let json = r##"{"theme":"os-light","scale":1.5,"high_contrast":false,"gradient":true,"motion_ms":120,"palette":{"background":"#f6f7f9","foreground":"#14161b","accent":"#0b4a94","card":"#ffffff","selected":"#e6ecf7","hairline":"#8a94a6","muted":"#3d4656","fin_middle":"#4a35b5","fin_end":"#8f1f7c"}}}"##;
+        let json = r##"{"theme":"os-light","scale":1.5,"high_contrast":false,"gradient":true,"motion_ms":120,"palette":{"background":"#f6f7f9","foreground":"#14161b","accent":"#0b4a94","card":"#ffffff","selected":"#e6ecf7","box_line":"#6b7586","muted":"#3d4656","fin_middle":"#4a35b5","fin_end":"#8f1f7c"}}}"##;
         let p = parse(json).unwrap();
         assert_eq!(p.theme, "os-light");
         assert_eq!(p.card, (255, 255, 255));
@@ -145,7 +145,7 @@ mod tests {
         let high = json.replace("\"high_contrast\":false", "\"high_contrast\":true").replace("\"gradient\":true", "\"gradient\":false");
         let p = parse(&high).unwrap();
         assert!(p.high_contrast && !p.gradient);
-        assert_eq!(p.hairline, p.foreground);
+        assert_eq!(p.box_line, (0x6b, 0x75, 0x86));
         assert_eq!(p.fin_end, p.accent);
         assert_eq!(parse("not json"), None);
     }

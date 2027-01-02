@@ -629,6 +629,7 @@ dependencies = [
  "tui-kit",
  "view-core",
  "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-wlr",
 ]
 

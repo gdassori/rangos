@@ -613,14 +613,19 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
         Err("no fullscreen foot in sway tree".to_string())
     });
 
-    let measure = |serial: &mut Serial, name: &str, want: check::Rgb, shot: &str, out: &Path, fails: &mut usize| -> Result<(), String> {
+    let measure = |serial: &mut Serial, name: &str, shot: &str, out: &Path, fails: &mut usize| -> Result<(), String> {
+        let json = in_session(serial, "rang theme --json")?;
+        let see = |serial: &mut Serial| -> Result<check::Picture, String> {
+            in_session(serial, "grim -t ppm /tmp/launcher-surface.ppm")?;
+            check::Picture::read(&serial.read_file("/tmp/launcher-surface.ppm")?)
+        };
+        in_session(serial, "rang launcher hide")?;
+        thread::sleep(Duration::from_millis(500));
+        let behind = see(serial)?.at(640, 400).ok_or("an empty picture")?;
         in_session(serial, "rang launcher show")?;
         thread::sleep(Duration::from_millis(1500));
-        let ppm_path = "/tmp/launcher-surface.ppm";
-        in_session(serial, &format!("grim -t ppm -g '600,190 64x20' {ppm_path}"))?;
-        let ppm = serial.read_file(ppm_path)?;
-        let (hits, _total, said) = check::ppm_exact(&ppm, want);
-        fails_counter(fails, &format!("{name} card pixels"), if hits >= 1000 { Ok(said) } else { Err(said) });
+        fails_counter(fails, &format!("T08.24: {name}: the field and the body are round, and what is behind them shows around them"),
+            check::launcher_shapes(&see(serial)?, &json, behind));
 
         let tree_text = sway_tree(serial)?;
         fs::write(out.join(format!("{name}.tree")), &tree_text).map_err(|e| e.to_string())?;
@@ -650,17 +655,20 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
         Ok(())
     };
 
-    measure(serial, "launcher-surface-dark", [0x1b, 0x1e, 0x25], "launcher-surface-dark", out, fails)?;
+    measure(serial, "launcher-surface-dark", "launcher-surface-dark", out, fails)?;
 
     // Keys go to the layer surface, not to the fullscreen foot beneath it.
     for key in ["d", "i"] {
         qmp.key(key)?;
     }
     thread::sleep(Duration::from_millis(1000));
-    in_session(serial, "grim -t ppm -g '315,200 60x25' /tmp/launcher-surface-typed.ppm")?;
-    let typed = serial.read_file("/tmp/launcher-surface-typed.ppm")?;
-    let (hits, _, said) = check::ppm_exact(&typed, [216, 222, 233]);
+    in_session(serial, "grim -t ppm /tmp/launcher-surface-typed.ppm")?;
+    let typed = check::Picture::read(&serial.read_file("/tmp/launcher-surface-typed.ppm")?)?;
+    let hits = typed.count((464, 182, 40, 24), [216, 222, 233]);
+    let said = format!("{hits} pixels of the typed line in the field");
     fails_counter(fails, "typing reaches the surface over fullscreen foot", if hits >= 30 { Ok(said) } else { Err(said) });
+    let json = in_session(serial, "rang theme --json")?;
+    fails_counter(fails, "T08.24: the selected row is a pill with a dot", check::selected_row(&typed, &json));
     in_session(serial, "grim /tmp/launcher-surface-typed.png")?;
     fs::write(out.join("launcher-surface-typed.png"), serial.read_file("/tmp/launcher-surface-typed.png")?).map_err(|e| e.to_string())?;
     qmp.key("esc")?;
@@ -669,7 +677,22 @@ fn run(serial: &mut Serial, qmp_path: &Path, rec: &Recipe, root: &Path, out: &Pa
 
     in_session(serial, "rang theme os-light")?;
     thread::sleep(Duration::from_millis(1000));
-    measure(serial, "launcher-surface-light", [0xff, 0xff, 0xff], "launcher-surface-light", out, fails)?;
+    measure(serial, "launcher-surface-light", "launcher-surface-light", out, fails)?;
+
+    // A notification has the same round shape. mako read its settings when the session began. It is
+    // not seen over a fullscreen window: on another workspace, before a ground of one colour.
+    in_session(serial, "rang launcher hide; swaymsg -q 'workspace number 9, output * bg #305070 solid_color'; sleep 1; export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus; makoctl reload; notify-send 'A notification' 'with two lines'")?;
+    thread::sleep(Duration::from_millis(1500));
+    in_session(serial, "grim -t ppm /tmp/note.ppm; grim /tmp/note.png; export DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus; makoctl dismiss -a; swaymsg -q 'workspace number 1'")?;
+    let json = in_session(serial, "rang theme --json")?;
+    let note = check::Picture::read(&serial.read_file("/tmp/note.ppm")?)?;
+    fs::write(out.join("notification-light.png"), serial.read_file("/tmp/note.png")?).map_err(|e| e.to_string())?;
+    let behind = note.at(640, 400).ok_or("an empty picture")?;
+    fails_counter(fails, "T08.24: a notification is round, with the accent as its edge", check::note_shapes(&note, &json, behind));
+
+    in_session(serial, "rang theme contrast")?;
+    thread::sleep(Duration::from_millis(1000));
+    measure(serial, "launcher-surface-contrast", "launcher-surface-contrast", out, fails)?;
 
     let bench = in_session(serial, "rang launcher bench --show")?;
     fails_counter(fails, "Done-check: rang launcher bench --show", check::bench_ok(&bench));
