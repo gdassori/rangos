@@ -167,6 +167,11 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
     (`session-sway`, the configurations, the wallpapers where the medium has them; without them the ground is
     the colour of the theme) are on every installed system, also one without the desktop, so that adding the
     packages later is all there is to it.
+  - What is different on each machine (F82, 2027-01-02): a laptop whose audio needs `sof-firmware` (the installer's
+    firmware map, D11.1) has it in the same list, so it comes with the desktop, at the installation or later, and
+    goes with it. The installer adds it to the installed system's copy. With the real meta package it has to come
+    from somewhere else, because a package is the same on every machine. Only the choice is tested, in a container;
+    that such a laptop then plays sound is for T03.7 and T03.8.
   - Which session a login gets is asked at each login, by `session-tty`, and set nowhere: the desktop where sway
     and `session-sway` are, or else the text session. `os-greetd` and the account's shell are as before.
   - A desktop that ends with status 0 (a logout) or is told to end (HUP, INT, TERM) ends the session. Any other end
@@ -443,7 +448,8 @@ services, users, networking, audio daemons (3), boxes (5), installer UI (11).
   muted text of D08.10 (`#a9b4c6`, 8.6:1, seen on a picture) and its `regular7` the foreground, or foot does not
   apply it. The film's test disk has both; no file of the product configures foot yet.
 - Accessibility v1: keyboard-only operation for everything in the table below; font and UI scale
-  (`rang ui scale <1.0-2.5>` sets sway output scale and foot font size); high-contrast variant of the palette
+  (`rang ui scale <1.0-2.5>` sets the scale of sway's outputs, with which windows and text grow; the font size of foot,
+  swaynag and mako stays, or text would grow twice, F133); high-contrast variant of the palette
   (`rang theme contrast`); 32 px cursor option; no flashing animations (sway has none). Screen readers
   (`brltty`, `espeakup`) are not in v1.0 (Q08.3).
 - i18n-ready: all OS strings in `os` tools go through one catalogue directory `/usr/share/PRODUCT_ID/i18n/<lang>.po`

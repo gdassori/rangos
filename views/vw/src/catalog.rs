@@ -623,8 +623,8 @@ fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
 
 const HEADER: &str = "#! catalog 1\n\
 # Written by `vw catalog build`: the next build replaces this file. A summary taken from\n\
-# the commands database is tldr-pages text (CC BY 4.0), cut to 12 words: see the file\n\
-# ATTRIBUTION of the image's catalogue.\n";
+# the commands database is text of tldr-pages (CC BY 4.0) or of the mise registry (MIT), cut\n\
+# to 12 words: see the file ATTRIBUTION of the image's catalogue.\n";
 
 /// `vw catalog build`. Exit 0 done (or nothing to do), 1 a file could not be read or
 /// written, 2 the directories could not be worked out.

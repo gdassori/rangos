@@ -1,0 +1,3 @@
+# The boot loader on the ESP follows its package, with Secure Boot on: an apply, an update, a rollback
+# and an apk by hand, a full and an unchecked ESP, and the power cut in the middle (one disk, six starts).
+test/loader-upgrade.sh

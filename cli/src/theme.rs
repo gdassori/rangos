@@ -227,11 +227,13 @@ fn fragments(state: &State, colours: &Colours) -> Vec<(&'static str, String)> {
     let line = if state.theme == "high-contrast" { fg } else { c("hairline") };
     let error = c("error");
     let rgb = |key: &str| colours[key].trim_start_matches('#');
-    let size = 12.0 * state.scale;
+    // sway's output carries the scale, and every window on it is drawn larger: a font that grew with
+    // it too would grow twice (F133).
+    const SIZE: &str = "12";
     // No arbitrary strings from the user's config enter any generated command.
     vec![
         ("foot.ini", format!(
-            "# Managed by rang theme\n[main]\nfont=DejaVu Sans Mono:size={size:.2}\n[colors-dark]\nbackground={}\nforeground={}\nselection-background={}\nselection-foreground={}\nregular1={}\nregular2={}\nregular7={}\nbright1={}\nbright2={}\ndim7={}\n",
+            "# Managed by rang theme\n[main]\nfont=DejaVu Sans Mono:size={SIZE}\n[colors-dark]\nbackground={}\nforeground={}\nselection-background={}\nselection-foreground={}\nregular1={}\nregular2={}\nregular7={}\nbright1={}\nbright2={}\ndim7={}\n",
             rgb("background"), rgb("foreground"), rgb("selected"), rgb("foreground"),
             rgb("error"), rgb("success"), rgb("foreground"), rgb("error"), rgb("success"), rgb("muted"))),
         ("launcher.ini", launcher(&rgb)),
@@ -239,10 +241,10 @@ fn fragments(state: &State, colours: &Colours) -> Vec<(&'static str, String)> {
             "# Managed by rang theme\nclient.focused {accent} {selected} {fg} {accent} {accent}\nclient.focused_inactive {line} {card} {fg} {line} {line}\nclient.unfocused {line} {bg} {fg} {line} {line}\nclient.urgent {error} {card} {fg} {error} {error}\noutput * scale {}\noutput * bg {}\n",
             state.scale, wallpaper(&format!("/usr/share/{PRODUCT_ID}/wallpaper/{}.png", state.theme), bg))),
         ("swaynag.conf", format!(
-            "# Managed by rang theme\n[error]\nfont=DejaVu Sans Mono {size:.2}\nedge=bottom\nbackground={}\ntext={}\nborder={}\nborder-bottom={}\nbutton-background={}\nbutton-text={}\n",
+            "# Managed by rang theme\n[error]\nfont=DejaVu Sans Mono {SIZE}\nedge=bottom\nbackground={}\ntext={}\nborder={}\nborder-bottom={}\nbutton-background={}\nbutton-text={}\n",
             rgb("card"), rgb("foreground"), rgb("accent"), rgb("accent"), rgb("selected"), rgb("foreground"))),
         ("mako.conf", format!(
-            "# Managed by rang theme\nbackground-color={card}\ntext-color={fg}\nborder-color={accent}\nfont=DejaVu Sans {size:.2}\n[urgency=critical]\nborder-color={error}\n")),
+            "# Managed by rang theme\nbackground-color={card}\ntext-color={fg}\nborder-color={accent}\nfont=DejaVu Sans {SIZE}\n[urgency=critical]\nborder-color={error}\n")),
         ("swaylock.conf", format!(
             "# Managed by rang theme\ncolor={}\ntext-color={}\nring-color={}\nring-ver-color={}\nring-wrong-color={}\n",
             rgb("background"), rgb("foreground"), rgb("accent"), rgb("warning"), rgb("error"))),
@@ -420,7 +422,10 @@ mod tests {
         let state = State { theme: "high-contrast".into(), scale: 1.5, motion: false };
         let colours = palette(PALETTE, &state.theme).unwrap();
         let generated: BTreeMap<_, _> = fragments(&state, &colours).into_iter().collect();
-        assert!(generated["foot.ini"].contains("size=18.00"));
+        // The output alone carries the scale (F133).
+        assert!(generated["foot.ini"].contains("font=DejaVu Sans Mono:size=12\n"));
+        assert!(generated["swaynag.conf"].contains("font=DejaVu Sans Mono 12\n"));
+        assert!(generated["mako.conf"].contains("font=DejaVu Sans 12\n"));
         assert!(generated["foot.ini"].contains("[colors-dark]"));
         assert!(!generated["foot.ini"].contains("[colors]"));
         assert!(generated["foot.ini"].contains("regular7=ffffff"));
