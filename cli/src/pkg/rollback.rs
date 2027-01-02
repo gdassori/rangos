@@ -324,7 +324,7 @@ fn request(verb: &str, a: &Args, io: &mut Io) -> u8 {
             let image = boot::before();
             let done = rollback(word, io);
             let failed = done.as_ref().is_ok_and(|d| d.boot_image == Some(false));
-            let not_booted = boot::look("rang rollback", &image, failed, io);
+            let not_booted = boot::look("rang rollback", &image, failed, io) | (done.is_ok() && loader::renew("rang rollback", io));
             match done {
                 Ok(done) => {
                     if a.json {
