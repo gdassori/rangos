@@ -806,6 +806,195 @@ fn with_companions(mut req: Request) -> Request {
     req
 }
 
+/// The services of the desktop that the desktop variant enables beyond core-hw, from
+/// `/usr/share/<id>/desktop.services`, one per line; invalid names are left out.
+fn desktop_services(id: &str) -> Result<Vec<String>, String> {
+    let path = format!("/usr/share/{id}/desktop.services");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {path}: {e}")),
+    };
+    let mut out = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+        if !valid_name(line) {
+            return Err(format!("bad service name in {path}: {}", printable(line)));
+        }
+        if !out.iter().any(|s| s == line) {
+            out.push(line.to_string());
+        }
+    }
+    Ok(out)
+}
+
+/// The desktop services to have enabled for the set of installed packages `installed`: all
+/// of `services` when the desktop is installed (every package of `packages`, if any), else
+/// none. A line of `packages` that is not a valid package name is ignored.
+fn wanted_services(packages: &str, services: &[String], installed: &BTreeSet<String>) -> Vec<String> {
+    let wanted: Vec<&str> = packages.lines().map(str::trim).filter(|p| valid_name(p)).collect();
+    if !wanted.is_empty() && wanted.iter().all(|p| installed.contains(*p)) {
+        services.to_vec()
+    } else {
+        Vec::new()
+    }
+}
+
+/// The services the desktop should have enabled now, from the installed packages.
+fn wanted_desktop_services(id: &str) -> Result<Vec<String>, String> {
+    let services = desktop_services(id)?;
+    if services.is_empty() {
+        return Ok(Vec::new());
+    }
+    let path = format!("/usr/share/{id}/desktop.packages");
+    let packages = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("cannot read {path}: {e}")),
+    };
+    let installed: BTreeSet<String> = installed_pkgs()?.into_iter().map(|p| p.name).collect();
+    Ok(wanted_services(&packages, &services, &installed))
+}
+
+/// What a service link of the desktop was before an operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ServiceLink {
+    Missing,
+    Link(PathBuf),
+    Other,
+}
+
+/// The links `/etc/runlevels/default/<service>` of the desktop's services (F138): snapshot
+/// before a package operation, apply the services wanted after it, and put them back if the
+/// operation is taken back. A link is only ever a symbolic link; a file or directory in its
+/// place is never touched for disabling, and enabling refuses it.
+struct DesktopServices {
+    root: PathBuf,
+    links: Vec<(String, ServiceLink)>,
+}
+
+impl DesktopServices {
+    fn snapshot(id: &str) -> Result<DesktopServices, String> {
+        DesktopServices::of(Path::new(ETC), &desktop_services(id)?)
+    }
+
+    fn of(root: &Path, services: &[String]) -> Result<DesktopServices, String> {
+        let mut links = Vec::new();
+        for s in services {
+            let path = root.join("runlevels/default").join(s);
+            let state = match std::fs::symlink_metadata(&path) {
+                Ok(m) if m.file_type().is_symlink() => ServiceLink::Link(std::fs::read_link(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?),
+                Ok(_) => ServiceLink::Other,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => ServiceLink::Missing,
+                Err(e) => return Err(format!("cannot look at {}: {e}", path.display())),
+            };
+            links.push((s.clone(), state));
+        }
+        Ok(DesktopServices { root: root.to_path_buf(), links })
+    }
+
+    fn target(service: &str) -> PathBuf {
+        PathBuf::from(format!("/etc/init.d/{service}"))
+    }
+
+    fn rel(service: &str) -> Vec<u8> {
+        format!("runlevels/default/{service}").into_bytes()
+    }
+
+    /// True when `apply` would change a link (or fail on one it cannot touch).
+    fn would_change(&self, wanted: &[String]) -> bool {
+        self.links.iter().any(|(s, before)| {
+            let want = wanted.iter().any(|w| w == s);
+            match (want, before) {
+                (true, ServiceLink::Link(t)) => t != &Self::target(s),
+                (true, _) => true,
+                (false, ServiceLink::Missing) => false,
+                (false, _) => true,
+            }
+        })
+    }
+
+    /// Makes the links match `wanted`: the path of each link changed, and what to say.
+    fn apply(&self, wanted: &[String]) -> Result<(BTreeSet<Vec<u8>>, Vec<String>), String> {
+        let mut changed = BTreeSet::new();
+        let mut said = Vec::new();
+        for (s, before) in &self.links {
+            let dir = self.root.join("runlevels/default");
+            let path = dir.join(s);
+            let target = Self::target(s);
+            let want = wanted.iter().any(|w| w == s);
+            let after = if want {
+                if matches!(before, ServiceLink::Other) {
+                    return Err(format!("{} is not a symbolic link: cannot enable service {s}", path.display()));
+                }
+                let init = self.root.join("init.d").join(s);
+                if std::fs::symlink_metadata(&init).is_err() {
+                    return Err(format!("no service {s} in {}/init.d: cannot enable it", self.root.display()));
+                }
+                if matches!(before, ServiceLink::Link(t) if t == &target) {
+                    before.clone()
+                } else {
+                    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                    if matches!(before, ServiceLink::Link(_)) {
+                        std::fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+                    }
+                    std::os::unix::fs::symlink(&target, &path).map_err(|e| format!("cannot enable service {s}: {}: {e}", path.display()))?;
+                    said.push(format!("enabled service {s}"));
+                    ServiceLink::Link(target)
+                }
+            } else {
+                match before {
+                    ServiceLink::Missing | ServiceLink::Other => before.clone(),
+                    ServiceLink::Link(_) => {
+                        std::fs::remove_file(&path).map_err(|e| format!("cannot disable service {s}: {}: {e}", path.display()))?;
+                        said.push(format!("disabled service {s}"));
+                        ServiceLink::Missing
+                    }
+                }
+            };
+            if &after != before {
+                changed.insert(Self::rel(s));
+            }
+        }
+        Ok((changed, said))
+    }
+
+    /// Puts each link back as the snapshot found it.
+    fn restore(&self) -> Result<(), String> {
+        let dir = self.root.join("runlevels/default");
+        for (s, before) in &self.links {
+            let path = dir.join(s);
+            let now = match std::fs::symlink_metadata(&path) {
+                Ok(m) if m.file_type().is_symlink() => ServiceLink::Link(std::fs::read_link(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?),
+                Ok(_) => ServiceLink::Other,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => ServiceLink::Missing,
+                Err(e) => return Err(format!("cannot look at {}: {e}", path.display())),
+            };
+            if &now == before {
+                continue;
+            }
+            match before {
+                ServiceLink::Missing => {
+                    if matches!(now, ServiceLink::Link(_)) {
+                        std::fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+                    }
+                }
+                ServiceLink::Link(t) => {
+                    if matches!(now, ServiceLink::Other) {
+                        return Err(format!("{} is not a symbolic link: cannot put the service link back", path.display()));
+                    }
+                    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+                    if matches!(now, ServiceLink::Link(_)) {
+                        std::fs::remove_file(&path).map_err(|e| format!("cannot remove {}: {e}", path.display()))?;
+                    }
+                    std::os::unix::fs::symlink(t, &path).map_err(|e| format!("cannot put the link of {s} back: {}: {e}", path.display()))?;
+                }
+                ServiceLink::Other => {}
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The desktop has the name of a package, `<product id>-desktop` (X21.4), which stands here for
 /// the packages of `set` until the repository of the project has one of that name (T08.22). To
 /// remove it (`world`: the world file) is to remove those of them that are installed by name;
@@ -1670,7 +1859,7 @@ fn head_links() -> Result<BTreeMap<String, String>, String> {
 /// Each of those paths is read here, once (`hold`). What is judged is what was read, and
 /// what was read of the transaction's own paths is returned with them: that, and not the
 /// file as it is by then, is what the commit gets. A path that cannot be read is nobody's.
-fn transaction_paths(b: &Before, taken: &Taken) -> Result<(etcown::Sorted, BTreeMap<Vec<u8>, Held>), String> {
+fn transaction_paths(b: &Before, taken: &Taken, serviced: &BTreeSet<Vec<u8>>) -> Result<(etcown::Sorted, BTreeMap<Vec<u8>, Held>), String> {
     let changed = changed_since(b)?;
     if changed.is_empty() {
         return Ok((etcown::Sorted::default(), BTreeMap::new()));
@@ -1685,7 +1874,7 @@ fn transaction_paths(b: &Before, taken: &Taken) -> Result<(etcown::Sorted, BTree
     for (names, pkgs, db, scripts) in [(&gone, &taken.pkgs, taken.db.as_str(), &taken.scripts), (&come, &now, now_db.as_str(), &now_scripts)] {
         add_evidence(&mut ev, names, pkgs, db, scripts);
     }
-    sort_changes(&changed, &ev, &taken.texts)
+    sort_changes(&changed, &ev, &taken.texts, serviced)
 }
 
 /// Adds to `ev` what one side of a transaction, before or after it, says of its packages
@@ -1707,7 +1896,7 @@ fn add_evidence(ev: &mut etcown::Evidence, names: &BTreeSet<&str>, pkgs: &[Pkg],
 
 /// The second half of `transaction_paths`: reads the paths `changed` and sorts them by the
 /// evidence `ev`. `before`: the files package scripts edit, as the last commit has them.
-fn sort_changes(changed: &BTreeSet<Vec<u8>>, ev: &etcown::Evidence, before: &etcown::Texts) -> Result<(etcown::Sorted, BTreeMap<Vec<u8>, Held>), String> {
+fn sort_changes(changed: &BTreeSet<Vec<u8>>, ev: &etcown::Evidence, before: &etcown::Texts, serviced: &BTreeSet<Vec<u8>>) -> Result<(etcown::Sorted, BTreeMap<Vec<u8>, Held>), String> {
     // Not `git diff`: it writes a refreshed index, with git's lock on it, whatever
     // GIT_OPTIONAL_LOCKS says. Stopped in it, this would leave a lock that is not marked ours.
     let entries = status_entries()?;
@@ -1731,7 +1920,7 @@ fn sort_changes(changed: &BTreeSet<Vec<u8>>, ev: &etcown::Evidence, before: &etc
             Some(Held::Gone) | None => committed_links.get_or_init(|| head_links().unwrap_or_default()).get(path).cloned(),
         }
     };
-    let ours = |path: &str| held.contains_key(path.as_bytes()) && etcown::established(path, ev, before, &texts, &link);
+    let ours = |path: &str| held.contains_key(path.as_bytes()) && (serviced.contains(path.as_bytes()) || etcown::established(path, ev, before, &texts, &link));
     let sorted = etcown::sort_out(changed, &staged, &unstaged, &ours, &|path| etcown::may_write(path, ev));
     held.retain(|path, _| sorted.ours.contains(path));
     Ok((sorted, held))
@@ -2454,6 +2643,8 @@ fn starts(v: &Vendor) -> bool {
 /// (promoted) by the same commit.
 fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let b = before_commit("ao", io)?;
+    let id = product_id();
+    let services = DesktopServices::snapshot(&id)?;
     let tried: Vec<String> = try_names().into_iter().filter(|n| names.contains(n)).collect();
     let list = names.join(" ");
     let vendors = vendor::of_packages(names);
@@ -2463,6 +2654,9 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
         let mut left = Vec::new();
         if !undo_add(io, &b.world, names) {
             left.push(format!("{list} could not be removed again (apk info -e {list})"));
+        }
+        if let Err(e) = services.restore() {
+            left.push(format!("the service links of the desktop could not be put back: {e}"));
         }
         left.extend(added.undo().err());
         left
@@ -2479,6 +2673,15 @@ fn do_add(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     if let Some(v) = vendors.iter().find(|v| !starts(v)) {
         let msg = format!("ao: {}: `{}` does not run after the install; what this install added was removed again", v.package, v.check.join(" "));
         return Err(after_undo(msg, &undo(io)));
+    }
+    // F138: the services of the desktop follow its packages: enabled once all of them are
+    // installed, and put back with the packages when this install is taken back.
+    let said = match wanted_desktop_services(&id).and_then(|wanted| services.apply(&wanted)) {
+        Ok((_, said)) => said,
+        Err(e) => return Err(after_undo(format!("ao: {e}; what this install added was removed again"), &undo(io))),
+    };
+    for m in said {
+        io.say(&format!("ao: {m}"));
     }
     if !b.repo {
         io.say(&format!("ao: installed {list} (not recorded: {ETC} is not a git repository on this system)"));
@@ -2531,6 +2734,8 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     }
     desktop_free(names, Path::new("/proc"))?;
     let b = before_commit("ao", io)?;
+    let id = product_id();
+    let services = DesktopServices::snapshot(&id)?;
     let listed = names_in(&b.world);
     if let Some(n) = names.iter().find(|n| !listed.contains(&n.as_str())) {
         return Err(format!("ao rm: {n} is not in {WORLD} (not installed by name); nothing was changed"));
@@ -2541,6 +2746,11 @@ fn do_rm(names: &[String], io: &mut Io) -> Result<Option<String>, String> {
     let list = names.join(" ");
     forget(names, io);
     try_publish();
+    // F138: a service of the desktop whose packages are no longer all there is disabled.
+    let said = wanted_desktop_services(&id).and_then(|wanted| services.apply(&wanted)).map(|(_, said)| said)?;
+    for m in said {
+        io.say(&format!("ao: {m}"));
+    }
     if !b.repo {
         io.say(&format!("ao: removed {list} (not recorded: {ETC} is not a git repository on this system)"));
         return Ok(None);
@@ -2719,6 +2929,8 @@ struct Transaction {
     message: String,
     delta: (Vec<String>, Vec<String>, Vec<String>),
     sorted: etcown::Sorted,
+    /// What was done about the services of the desktop (F138).
+    services: Vec<String>,
 }
 
 impl Transaction {
@@ -2731,10 +2943,20 @@ impl Transaction {
 /// Records what a transaction of apk did since `b`, `taken` and the packages `was`, in one
 /// commit, less what is only being tried (`extras`). `message` is given the world file of
 /// the commit and how many packages were installed, removed and replaced.
-fn record_transaction(b: &Before, taken: &Taken, was: &[Pkg], extras: &[String], message: &dyn Fn(&str, (usize, usize, usize)) -> String) -> Result<Transaction, NotRecorded> {
+fn record_transaction(b: &Before, taken: &Taken, was: &[Pkg], extras: &[String], message: &dyn Fn(&str, (usize, usize, usize)) -> String, services: Option<&DesktopServices>) -> Result<Transaction, NotRecorded> {
+    // F138: the services of the desktop follow its packages; the links made or removed here
+    // are this transaction's, as the package files that apk wrote are.
+    let (serviced, said) = match services {
+        Some(s) => {
+            let wanted = wanted_desktop_services(&product_id())?;
+            let (changed, said) = s.apply(&wanted)?;
+            (changed, said)
+        }
+        None => (BTreeSet::new(), Vec::new()),
+    };
     // Only what is established as this transaction's (`etcown`). An edit somebody
     // made meanwhile is not this commit's, least of all one they staged.
-    let (mut sorted, held) = transaction_paths(b, taken)?;
+    let (mut sorted, held) = transaction_paths(b, taken, &serviced)?;
     let after = read_world()?;
     let world = world_content(world_without(&after, extras), &after);
     let lock = lock_text(&after, &world)?;
@@ -2751,7 +2973,7 @@ fn record_transaction(b: &Before, taken: &Taken, was: &[Pkg], extras: &[String],
         sorted.left.extend(dirty.into_iter().filter(|path| sorted.ours.contains(path) && !staged.contains(path)));
         sorted.left.sort();
     }
-    Ok(Transaction { sha, staged, message, delta, sorted })
+    Ok(Transaction { sha, staged, message, delta, sorted, services: said })
 }
 
 /// The root half of `rang apply`: makes the installed packages match the world file, then
@@ -2827,10 +3049,15 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
     let tried = try_only(&extras).map_err(unchanged)?;
     let current: Vec<Pkg> = was.iter().filter(|p| !tried.contains(&p.name)).cloned().collect();
     let entries = worldlock::world_entries(&b.world, &extras, world_name);
+    let id = product_id();
+    let services = DesktopServices::snapshot(&id).map_err(unchanged)?;
     let satisfied = lock0.is_some_and(|l| l.records(&entries, &current));
     if satisfied && pending.is_empty() {
-        io.say(&format!("rang apply: nothing to do: the installed packages are the ones {WORLD} and {LOCK_FILE} record"));
-        return Ok(Applied::default());
+        let wanted = wanted_desktop_services(&id).map_err(unchanged)?;
+        if !services.would_change(&wanted) {
+            io.say(&format!("rang apply: nothing to do: the installed packages are the ones {WORLD} and {LOCK_FILE} record"));
+            return Ok(Applied::default());
+        }
     }
 
     // The world file the system was last resolved from, with the tries: what apk is given
@@ -2853,11 +3080,11 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
             return Err(after_undo(format!("rang apply: apk could not make the installed packages match {WORLD} (its own messages are above); {back}"), &left));
         }
     }
-    let recorded = record_transaction(&b, &taken, &was, &extras, &|world, counts| apply_message(&b.head, world, counts));
+    let recorded = record_transaction(&b, &taken, &was, &extras, &|world, counts| apply_message(&b.head, world, counts), Some(&services));
     match recorded {
         Ok(done) => {
             let uncommitted = done.uncommitted();
-            let Transaction { sha, staged, message, delta: (installed, removed, changed), sorted } = done;
+            let Transaction { sha, staged, message, delta: (installed, removed, changed), sorted, services: said } = done;
             let mut did = Vec::new();
             for (word, names) in [("installed", &installed), ("removed", &removed), ("replaced by another version", &changed)] {
                 if !names.is_empty() {
@@ -2869,6 +3096,9 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
                 Some(sha) => io.say(&format!("rang apply: {did}; recorded in {ETC} as {sha} {message}")),
                 None => io.say(&format!("rang apply: {did}; nothing to record: {ETC} already says so")),
             }
+            for m in said {
+                io.say(&format!("rang apply: {m}"));
+            }
             say_left("rang apply", &sorted, io);
             say_staged("rang apply", &staged, io);
             Ok(Applied { installed, removed, commit: sha, uncommitted })
@@ -2878,6 +3108,9 @@ fn do_apply(commit_pending: bool, io: &mut Io) -> Result<Applied, String> {
             left.extend(unrecord(&b));
             if !satisfied {
                 left.extend(undo_apply(io, &b, &base, &was));
+            }
+            if let Err(e) = services.restore() {
+                left.push(format!("the service links of the desktop could not be put back: {e}"));
             }
             Err(after_undo(format!("rang apply: could not record the change in {ETC}: {}; {back}", e.why), &left))
         }
@@ -3212,6 +3445,60 @@ mod tests {
         assert!(desktop_free(&sway, &proc).unwrap_err().contains("Ctrl+Alt+F2"));
         assert!(desktop_free(&sway[..1], &proc).is_ok());
         std::fs::remove_dir_all(&proc).unwrap();
+    }
+
+    #[test]
+    fn the_services_of_the_desktop_follow_its_packages() {
+        let set = |l: &[&str]| l.iter().map(|s| s.to_string()).collect::<BTreeSet<String>>();
+        let services = vec!["bluetooth".to_string()];
+        assert_eq!(wanted_services("sway\nfoot\n", &services, &set(&["sway", "foot"])), services);
+        assert!(wanted_services("sway\nfoot\n", &services, &set(&["sway"])).is_empty());
+        assert!(wanted_services("sway\nfoot\n", &services, &set(&[])).is_empty());
+        assert!(wanted_services("", &services, &set(&["sway", "foot"])).is_empty());
+    }
+
+    #[test]
+    fn service_links_are_enabled_disabled_and_put_back() {
+        let dir = Scratch::new("services");
+        let root = dir.0.join("etc");
+        std::fs::create_dir_all(root.join("init.d")).unwrap();
+        std::fs::write(root.join("init.d/bluetooth"), "#!/bin/sh\n").unwrap();
+        let path = root.join("runlevels/default/bluetooth");
+        let services = vec!["bluetooth".to_string()];
+        let rel = BTreeSet::from([b"runlevels/default/bluetooth".to_vec()]);
+        let missing = DesktopServices::of(&root, &services).unwrap();
+        assert!(!missing.would_change(&[]));
+        assert!(missing.would_change(&services));
+        let (changed, said) = missing.apply(&services).unwrap();
+        assert_eq!(changed, rel);
+        assert_eq!(said, ["enabled service bluetooth"]);
+        assert_eq!(std::fs::read_link(&path).unwrap(), PathBuf::from("/etc/init.d/bluetooth"));
+        let there = DesktopServices::of(&root, &services).unwrap();
+        assert!(!there.would_change(&services));
+        let (changed, said) = there.apply(&[]).unwrap();
+        assert_eq!(changed, rel);
+        assert_eq!(said, ["disabled service bluetooth"]);
+        assert!(std::fs::symlink_metadata(&path).is_err());
+        // A link somebody had elsewhere is put back as it was when an operation is taken back.
+        std::os::unix::fs::symlink("/somewhere/else", &path).unwrap();
+        let before = DesktopServices::of(&root, &services).unwrap();
+        before.apply(&services).unwrap();
+        assert_eq!(std::fs::read_link(&path).unwrap(), PathBuf::from("/etc/init.d/bluetooth"));
+        before.restore().unwrap();
+        assert_eq!(std::fs::read_link(&path).unwrap(), PathBuf::from("/somewhere/else"));
+        // A file in the place of the link is never removed for disabling, nor overwritten for enabling.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "x").unwrap();
+        let other = DesktopServices::of(&root, &services).unwrap();
+        let (changed, said) = other.apply(&[]).unwrap();
+        assert!(changed.is_empty() && said.is_empty());
+        assert!(other.apply(&services).unwrap_err().contains("not a symbolic link"));
+        other.restore().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "x");
+        // A service without its script is not enabled.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::remove_file(root.join("init.d/bluetooth")).unwrap();
+        assert!(DesktopServices::of(&root, &services).unwrap().apply(&services).unwrap_err().contains("no service bluetooth"));
     }
 
     #[test]

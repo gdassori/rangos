@@ -130,6 +130,16 @@ desktop_packages() {
   done
 }
 
+# desktop_services: the services of the desktop in the default runlevel (F138), a service per
+# line: those the desktop variant has beyond what core-hw enables, which the installer enables
+# on every installed system anyway. `ao` and the installer turn them on with the desktop and
+# off when it goes.
+desktop_services() {
+  for s in $SERVICES_DEFAULT_desktop; do
+    case " $SERVICES_DEFAULT_core_hw " in *" $s "*) ;; *) echo "$s" ;; esac
+  done
+}
+
 # build_id: what this tree is, for BUILD_ID of os-release (T11.5): the commit, followed by
 # -dirty if anything in the tree is not as that commit has it, or "unknown" where there is no
 # git, or only that of a directory above this one. Like the time (need_epoch) it is worked
@@ -1133,7 +1143,8 @@ rootfs() {
     sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/launcher.ini > "$OUT/rootfs/$share/xdg/foot/launcher.ini" &&
     sed "s|@PRODUCT_ID@|$PRODUCT_ID|g" cli/data/session/session-sway > "$OUT/rootfs/usr/libexec/os/session-sway" &&
     chmod 755 "$OUT/rootfs/usr/libexec/os/session-sway" &&
-    desktop_packages > "$OUT/rootfs/$share/desktop.packages" || return 1
+    desktop_packages > "$OUT/rootfs/$share/desktop.packages" &&
+    desktop_services > "$OUT/rootfs/$share/desktop.services" || return 1
   # `rang priv` on the installed system (T06.2, D06.8), which the installer copies: its daemon
   # and the question on console 12, two more names of rang, the service, the rules as shipped,
   # and what an approved command is run with (T03.4, D03.4). No runlevel of this medium has it.

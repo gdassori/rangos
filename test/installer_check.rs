@@ -160,6 +160,7 @@ fn fixture(root: &Path, installer: &str) -> Result<Fixture, String> {
     f.put(&format!("root{CONF}"), "ALPINE_MIRROR=https://mirror.invalid\nALPINE_BRANCH=v0\n", 0o644)?;
     f.put("root/usr/share/os/firmware.map", &read("overlay/usr/share/os/firmware.map")?, 0o644)?;
     f.put("root/usr/share/testos/desktop.packages", DESKTOP, 0o644)?;
+    f.put("root/usr/share/testos/desktop.services", "bluetooth\n", 0o644)?;
     for name in ["sway/config", "xdg/foot/foot.ini", "xdg/foot/launcher.ini"] {
         f.put(&format!("root/usr/share/testos/{name}"), "x\n", 0o644)?;
     }
@@ -221,6 +222,17 @@ fn run(root: &Path) -> Result<bool, String> {
         let s = f.sh(&format!("set -eu; die() {{ echo \"$*\"; exit 1; }}; PRODUCT_ID=testos target=/t fw_sound='{sound}'\n{lay}install_desktop && cat /t/usr/share/testos/desktop.packages"))?;
         let what = if sound.is_empty() { "the installed system of another machine keeps the list of the medium" } else { "the installed system keeps it in the list of the desktop, for an `ao add` later" };
         tell(what, &s, if s.text == list { Ok(()) } else { Err("the list is another one".into()) });
+    }
+    // F138: the services of the desktop follow it: the list is copied on every system, and
+    // with the desktop chosen the service is enabled; without it, it is not.
+    for (desk, want) in [("desktop_packages='sway foot'", "/etc/init.d/bluetooth\n"), ("desktop_packages=", "")] {
+        let s = f.sh(&format!(
+            "set -eu; die() {{ echo \"$*\"; exit 1; }}; PRODUCT_ID=testos target=/t fw_sound= {desk}\n\
+             mkdir -p /t/etc/init.d /t/etc/runlevels/default; printf '#!/bin/sh\\n' > /t/etc/init.d/bluetooth; chmod 755 /t/etc/init.d/bluetooth\n\
+             {lay}install_desktop && cat /t/usr/share/testos/desktop.services && readlink /t/etc/runlevels/default/bluetooth 2>/dev/null || true"
+        ))?;
+        let what = if want.is_empty() { "install_desktop copies the service list, and enables nothing when the desktop is not chosen (F138)" } else { "install_desktop copies the service list, and enables bluetooth in the default runlevel only with the desktop chosen (F138)" };
+        tell(what, &s, if s.text == format!("bluetooth\n{want}") { Ok(()) } else { Err("another service state".into()) });
     }
 
     let needs = function(&installer, "from_needs")?;

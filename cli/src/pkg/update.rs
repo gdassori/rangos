@@ -734,6 +734,7 @@ pub(super) fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
         hand_over(&dir.0.join("cache"), Path::new(cache::DIR), &|from, to| std::fs::hard_link(from, to), io);
     }
     let (image, boot) = (image(), boot::before());
+    let services = DesktopServices::snapshot(&product_id()).map_err(unchanged)?;
     let db = installed_db().map_err(unchanged)?;
     let extras = tried_extras(&records_of(&records, None), &b.world, &b.head);
     let resumed = kept.is_some();
@@ -778,7 +779,7 @@ pub(super) fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
         let stopped = if left.is_empty() { String::new() } else { format!(", {} not done", left.len()) };
         format!("update: {}{stopped}", if parts.is_empty() { "no package changed".into() } else { parts.join(", ") })
     };
-    let recorded = match record_transaction(&b, &taken, &was, &extras, &|_, n| counted(n)) {
+    let recorded = match record_transaction(&b, &taken, &was, &extras, &|_, n| counted(n), Some(&services)) {
         Ok(recorded) => recorded,
         Err(e) => {
             let also: Vec<String> = [e.why].into_iter().chain(e.left).chain(unrecord(&b)).collect();
@@ -800,6 +801,9 @@ pub(super) fn update(digest: &str, io: &mut Io) -> Result<u8, (u8, String)> {
     let finished = ok || recorded.uncommitted().is_empty();
     let kept = end(&last, finished);
     io.say(&format!("rang update apply: {said}; {}", recorded.sha.as_ref().map_or(format!("nothing to record in {ETC}"), |sha| format!("recorded in {ETC} as {sha}"))));
+    for m in &recorded.services {
+        io.say(&format!("rang update apply: {m}"));
+    }
     say_left("rang update apply", &recorded.sorted, io);
     say_staged("rang update apply", &recorded.staged, io);
     let restart = restart();
